@@ -1,8 +1,8 @@
 # SmartStock Shared Work Notes
 
-Last updated: 2026-08-21
-Branch: `codex/v1-schema-baseline`
-Workspace status: Uncommitted changes are present.
+**15 December 2026** · [Windows handoff for Remote Admin](SmartStock/docs/windows-remote-admin-handoff.md)
+
+Branch `codex/mac-1.1.202-compatibility` · Windows rollout pending
 
 ## Purpose
 
@@ -10,7 +10,14 @@ This file is the handoff log for SmartStock work performed across computers and 
 
 Do not add credentials, tokens, pairing codes, private keys, database dumps, or production recovery evidence to this file.
 
-## Completed in the latest session
+## 2026-12-15 · Mac 1.1.202 installed, Remote Admin ready for Windows validation
+
+- Updated the Mac desktop from 1.0.79 using the verified [Mac release](SmartStock/docs/mac-release-1.1.202.md). Retained the previous bundle and left the profile and service unchanged.
+- Windows release 479 predates the store switching fix. Bring over the entire handoff branch including `73e66b1`. Use the [Windows instructions](SmartStock/docs/windows-remote-admin-handoff.md) for the disposable PostgreSQL test, release checks, live acceptance and rollback.
+- Isolated tests covered the normal server routes and the standalone gateway on PostgreSQL 17.11 and 18.3. The installed Mac UI switched Alpha → Beta → Alpha → Beta without changing enrollment.
+- No live server changes or new release publication. The Windows operator will handle the next build and deployment.
+
+## 2026-08-21 · Desktop updates
 
 ### Document logo printing
 

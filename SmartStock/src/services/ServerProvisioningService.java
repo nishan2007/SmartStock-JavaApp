@@ -48,7 +48,7 @@ public final class ServerProvisioningService {
         }
 
         JdbcParts localParts = JdbcParts.parse(config.jdbcUrl());
-        if (!localParts.isLoopback()) {
+        if (!DatabaseConfig.isLoopbackJdbcUrl(config.jdbcUrl())) {
             throw new SQLException("The local PostgreSQL URL must use 127.0.0.1, localhost, or ::1. Registers use the HTTPS service instead of PostgreSQL.");
         }
         List<String> steps = new ArrayList<>();
@@ -234,17 +234,6 @@ public final class ServerProvisioningService {
 
         String withDatabase(String databaseName) {
             return prefix + hostPort + "/" + databaseName + query;
-        }
-
-        boolean isLoopback() {
-            String host = hostPort;
-            int colon = host.lastIndexOf(':');
-            if (host.startsWith("[") && host.contains("]")) {
-                host = host.substring(1, host.indexOf(']'));
-            } else if (colon > 0) {
-                host = host.substring(0, colon);
-            }
-            return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host);
         }
     }
 }

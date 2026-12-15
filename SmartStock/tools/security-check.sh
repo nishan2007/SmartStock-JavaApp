@@ -22,7 +22,7 @@ if git ls-files | rg '(^|/)(\.env($|\.)|database-credentials\.txt$|database\.pro
   fail "a credential/config file is tracked by git"
 fi
 
-rg -Fq 'config.mode() == DatabaseMode.SERVER && !isLoopbackJdbcUrl(config.jdbcUrl())' src/data/DB.java \
+rg -Fq 'config.mode() == DatabaseMode.SERVER && !isLoopbackJdbcUrl(config.jdbcUrl())) {' src/data/DB.java \
   || fail "the server database URL is not restricted to loopback"
 if rg -n 'getCloudConnection|SMARTSTOCK_CLOUD_DB_|cloud\.jdbc\.url|cloud\.db\.(user|password)' \
   src installer tools -g '!security-check.sh'; then

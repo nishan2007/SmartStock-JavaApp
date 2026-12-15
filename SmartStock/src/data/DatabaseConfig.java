@@ -3,6 +3,7 @@ package data;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -105,6 +106,21 @@ public record DatabaseConfig(
 
     public boolean hasPrimaryConnection() {
         return !isBlank(jdbcUrl) && !isBlank(dbUser);
+    }
+
+    /** The store and its gateway share a single local authority, including on failover. */
+    public static boolean isLoopbackJdbcUrl(String url) {
+        if (url == null || !url.startsWith("jdbc:postgresql://")) return false;
+        try {
+            // Parse the whole authority so a list of hosts cannot pass a prefix check.
+            URI endpoint = URI.create(url.substring("jdbc:".length()));
+            String host = endpoint.getHost();
+            return endpoint.getRawUserInfo() == null && endpoint.getRawFragment() == null
+                    && endpoint.getPort() != 0 && endpoint.getPort() <= 65535
+                    && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     public boolean hasUnresolvedCredentialPlaceholders() {

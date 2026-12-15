@@ -26,6 +26,9 @@ update with different bytes.
 
 ## Rollout
 
+See the [Windows Remote Admin handoff](windows-remote-admin-handoff.md)
+for the server fix, repeatable HTTPS checks and deployment status.
+
 1. Verify a fresh store backup and its restore before upgrading the server.
    Leave production credentials on the server. Keep separate checkouts on
    Mac and Windows.

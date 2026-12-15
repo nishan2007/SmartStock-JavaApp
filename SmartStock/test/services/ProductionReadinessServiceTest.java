@@ -16,8 +16,17 @@ class ProductionReadinessServiceTest {
                 "jdbc:postgresql://127.0.0.1:5432/smartstock"));
         assertTrue(ProductionReadinessService.isLoopbackJdbc(
                 "jdbc:postgresql://localhost:5432/smartstock"));
+        assertTrue(ProductionReadinessService.isLoopbackJdbc(
+                "jdbc:postgresql://[::1]:5432/smartstock?connectTimeout=5"));
+        assertTrue(ProductionReadinessService.isLoopbackJdbc(
+                "jdbc:postgresql://localhost/smartstock"));
         assertFalse(ProductionReadinessService.isLoopbackJdbc(
                 "jdbc:postgresql://192.168.1.10:5432/smartstock"));
+        assertFalse(ProductionReadinessService.isLoopbackJdbc(
+                "jdbc:postgresql://localhost:5432,other.example:5432/smartstock"));
+        assertFalse(ProductionReadinessService.isLoopbackJdbc(
+                "jdbc:postgresql://[::1]:5432,other.example:5432/smartstock"));
+        assertFalse(ProductionReadinessService.isLoopbackJdbc("invalid"));
     }
 
     @Test

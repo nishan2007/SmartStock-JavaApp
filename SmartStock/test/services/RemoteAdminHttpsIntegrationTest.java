@@ -4,15 +4,18 @@ import com.sun.net.httpserver.HttpsServer;
 import data.DB;
 import data.DatabaseConfig;
 import data.DatabaseMode;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import utils.SecureCredentialStore;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.*;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.http.*;
 import java.nio.file.*;
 import java.security.KeyStore;
@@ -21,25 +24,80 @@ import java.sql.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.prefs.AbstractPreferences;
-import java.util.prefs.PreferencesFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Opt-in loopback gateway and remote desktop in separate JVMs, with no shared credentials. */
-@EnabledIfSystemProperty(named = "smartstock.test.remoteAdminJdbc",
-        matches = "jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/smartstock_remote_test")
+@EnabledIf("configured")
 class RemoteAdminHttpsIntegrationTest {
-    @Test
-    void gatewayPairingSessionsAndStoreBoundaries(@TempDir Path folder) throws Exception {
-        String admin = System.getProperty("smartstock.test.remoteAdminJdbc");
+    private static final String PG_BIN = "smartstock.test.remoteAdminPgBin";
+    private static final String TEST_JDBC = "smartstock.test.remoteAdminJdbc";
+
+    static boolean configured() {
+        return System.getProperty(PG_BIN) != null || System.getProperty(TEST_JDBC) != null;
+    }
+
+    @ParameterizedTest(name = "Remote Admin over HTTPS, standalone = {0}")
+    @ValueSource(booleans = {true, false})
+    void gatewayPairingSessionsAndStoreBoundaries(boolean standalone, @TempDir Path folder) throws Exception {
+        String bin = System.getProperty(PG_BIN);
+        if (bin == null) {
+            String admin = System.getProperty(TEST_JDBC);
+            assertTrue(admin.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/smartstock_remote_test"));
+            runFixture(folder, standalone, admin, "");
+            return;
+        }
+        // Windows and Mac release checks can run without any installed database service.
+        Path cluster = folder.resolve("pgdata");
+        String password = UUID.randomUUID().toString();
+        Path secret = Files.writeString(folder.resolve("pg-password"), password);
+        String suffix = File.separatorChar == '\\' ? ".exe" : "";
+        Path pgCtl = Path.of(bin, "pg_ctl" + suffix);
+        runPg(folder, Path.of(bin, "initdb" + suffix), "-D", cluster.toString(), "-U", "postgres",
+                "--auth=scram-sha-256", "--pwfile=" + secret, "--encoding=UTF8", "--no-locale", "--no-sync");
+        Files.delete(secret);
+        int port;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = socket.getLocalPort();
+        }
+        try {
+            runPg(folder, pgCtl, "-D", cluster.toString(), "-l", folder.resolve("postgres.log").toString(),
+                    "-o", "-h 127.0.0.1 -p " + port + " -F -c unix_socket_directories= -c max_locks_per_transaction=512",
+                    "-w", "-t", "30", "start");
+            runFixture(folder, standalone, "jdbc:postgresql://127.0.0.1:" + port + "/postgres", password);
+        } finally {
+            if (Files.exists(cluster.resolve("postmaster.pid"))) {
+                runPg(folder, pgCtl, "-D", cluster.toString(), "-m", "fast", "-w", "-t", "30", "stop");
+            }
+        }
+    }
+
+    private static void runPg(Path folder, Path tool, String... args) throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add(tool.toString());
+        command.addAll(List.of(args));
+        Path log = folder.resolve("control.log");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(45, TimeUnit.SECONDS), "PostgreSQL test tool timed out");
+            if (process.exitValue() != 0) fail(tool.getFileName() + " failed: " + new String(Files.readAllBytes(log)));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly().waitFor();
+        }
+    }
+
+    private static void runFixture(Path folder, boolean standalone, String admin, String password) throws Exception {
         String name = "remote_fixture_" + UUID.randomUUID().toString().replace("-", "");
-        try (Connection root = DriverManager.getConnection(admin, "postgres", ""); Statement sql = root.createStatement()) {
+        try (Connection root = DriverManager.getConnection(admin, "postgres", password); Statement sql = root.createStatement()) {
             sql.execute("CREATE DATABASE " + name);
             try {
-                Process gateway = child(folder, "gateway", admin.replace("smartstock_remote_test", name))
-                        .inheritIO().start();
+                String url = admin.substring(0, admin.lastIndexOf('/') + 1) + name;
+                Process gateway = child(folder, "gateway", url, standalone)
+                        .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT).start();
                 try {
+                    try (var out = new PrintWriter(gateway.getOutputStream(), true)) {
+                        out.println(password);
+                    }
                     assertTrue(gateway.waitFor(120, TimeUnit.SECONDS), "Gateway fixture timed out");
                     assertEquals(0, gateway.exitValue(), "Remote Admin fixture failed");
                 } finally {
@@ -52,65 +110,50 @@ class RemoteAdminHttpsIntegrationTest {
         }
     }
 
-    private static ProcessBuilder child(Path folder, String role, String target) throws Exception {
+    private static ProcessBuilder child(Path folder, String role, String target, boolean standalone) throws Exception {
         Path home = Files.createDirectories(folder.resolve("remote-test-" + role));
         String java = Files.isExecutable(Path.of(System.getProperty("java.home"), "bin", "java.exe"))
                 ? "java.exe" : "java";
         ProcessBuilder child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", java).toString(),
                 "-Duser.home=" + home, "-Djava.awt.headless=true", "-Dsmartstock.environment=development",
-                "-Djava.util.prefs.PreferencesFactory=" + MemoryPreferencesFactory.class.getName(),
                 "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                RemoteAdminHttpsIntegrationTest.class.getName(), role, target);
+                RemoteAdminHttpsIntegrationTest.class.getName(), role, target, Boolean.toString(standalone));
         child.environment().keySet().removeIf(k -> k.startsWith("SMARTSTOCK_") || k.startsWith("SUPABASE_")
                 || Set.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS").contains(k));
         return child;
     }
 
-    /** The macOS preferences backend otherwise shares this Mac's real installation ID. */
-    public static final class MemoryPreferencesFactory implements PreferencesFactory {
-        private final MemoryPreferences root = new MemoryPreferences(null, "");
-        public AbstractPreferences systemRoot() { return root; }
-        public AbstractPreferences userRoot() { return root; }
-    }
-
-    private static final class MemoryPreferences extends AbstractPreferences {
-        private final Map<String, String> values = new HashMap<>();
-        private final Map<String, MemoryPreferences> children = new HashMap<>();
-        private MemoryPreferences(MemoryPreferences parent, String name) { super(parent, name); }
-        protected String getSpi(String key) { return values.get(key); }
-        protected void putSpi(String key, String value) { values.put(key, value); }
-        protected void removeSpi(String key) { values.remove(key); }
-        protected void removeNodeSpi() { values.clear(); children.clear(); }
-        protected String[] keysSpi() { return values.keySet().toArray(String[]::new); }
-        protected String[] childrenNamesSpi() { return children.keySet().toArray(String[]::new); }
-        protected AbstractPreferences childSpi(String name) {
-            return children.computeIfAbsent(name, key -> new MemoryPreferences(this, key));
-        }
-        protected void syncSpi() { }
-        protected void flushSpi() { }
-    }
-
     public static void main(String[] args) throws Exception {
-        assertEquals(2, args.length);
+        assertEquals(3, args.length);
         assertTrue(Set.of("gateway", "desktop").contains(args[0]));
         Path home = Path.of(System.getProperty("user.home"));
         assertEquals("remote-test-" + args[0], home.getFileName().toString());
-        // Initialize the JDK's native socket implementation before selecting the
-        // owner-only file credential backend, never the desktop Keychain.
-        java.nio.channels.SocketChannel.open().close();
-        System.setProperty("os.name", "Linux");
-        if ("gateway".equals(args[0])) gateway(home, args[1]);
-        else desktop(home, Integer.parseInt(args[1]));
+        IsolatedHttpsProfile.initialize();
+        boolean standalone = Boolean.parseBoolean(args[2]);
+        if ("gateway".equals(args[0])) gateway(home, args[1], standalone);
+        else desktop(home, Integer.parseInt(args[1]), standalone);
     }
 
-    private static void gateway(Path home, String url) throws Exception {
+    private static void gateway(Path home, String url, boolean standalone) throws Exception {
         assertTrue(url.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/remote_fixture_[0-9a-f]{32}"));
-        System.setProperty("smartstock.remote.gateway", "true");
-        new DatabaseConfig(DatabaseMode.SERVER, url, "postgres", "", "127.0.0.1",
+        System.setProperty("smartstock.remote.gateway", Boolean.toString(standalone));
+        String password = new BufferedReader(new InputStreamReader(System.in)).readLine();
+        new DatabaseConfig(DatabaseMode.SERVER, url, "postgres", password, "127.0.0.1",
                 java.net.URI.create(url.substring(5)).getPort(), 901, 60).save();
-        try (Connection db = DriverManager.getConnection(url, "postgres", ""); Statement sql = db.createStatement()) {
+        System.setProperty("smartstock.db.url", "jdbc:postgresql://other.invalid:5432/store");
+        try {
+            assertEquals("28000", assertThrows(SQLException.class, DB::getConnection).getSQLState());
+        } finally {
+            System.clearProperty("smartstock.db.url");
+        }
+        try (Connection db = DriverManager.getConnection(url, "postgres", password); Statement sql = db.createStatement()) {
             SchemaContractService.installLocalBaseline(db);
             sql.execute("INSERT INTO locations(location_id,name) VALUES(901,'Alpha'),(902,'Beta'),(903,'Other')");
+            sql.execute("""
+                    INSERT INTO remote_admin_commands(command_id, location_id, operation, status)
+                    SELECT gen_random_uuid(), location_id, 'fixture-' || location_id, 'APPLIED_STORE'
+                    FROM locations WHERE location_id IN (901, 902, 903)
+                    """);
             sql.execute("INSERT INTO users(user_id,username,full_name,badge_id,role_id,is_active) "
                     + "VALUES(901,'remote-test','Remote Test','AB901',1,true)");
             sql.execute("INSERT INTO user_locations(user_id,location_id) VALUES(901,901),(901,902)");
@@ -127,7 +170,7 @@ class RemoteAdminHttpsIntegrationTest {
             routes.invoke(constructor.newInstance(server, tls, null));
             server.start();
             try {
-                var client = child(home.getParent(), "desktop", Integer.toString(server.getAddress().getPort()));
+                var client = child(home.getParent(), "desktop", Integer.toString(server.getAddress().getPort()), standalone);
                 Files.copy(home.resolve(".smartstock/lan-api.cer"), home.resolveSibling("remote-test-desktop/gateway.cer"));
                 Process process = client.redirectError(ProcessBuilder.Redirect.INHERIT).start();
                 try (var out = new PrintWriter(process.getOutputStream(), true);
@@ -142,17 +185,24 @@ class RemoteAdminHttpsIntegrationTest {
                     out.println("ROLE_CHANGED");
                     await(in, "AWAIT_REVOCATION");
                     try (var check = sql.executeQuery("""
-                            SELECT d.last_store_id, a.auth_source = b.auth_source AS same_proof,
-                                   a.absolute_expires_at = b.absolute_expires_at AS same_deadline
-                            FROM lan_api_sessions a JOIN lan_api_sessions b USING(device_id, user_id)
-                            JOIN devices d USING(device_id)
-                            WHERE a.location_id=901 AND b.location_id=902
-                              AND a.revoked_at IS NOT NULL AND b.revoked_at IS NULL
+                            SELECT d.last_store_id, count(*) AS grants, count(DISTINCT s.session_hash) AS tokens,
+                                   count(DISTINCT s.auth_source) AS proofs,
+                                   count(DISTINCT s.absolute_expires_at) AS deadlines,
+                                   count(*) FILTER (WHERE s.revoked_at IS NULL) AS live,
+                                   max(s.location_id) FILTER (WHERE s.revoked_at IS NULL) AS current_store
+                            FROM lan_api_sessions s JOIN devices d USING(device_id)
+                            WHERE s.user_id = 901 AND d.access_mode = 'REMOTE_ADMIN'
+                            GROUP BY d.device_id, d.last_store_id
                             """)) {
                         assertTrue(check.next());
-                        assertEquals(901, check.getInt(1));
-                        assertTrue(check.getBoolean(2));
-                        assertTrue(check.getBoolean(3));
+                        assertEquals(901, check.getInt("last_store_id"));
+                        assertEquals(4, check.getInt("grants"));
+                        assertEquals(4, check.getInt("tokens"));
+                        assertEquals(1, check.getInt("proofs"));
+                        assertEquals(1, check.getInt("deadlines"));
+                        assertEquals(1, check.getInt("live"));
+                        assertEquals(902, check.getInt("current_store"));
+                        assertFalse(check.next());
                     }
                     assertEquals(1, sql.executeUpdate("DELETE FROM user_locations WHERE user_id=901 AND location_id=902"));
                     out.println("REVOKED");
@@ -173,7 +223,7 @@ class RemoteAdminHttpsIntegrationTest {
         fail("Desktop exited before " + signal);
     }
 
-    private static void desktop(Path home, int port) throws Exception {
+    private static void desktop(Path home, int port, boolean standalone) throws Exception {
         var in = new BufferedReader(new InputStreamReader(System.in));
         String phrase = in.readLine();
         LanApiClient.saveConnectionSettings(
@@ -196,10 +246,12 @@ class RemoteAdminHttpsIntegrationTest {
         assertEquals("PHYSICAL_STORE_ACCESS_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
                 () -> LanApiClient.pairOnce(phrase, "Simulated register recovery")).code());
         DatabaseConfig remote = DatabaseConfig.load();
-        LanApiClient.saveConnectionSettings(remote.withMode(DatabaseMode.CLIENT));
-        assertEquals("REMOTE_ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
-                () -> LanApiClient.pairOnce(phrase)).code());
-        LanApiClient.saveConnectionSettings(remote);
+        if (standalone) {
+            LanApiClient.saveConnectionSettings(remote.withMode(DatabaseMode.CLIENT));
+            assertEquals("REMOTE_ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
+                    () -> LanApiClient.pairOnce(phrase)).code());
+            LanApiClient.saveConnectionSettings(remote);
+        }
         assertEquals("PENDING_APPROVAL", LanApiClient.pairOnce(phrase).status());
         assertFalse(LanApiClient.claimApprovedCredential());
         assertFalse(LanApiClient.isPaired());
@@ -224,11 +276,18 @@ class RemoteAdminHttpsIntegrationTest {
                 .map(LanApiClient.RemoteStore::locationId).toList());
         assertEquals("STORE_ACCESS_DENIED", assertThrows(LanApiClient.LanApiException.class,
                 () -> LanApiClient.switchRemoteStore(903)).code());
-        var switched = LanApiClient.switchRemoteStore(902);
-        assertEquals(902, switched.user().locationId());
-        denied("/v1/sessions/stores", login, 401, "SESSION_INVALID");
-        assertEquals(902, LanApiClient.refreshSession().getAsJsonObject("user").get("locationId").getAsInt());
-        assertTrue(LanApiClient.loadRemoteCommands().isEmpty());
+        assertCommandScope(901);
+        var switched = login;
+        for (int destination : List.of(902, 901, 902)) {
+            var previous = switched;
+            switched = LanApiClient.switchRemoteStore(destination);
+            assertEquals(destination, switched.user().locationId());
+            assertEquals(login.user().userId(), switched.user().userId());
+            assertEquals(901, DatabaseConfig.load().locationId());
+            denied("/v1/sessions/stores", previous, 401, "SESSION_INVALID");
+            assertEquals(destination, LanApiClient.refreshSession().getAsJsonObject("user").get("locationId").getAsInt());
+            assertCommandScope(destination);
+        }
         // Send directly over HTTPS to exercise the server independently of Swing and client guards.
         denied("/v1/cash/drawer/open", switched, 403, "PHYSICAL_STORE_ACCESS_REQUIRED");
         denied("/v1/products/merge", switched, 409, "STORE_OFFLINE_CURRENT_STATE_REQUIRED");
@@ -237,7 +296,7 @@ class RemoteAdminHttpsIntegrationTest {
         assertEquals("ROLE_CHANGED", in.readLine());
         assertEquals("ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
                 () -> LanApiClient.installStudioModel(StudioQuality.FAST)).code());
-        assertTrue(LanApiClient.loadRemoteCommands().isEmpty());
+        assertCommandScope(902);
         System.out.println("AWAIT_REVOCATION");
         assertEquals("REVOKED", in.readLine());
         assertEquals("STORE_ACCESS_DENIED", assertThrows(LanApiClient.LanApiException.class,
@@ -249,6 +308,11 @@ class RemoteAdminHttpsIntegrationTest {
                 "", "", "", "localhost", port, 901, 60));
         assertFalse(LanApiClient.isPaired());
         assertNull(DatabaseConfig.load().locationId());
+    }
+
+    private static void assertCommandScope(int locationId) throws Exception {
+        assertEquals(List.of("fixture-" + locationId), LanApiClient.loadRemoteCommands().stream()
+                .map(LanApiClient.RemoteCommand::operation).toList());
     }
 
     private static void denied(String route, LanApiClient.LoginResult login, int status, String code) throws Exception {

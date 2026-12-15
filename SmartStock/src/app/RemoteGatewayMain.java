@@ -10,7 +10,7 @@ import services.EmployeeWebRuntimeController;
 import java.sql.Connection;
 import java.util.concurrent.CountDownLatch;
 
-/** Dedicated, opt-in cloud gateway process for credential-free Remote Admin desktops. */
+/** Standalone Remote Admin listener on the active primary, as an alternative to the normal service. */
 public final class RemoteGatewayMain {
     private RemoteGatewayMain() { }
 

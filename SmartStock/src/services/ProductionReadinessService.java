@@ -174,11 +174,7 @@ public final class ProductionReadinessService {
     }
 
     static boolean isLoopbackJdbc(String jdbcUrl) {
-        if (jdbcUrl == null) return false;
-        String value = jdbcUrl.toLowerCase();
-        return value.startsWith("jdbc:postgresql://127.0.0.1:")
-                || value.startsWith("jdbc:postgresql://localhost:")
-                || value.startsWith("jdbc:postgresql://[::1]:");
+        return DatabaseConfig.isLoopbackJdbcUrl(jdbcUrl);
     }
 
     private static Check check(String name, boolean passed, String failure) {
