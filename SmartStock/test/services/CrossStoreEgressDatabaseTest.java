@@ -37,11 +37,14 @@ class CrossStoreEgressDatabaseTest {
 
     @Test void cloudFreshAndExistingMigrationFingerprintsPermissionsAndPruning()throws Exception{database(c->{
         cloudEmulation(c);SchemaContractService.installCloudBaseline(c);
+        assertNull(scalar(c,"SELECT to_regclass('public.product_tags')"));
         for(String resource:SchemaContractService.cloudPostV1MigrationResources()) if(!resource.equals(CLOUD)) SqlScriptRunner.runResource(c,resource);
         String old=UUID.randomUUID().toString();generation(c,old,true);
         SqlScriptRunner.runResource(c,CLOUD);SqlScriptRunner.runResource(c,CLOUD);
         SchemaContractService.refreshCloudContract(c);
         assertTrue(SchemaContractService.validateCloud(c).ready());
+        assertNull(scalar(c,"SELECT to_regclass('public.product_tag_definitions')"));
+        assertNull(scalar(c,"SELECT to_regclass('public.product_tags')"));
         String fingerprint=scalar(c,"SELECT table_fingerprints->>'products' FROM smartstock_store_snapshot_generations WHERE generation_id='"+old+"'");
         assertTrue(fingerprint.matches("[0-9a-f]{64}"));
         String same=UUID.randomUUID().toString();generation(c,same,true);

@@ -91,9 +91,12 @@ public final class LanApiClient {
     public static URI baseUri() {
         URI existing = cachedBaseUri;
         if (existing != null) return existing;
-        int savedPort = parsePort(SecureCredentialStore.read(API_PORT_SECRET), LanApiServer.DEFAULT_PORT);
+        DatabaseConfig config = DatabaseConfig.load();
+        boolean remote = config.mode() == DatabaseMode.REMOTE_ADMIN;
+        int savedPort = parsePort(SecureCredentialStore.read(API_PORT_SECRET),
+                remote ? config.serverPort() : LanApiServer.DEFAULT_PORT);
         int port = Integer.getInteger("smartstock.lan.api.port", savedPort);
-        String host = resolvableServerHost(configuredServerHost());
+        String host = remote ? configuredServerHost() : resolvableServerHost(configuredServerHost());
         URI resolved = URI.create("https://" + host + ":" + port);
         cachedBaseUri = resolved;
         SessionDataCache.setEndpoint(resolved.toString());
@@ -127,16 +130,57 @@ public final class LanApiClient {
 
     /** Saves the administrator-selected LAN service endpoint without storing any database credential. */
     public static void configureEndpoint(String host, int port) throws Exception {
+        configureEndpoint(host, port, DatabaseConfig.load().mode());
+    }
+
+    /** Save explicit setup changes separately from updates to server-assigned location metadata. */
+    public static synchronized void saveConnectionSettings(DatabaseConfig config) throws Exception {
+        DatabaseConfig previous = DatabaseConfig.load();
+        if (config.mode() == DatabaseMode.SERVER) {
+            if (previous.mode() == DatabaseMode.REMOTE_ADMIN) clearServerTrust();
+        } else {
+            String host = config.serverHost();
+            int port = config.serverPort();
+            configureEndpoint(host, port, config.mode());
+            if (config.mode() == DatabaseMode.REMOTE_ADMIN) {
+                // The gateway assigns the first store. Ignore hidden or stale location fields.
+                config = config.withLocationId(requiresReenrollment(previous, config.mode(), host, port)
+                        ? null : previous.locationId());
+            }
+        }
+        config.save();
+    }
+
+    static synchronized void configureEndpoint(String host, int port, DatabaseMode mode) throws Exception {
         String cleanHost = host == null ? "" : host.trim();
-        if (cleanHost.isBlank() || cleanHost.contains("://") || cleanHost.contains("/") || cleanHost.contains("@")) {
-            throw new IllegalArgumentException("Enter only the SmartStock server hostname or IP address.");
-        }
-        if (port < 1 || port > 65535) {
-            throw new IllegalArgumentException("The SmartStock service port must be between 1 and 65535.");
-        }
+        validateEndpoint(cleanHost, port);
+        DatabaseConfig previous = DatabaseConfig.load();
+        // A public HTTPS certificate authenticates a hostname, not a specific
+        // SmartStock installation. Never forward a device or employee token
+        // to a newly selected gateway or reuse a register as a remote device.
+        if (requiresReenrollment(previous, mode, cleanHost, port)) clearServerTrust();
         SecureCredentialStore.write(API_HOST_SECRET, cleanHost);
         SecureCredentialStore.write(API_PORT_SECRET, String.valueOf(port));
         resetTransport(true, false);
+    }
+
+    static boolean requiresReenrollment(DatabaseConfig previous, DatabaseMode mode, String host, int port) {
+        if (previous.mode() != DatabaseMode.REMOTE_ADMIN && mode != DatabaseMode.REMOTE_ADMIN) return false;
+        return previous.mode() != mode || !host.equalsIgnoreCase(previous.serverHost()) || port != previous.serverPort();
+    }
+
+    static void validateEndpoint(String host, int port) {
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("The SmartStock service port must be between 1 and 65535.");
+        }
+        try {
+            URI endpoint = new URI("https://" + host + ":" + port);
+            if (host == null || !host.equalsIgnoreCase(endpoint.getHost()) || endpoint.getPort() != port) {
+                throw new IllegalArgumentException("Enter only the SmartStock server hostname or IP address.");
+            }
+        } catch (java.net.URISyntaxException ex) {
+            throw new IllegalArgumentException("Enter only the SmartStock server hostname or IP address.", ex);
+        }
     }
 
     public static List<DiscoveredServer> discoverServers() throws Exception {
@@ -227,7 +271,7 @@ public final class LanApiClient {
         return pairOnce(administratorPhrase,null);
     }
 
-    public static PairingResult pairOnce(String administratorPhrase,String emergencyReason) throws Exception {
+    public static synchronized PairingResult pairOnce(String administratorPhrase,String emergencyReason) throws Exception {
         String expected = normalizePhrase(administratorPhrase);
         URI endpoint = baseUri();
         Probe probe;
@@ -237,6 +281,7 @@ public final class LanApiClient {
                 throw new IllegalStateException("Configured endpoint did not match the pairing phrase.");
             }
         } catch (Exception initialFailure) {
+            if (RemoteAdminPolicy.isRemoteAdminClient()) throw initialFailure;
             DiscoveredServer match = discoverServers().stream()
                     .filter(server -> matchesPairingProof(expected, server.certificateFingerprint(),
                             server.pairingProof(), server.previousPairingProof()))
@@ -251,7 +296,7 @@ public final class LanApiClient {
         if (!matchesPairingProof(expected, probe.certificateFingerprint(), probe.pairingProof(), probe.previousPairingProof())) {
             throw new IllegalStateException("The pairing phrase does not match the SmartStock server.");
         }
-        saveServerAssignedLocation(probe.locationId());
+        if (!RemoteAdminPolicy.isRemoteAdminClient()) saveServerAssignedLocation(probe.locationId());
         SecureCredentialStore.write(DeviceCredentialService.LAN_API_FINGERPRINT_SECRET,
                 probe.certificateFingerprint());
         resetTransport(false, false);
@@ -347,7 +392,7 @@ public final class LanApiClient {
     }
 
     /** Refreshes descriptive workstation details without changing approval or friendly-name policy. */
-    public static void syncDeviceMetadata() throws Exception {
+    public static synchronized void syncDeviceMetadata() throws Exception {
         if (!isPaired()) return;
         JsonObject request=new JsonObject();
         addDeviceMetadata(request,DeviceUtils.collectDeviceInfo());
@@ -383,7 +428,7 @@ public final class LanApiClient {
     }
 
     /** Called silently at startup; pending approval never becomes an employee prompt. */
-    public static boolean claimApprovedCredential() throws Exception {
+    public static synchronized boolean claimApprovedCredential() throws Exception {
         String challenge = SecureCredentialStore.read(DeviceCredentialService.LAN_API_PAIRING_CHALLENGE_SECRET);
         String fingerprint = SecureCredentialStore.read(DeviceCredentialService.LAN_API_FINGERPRINT_SECRET);
         if (challenge == null || fingerprint == null) return false;
@@ -1231,7 +1276,19 @@ public final class LanApiClient {
     public static boolean isTransferPending(){RegisterTransfer state=transferState();return state!=null&&"PREPARED".equals(state.status());}
     public static void beginEmergencyRecovery(String reason)throws Exception{if(reason==null||reason.isBlank())throw new IllegalArgumentException("An emergency recovery reason is required.");RegisterTransfer state=new RegisterTransfer(null,null,null,0,"","Emergency destination","PREPARED",true,reason,null,null);SecureCredentialStore.write(TRANSFER_STATE_SECRET,GSON.toJson(state));clearServerTrust();}
     private static void enterTransferPending(RegisterTransfer transfer)throws Exception{SecureCredentialStore.write(TRANSFER_STATE_SECRET,GSON.toJson(transfer));clearServerTrust();}
-    private static void clearServerTrust()throws Exception{deleteAndVerify(API_SESSION_SECRET);deleteAndVerify(DeviceCredentialService.LAN_API_TOKEN_SECRET);deleteAndVerify(API_TOKEN_EXPIRES_SECRET);deleteAndVerify(DeviceCredentialService.LAN_API_FINGERPRINT_SECRET);deleteAndVerify(DeviceCredentialService.LAN_API_PAIRING_CHALLENGE_SECRET);deleteAndVerify(API_HOST_SECRET);deleteAndVerify(API_PORT_SECRET);resetTransport(true,true);}
+    private static synchronized void clearServerTrust() throws Exception {
+        try {
+            deleteAndVerify(API_SESSION_SECRET);
+            deleteAndVerify(DeviceCredentialService.LAN_API_TOKEN_SECRET);
+            deleteAndVerify(API_TOKEN_EXPIRES_SECRET);
+            deleteAndVerify(DeviceCredentialService.LAN_API_FINGERPRINT_SECRET);
+            deleteAndVerify(DeviceCredentialService.LAN_API_PAIRING_CHALLENGE_SECRET);
+            deleteAndVerify(API_HOST_SECRET);
+            deleteAndVerify(API_PORT_SECRET);
+        } finally {
+            resetTransport(true, true);
+        }
+    }
     private static void deleteAndVerify(String key)throws Exception{SecureCredentialStore.delete(key);if(SecureCredentialStore.read(key)!=null)throw new IOException("Could not clear old SmartStock server trust from "+SecureCredentialStore.backendLabel()+".");}
     private static void clearTransferState()throws Exception{RegisterTransfer state=transferState();SecureCredentialStore.delete(TRANSFER_STATE_SECRET);if(SecureCredentialStore.read(TRANSFER_STATE_SECRET)!=null&&state!=null)SecureCredentialStore.write(TRANSFER_STATE_SECRET,GSON.toJson(new RegisterTransfer(state.transferId(),state.deviceId(),state.sourceLocationId(),state.destinationLocationId(),state.sourceStoreName(),state.destinationStoreName(),"COMPLETED",state.emergency(),state.reason(),state.preparedAt(),state.expiresAt())));}
     public static List<DeviceSessionRecord> loadDeviceSessions(String deviceId)throws Exception{JsonObject r=new JsonObject();r.addProperty("deviceId",deviceId);JsonObject d=post("/v1/security/devices/sessions",r,true,true);DeviceSessionRecord[]a=GSON.fromJson(d.getAsJsonArray("sessions"),DeviceSessionRecord[].class);return a==null?List.of():List.of(a);}
@@ -1804,7 +1861,8 @@ public final class LanApiClient {
     private static Probe probeUntrusted(URI endpoint) throws Exception {
         BlockingCallGuard.check("LAN health probe");
         long started = System.nanoTime();
-        String reachableHost = resolvableServerHost(endpoint.getHost());
+        String reachableHost = RemoteAdminPolicy.isRemoteAdminClient()
+                ? endpoint.getHost() : resolvableServerHost(endpoint.getHost());
         if (!java.util.Objects.equals(reachableHost, endpoint.getHost())) {
             endpoint = new URI(endpoint.getScheme(), endpoint.getUserInfo(), reachableHost,
                     endpoint.getPort(), endpoint.getPath(), endpoint.getQuery(), endpoint.getFragment());
@@ -2024,7 +2082,9 @@ public final class LanApiClient {
         if (StudioPdfOcrService.PATH.equals(path)) return Duration.ofMinutes(4);
         if (StudioPdfOcrService.STATUS_PATH.equals(path)) return Duration.ofSeconds(25);
         if ("/v1/studio/remove-background".equals(path)) return Duration.ofMinutes(30);
-        if ("/v1/studio/models/refresh".equals(path)) return Duration.ofSeconds(75);
+        // The first status request after a restart verifies installed models from disk.
+        if ("/v1/studio/models/refresh".equals(path) || "/v1/studio/models/status".equals(path))
+            return Duration.ofSeconds(75);
         // Reconciliation includes reference discovery plus a 30-second transfer batch.
         // A single cloud transfer can also take up to its own 90-second deadline.
         if ("/v1/images/reconcile".equals(path)) return Duration.ofMinutes(5);
@@ -2163,7 +2223,8 @@ public final class LanApiClient {
             if (cachedPinnedClient == failedClient) cachedPinnedClient = null;
             client = pinnedClient();
         }
-        URI endpoint = attempt == 0 ? failedEndpoint : alternateProbeEndpoint(failedEndpoint, configuredServerHost());
+        URI endpoint = attempt == 0 || RemoteAdminPolicy.isRemoteAdminClient()
+                ? failedEndpoint : alternateProbeEndpoint(failedEndpoint, configuredServerHost());
         probeTransport(client, endpoint);
         synchronized (TRANSPORT_LOCK) {
             if (cachedPinnedClient == client && failedEndpoint.equals(cachedBaseUri)) {
@@ -2445,9 +2506,11 @@ public final class LanApiClient {
     }
 
     private static void saveServerAssignedLocation(Integer locationId) throws Exception {
-        if (locationId == null || locationId <= 0
-                || DatabaseConfig.load().mode() != data.DatabaseMode.CLIENT) return;
-        DatabaseConfig.load().withLocationId(locationId).save();
+        DatabaseConfig config = DatabaseConfig.load();
+        if (locationId == null || locationId <= 0 || locationId.equals(config.locationId())) return;
+        if (config.mode() == DatabaseMode.CLIENT || config.mode() == DatabaseMode.REMOTE_ADMIN) {
+            config.saveAssignedLocation(locationId);
+        }
     }
 
     private record Probe(String certificateFingerprint, String pairingProof,

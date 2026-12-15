@@ -34,6 +34,11 @@ public final class PcscNfcService {
     }
 
     public static boolean hasReader() {
+        if (com.sun.jna.Platform.isMac()) return MacNfcReader.hasReader();
+        return hasLocalReader();
+    }
+
+    static boolean hasLocalReader() {
         try {
             return !matchingTerminals().isEmpty();
         } catch (Exception ignored) {
@@ -42,6 +47,13 @@ public final class PcscNfcService {
     }
 
     public static String writeAndVerify(String payload) throws Exception {
+        if (com.sun.jna.Platform.isMac()) {
+            return MacNfcReader.request(MacNfcReader.Operation.WRITE, CARD_TIMEOUT, payload).payload();
+        }
+        return writeLocal(payload);
+    }
+
+    static String writeLocal(String payload) throws Exception {
         byte[] expected = payload.getBytes(StandardCharsets.UTF_8);
         return withCard(channel -> {
             byte[] uid = getUid(channel);
@@ -68,6 +80,14 @@ public final class PcscNfcService {
 
     /** Pairs an existing key card, or writes a blank card; never overwrites an employee badge. */
     public static String prepareKeyCard(String newToken) throws Exception {
+        if (com.sun.jna.Platform.isMac()) {
+            ServerStoreKeyService.validateCardToken(newToken);
+            return MacNfcReader.request(MacNfcReader.Operation.PREPARE, CARD_TIMEOUT, newToken).payload();
+        }
+        return prepareLocal(newToken);
+    }
+
+    static String prepareLocal(String newToken) throws Exception {
         ServerStoreKeyService.validateCardToken(newToken);
         return withCard(channel -> {
             CardFamily family=cardFamily(channel.getCard().getATR().getBytes());
@@ -118,6 +138,13 @@ public final class PcscNfcService {
     }
 
     public static ReadResult read(Duration timeout) throws Exception {
+        if (com.sun.jna.Platform.isMac()) {
+            return MacNfcReader.request(MacNfcReader.Operation.READ, timeout, "");
+        }
+        return readLocal(timeout);
+    }
+
+    static ReadResult readLocal(Duration timeout) throws Exception {
         return withCard(timeout, channel -> {
             byte[] uid = getUid(channel);
             CardFamily family = cardFamily(channel.getCard().getATR().getBytes());

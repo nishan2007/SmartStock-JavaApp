@@ -60,6 +60,12 @@ On macOS, run `bash SmartStock/tools/package-macos-release.sh`. Inspect the app
 bundle, update ZIP, and DMG. Build/install validation must take place on macOS;
 a Windows build or Bash syntax check does not validate a Mac release. If signing
 or notarization changes artifact bytes, verify and publish those final bytes.
+The [Mac installer guide](../installer/macos/README.md) describes
+`SMARTSTOCK_MAC_RELEASE_DIR` and the separate signed output. The default build
+uses ad hoc signing for internal use. Public installers need Developer ID
+signing and Apple notarization. Check the processor architecture, run the
+installed app, and verify both upgrade and rollback against a disposable
+copy of the previous installation.
 
 Every application update/installer excludes `.onnx` model weights, retains the
 ONNX runtime and licences, and uses persistent profile models. All packaging
@@ -142,6 +148,23 @@ Alternatively, `package-windows-release.ps1 -Publish` builds and publishes when
 publication is explicitly requested. Use the protected production publisher
 configuration. macOS uses `publish-r2-update.sh <zip> 1.1.1 101001 mac <notes> <dmg>`
 with the operator's protected configuration.
+
+To separate R2 staging from feed publication on macOS, run the following
+from the repository root with the accepted release directory selected.
+
+```sh
+bash SmartStock/tools/publish-r2-update.sh --stage-only \
+  "$SMARTSTOCK_MAC_RELEASE_DIR/smartstock-mac-1.1.202.zip" \
+  1.1.202 101202 mac SmartStock/release-notes-1.1.202-mac.txt
+```
+
+This verifies the hosted catalogue, uploads a content-addressed ZIP, downloads
+the entire object and checks byte equality, size and SHA-256. The last line of
+output proposes metadata. Staging leaves both the update feed and portal
+unchanged. An authorized release operator can verify the exact object through
+the signed download service and publish the matching Mac row using a protected
+database connection. Check for an existing or newer build first. Read the row
+back and check the app's platform and version selection after publication.
 
 Verify published metadata against exact size, SHA-256, version, build and object
 path. The app ZIP and permanent first-install selection are separate publications.

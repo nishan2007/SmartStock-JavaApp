@@ -53,7 +53,8 @@ public record DatabaseConfig(
                 props.getProperty("mode")
         ));
         String host = firstNonBlank(props.getProperty("server.host"), "127.0.0.1");
-        int port = parseInt(firstNonBlank(props.getProperty("server.port"), "5432"), 5432);
+        int defaultPort = mode == DatabaseMode.REMOTE_ADMIN ? 443 : 5432;
+        int port = parseInt(props.getProperty("server.port"), defaultPort);
         String defaultDatabase = EnvironmentProfile.active() == EnvironmentProfile.PRODUCTION
                 ? "smartstock" : "smartstock_dev";
         String database = firstNonBlank(props.getProperty("database.name"), defaultDatabase);
@@ -92,7 +93,7 @@ public record DatabaseConfig(
 
         return new DatabaseConfig(
                 mode,
-                firstNonBlank(jdbcUrl, ""),
+                apiClient ? "" : jdbcUrl,
                 apiClient ? "" : firstNonBlank(savedCredentials.resolve(user), ""),
                 apiClient ? "" : firstNonBlank(savedCredentials.resolve(password), ""),
                 host,
@@ -135,6 +136,18 @@ public record DatabaseConfig(
             SecureCredentialStore.delete(profileSecret(PRIMARY_DB_USER_SECRET));
             SecureCredentialStore.delete(profileSecret(PRIMARY_DB_PASSWORD_SECRET));
         }
+        saveProperties();
+    }
+
+    /** A server-assigned store is metadata. Pairing must not rotate workstation credentials. */
+    public void saveAssignedLocation(int assignedLocation) throws IOException {
+        if (mode == DatabaseMode.SERVER || assignedLocation <= 0) {
+            throw new IllegalArgumentException("An API client and an assigned store are required.");
+        }
+        withLocationId(assignedLocation).saveProperties();
+    }
+
+    private void saveProperties() throws IOException {
         Properties props = new Properties();
         props.setProperty("mode", mode.name());
         props.setProperty("server.host", serverHost);
@@ -178,6 +191,19 @@ public record DatabaseConfig(
         return value;
     }
 
+    /** A launch flag can select a role but cannot assign trust in a different gateway. */
+    public DatabaseConfig forLaunchMode(DatabaseMode newMode) {
+        if (mode != newMode && (mode == DatabaseMode.REMOTE_ADMIN || newMode == DatabaseMode.REMOTE_ADMIN)) {
+            int port = switch (newMode) {
+                case REMOTE_ADMIN -> 443;
+                case SERVER -> 5432;
+                default -> 8443;
+            };
+            return new DatabaseConfig(newMode, "", "", "", "127.0.0.1", port, null, syncIntervalSeconds);
+        }
+        return withMode(newMode);
+    }
+
     public DatabaseConfig withMode(DatabaseMode newMode) {
         return new DatabaseConfig(newMode, jdbcUrl, dbUser, dbPassword, serverHost, serverPort, locationId,
                 syncIntervalSeconds);
@@ -193,13 +219,13 @@ public record DatabaseConfig(
                                           int syncIntervalSeconds) {
         DatabaseMode cleanMode = mode == null ? DatabaseMode.CLIENT : mode;
         String cleanHost = firstNonBlank(serverHost, "127.0.0.1");
-        int cleanPort = serverPort <= 0 ? 5432 : serverPort;
-        DatabaseCredentials savedCredentials = DatabaseCredentials.load();
+        int cleanPort = serverPort > 0 ? serverPort : cleanMode == DatabaseMode.REMOTE_ADMIN ? 443 : 5432;
         String cleanJdbcUrl = firstNonBlank(jdbcUrl, "");
         if (cleanMode == DatabaseMode.CLIENT || cleanMode == DatabaseMode.DISPLAY || cleanMode == DatabaseMode.REMOTE_ADMIN) {
             return new DatabaseConfig(cleanMode, "", "", "", cleanHost, cleanPort, locationId,
                     syncIntervalSeconds <= 0 ? 60 : syncIntervalSeconds);
         }
+        DatabaseCredentials savedCredentials = DatabaseCredentials.load();
         if (isBlank(cleanJdbcUrl)) {
             cleanJdbcUrl = "jdbc:postgresql://" + cleanHost + ":" + cleanPort + "/smartstock";
         }

@@ -3,9 +3,14 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="$ROOT_DIR/target"
-RELEASE_DIR="$TARGET_DIR/release-mac"
+RELEASE_DIR="${SMARTSTOCK_MAC_RELEASE_DIR:-$TARGET_DIR/release-mac}"
+if [[ "$RELEASE_DIR" != /* ]]; then
+  echo 'SMARTSTOCK_MAC_RELEASE_DIR must be an absolute path.' >&2
+  exit 1
+fi
 APP_NAME="SmartStock"
 WORK_DIR="$(mktemp -d /tmp/smartstock-mac-release.XXXXXX)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 APP_BUNDLE="$WORK_DIR/${APP_NAME}.app"
 DMG_STAGING_DIR="$WORK_DIR/dmg-root"
 JPACKAGE_INPUT_DIR="$WORK_DIR/jpackage-input"
@@ -89,8 +94,9 @@ mvn clean package
 
 JAR_PATH="$(ls -t "$TARGET_DIR"/inventory-management-*.jar | head -n 1)"
 JAR_NAME="$(basename "$JAR_PATH")"
-if jar tf "$JAR_PATH" | rg -q '(^|/)(\.env|database-credentials\.txt|database\.properties)$'; then
-  echo "Refusing to package privileged configuration or credential files." >&2
+jar tf "$JAR_PATH" > "$WORK_DIR/application-entries.txt"
+if rg -i '(^|/)(\.env|database-credentials\.txt|database\.properties)$|\.onnx$' "$WORK_DIR/application-entries.txt" >/dev/null; then
+  echo "Refusing to package privileged configuration, credentials or AI weights." >&2
   exit 1
 fi
 VERSION="${JAR_NAME#inventory-management-}"
@@ -100,9 +106,11 @@ BUILD_NUMBER=$((10#$VERSION_MAJOR * 100000 + 10#$VERSION_MINOR * 1000 + 10#$VERS
 ZIP_PATH="$RELEASE_DIR/smartstock-mac-$VERSION.zip"
 DMG_PATH="$RELEASE_DIR/smartstock-mac-$VERSION.dmg"
 
-rm -rf "$RELEASE_DIR"
-trap 'rm -rf "$WORK_DIR"' EXIT
-mkdir -p "$RELEASE_DIR"
+mkdir -p "$(dirname "$RELEASE_DIR")"
+if ! mkdir "$RELEASE_DIR"; then
+  echo 'Choose a new release directory to preserve previously verified artifacts.' >&2
+  exit 1
+fi
 mkdir -p "$JPACKAGE_INPUT_DIR/dependency"
 
 cp "$JAR_PATH" "$JPACKAGE_INPUT_DIR/"
@@ -129,6 +137,7 @@ EOF
   exit 1
 fi
 
+# Retain bin/java. The verified updater and the LaunchAgent must run without a system JDK.
 set +e
 JPACKAGE_OUTPUT="$(jpackage \
   --type app-image \
@@ -141,7 +150,8 @@ JPACKAGE_OUTPUT="$(jpackage \
   --icon "$MAC_ICON_PATH" \
   --mac-package-identifier "com.smartstock.desktop" \
   --add-launcher "SmartStockUpdater=$UPDATER_LAUNCHER_PROPERTIES" \
-  --add-modules "java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.security.jgss,java.security.sasl,java.smartcardio,java.sql,java.transaction.xa,java.xml,jdk.crypto.ec,jdk.httpserver,jdk.management,jdk.unsupported" \
+  --jlink-options "--strip-debug --no-man-pages --no-header-files" \
+  --add-modules "java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.security.jgss,java.security.sasl,java.smartcardio,java.sql,java.transaction.xa,java.xml,jdk.charsets,jdk.crypto.ec,jdk.httpserver,jdk.localedata,jdk.management,jdk.unsupported,jdk.zipfs" \
   --java-options "-Dapple.laf.useScreenMenuBar=true" 2>&1)"
 JPACKAGE_STATUS=$?
 set -e
@@ -157,14 +167,25 @@ if [[ $JPACKAGE_STATUS -ne 0 ]]; then
   fi
 fi
 
-if [[ ! -d "$APP_BUNDLE/Contents/runtime" ]]; then
-  echo "SmartStock.app was created without a bundled runtime." >&2
+RUNTIME_JAVA="$APP_BUNDLE/Contents/runtime/Contents/Home/bin/java"
+if [[ ! -x "$RUNTIME_JAVA" || ! -x "$APP_BUNDLE/Contents/MacOS/SmartStockUpdater" ]]; then
+  echo "SmartStock.app is missing the bundled Java executable or updater." >&2
   exit 1
 fi
 cp "$MAC_DARK_ICON_PATH" "$APP_BUNDLE/Contents/Resources/${APP_NAME}Dark.icns"
+# A store may install as an administrator and run as a different local user.
+# Normalize only the distributable app, leaving the profile and build area private.
+umask 022
+chmod -R a+rX,go-w "$APP_BUNDLE"
 clear_extended_attributes "$APP_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+"$RUNTIME_JAVA" -version
+ditto --norsrc --noextattr --noqtn --noacl "$APP_BUNDLE" "$RELEASE_DIR/$APP_NAME.app"
+if ! codesign --verify --deep --strict "$RELEASE_DIR/$APP_NAME.app"; then
+  echo 'Use SMARTSTOCK_MAC_RELEASE_DIR with a new local directory outside any synced folder.' >&2
+  exit 1
+fi
 
 # The currently installed updater extracts this archive with ditto. Excluding
 # resource forks and extended attributes prevents FinderInfo/AppleDouble data
@@ -189,18 +210,45 @@ if [[ ! -d "$SOURCE_APP" ]]; then
   exit 1
 fi
 
-echo "Installing SmartStock to /Applications..."
-if [[ -d "$TARGET_APP" ]]; then
-  sudo rm -rf "$TARGET_APP"
+echo "Verifying SmartStock before installing..."
+codesign --verify --deep --strict "$SOURCE_APP"
+if ! "$SOURCE_APP/Contents/runtime/Contents/Home/bin/java" -version; then
+  echo "This SmartStock build cannot run on this Mac. Check the processor and macOS version." >&2
+  exit 1
 fi
-sudo ditto "$SOURCE_APP" "$TARGET_APP"
-
-echo "Clearing download quarantine metadata..."
-sudo xattr -rc "$TARGET_APP" 2>/dev/null || true
-
-echo "Applying local personal-use signature..."
-sudo codesign --force --deep --sign - "$TARGET_APP"
-sudo codesign --verify --deep --strict --verbose=2 "$TARGET_APP"
+if [[ -L "$TARGET_APP" ]]; then
+  echo "The destination is a link. Choose a local Applications folder." >&2
+  exit 1
+fi
+if [[ -d "$TARGET_APP" ]] && pgrep -x SmartStock >/dev/null; then
+  echo "Quit SmartStock before replacing the installed copy." >&2
+  exit 1
+fi
+TEMP="$(sudo mktemp -d /Applications/.smartstock-install.XXXXXXXX)"
+STAGED="$TEMP/SmartStock.app"
+PREVIOUS="$TEMP/Previous.app"
+rollback() {
+  if sudo test -d "$PREVIOUS" && [[ ! -e "$TARGET_APP" ]]; then
+    sudo mv "$PREVIOUS" "$TARGET_APP" || echo "Previous app retained at $PREVIOUS" >&2
+  fi
+  sudo rmdir "$TEMP" 2>/dev/null || true
+}
+trap rollback EXIT
+sudo ditto --norsrc --noextattr --noqtn --noacl "$SOURCE_APP" "$STAGED"
+sudo codesign --verify --deep --strict "$STAGED"
+if [[ -d "$TARGET_APP" ]]; then
+  sudo mv "$TARGET_APP" "$PREVIOUS"
+fi
+sudo mv "$STAGED" "$TARGET_APP"
+if ! codesign --verify --deep --strict "$TARGET_APP"; then
+  sudo mv "$TARGET_APP" "$STAGED"
+  exit 1
+fi
+if sudo test -d "$PREVIOUS"; then
+  echo "Previous app preserved at $PREVIOUS"
+fi
+trap - EXIT
+sudo rmdir "$TEMP" 2>/dev/null || true
 
 echo
 echo "SmartStock installed successfully."
@@ -217,14 +265,11 @@ For personal/internal installs, open Terminal and run:
 If macOS allows it, you can also right-click Install SmartStock.command and
 choose Open.
 
-That installer copies SmartStock.app to Applications, clears quarantine metadata,
-and applies a local ad-hoc signature for this Mac.
+The installer verifies the local signature and keeps a previous app for recovery.
+For older installations, run the model migration helper before upgrading.
 
 Manual install:
-  1. Drag SmartStock.app onto Applications.
-  2. Run:
-     sudo xattr -rc /Applications/SmartStock.app
-     sudo codesign --force --deep --sign - /Applications/SmartStock.app
+  Drag SmartStock.app onto Applications.
 
 If macOS says the app cannot be verified, SmartStock has not been signed and
 notarized yet. For internal testing, right-click SmartStock.app and choose Open.
@@ -238,13 +283,19 @@ EOF
 fi
 
 SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
-if unzip -Z1 "$ZIP_PATH" | grep -qi '\.onnx$'; then
+unzip -Z1 "$ZIP_PATH" > "$WORK_DIR/archive-entries.txt"
+if rg -i '\.onnx$' "$WORK_DIR/archive-entries.txt" >/dev/null; then
   echo 'AI models must be published separately from application updates.' >&2
   exit 1
 fi
-unzip -Z1 "$ZIP_PATH" | grep 'catalog-studio-model-NOTICE.txt$' >/dev/null
-unzip -Z1 "$ZIP_PATH" | grep 'birefnet-LICENSE.txt$' >/dev/null
-unzip -Z1 "$ZIP_PATH" | grep 'dependency/onnxruntime-.*\.jar$' >/dev/null
+for dependency in imageio-webp jsoup onnxruntime; do
+  rg "dependency/$dependency-.*\.jar$" "$WORK_DIR/archive-entries.txt" >/dev/null || {
+    echo "Missing runtime dependency: $dependency" >&2
+    exit 1
+  }
+done
+rg '^storefront-web/bundle-manifest.json$' "$WORK_DIR/application-entries.txt" >/dev/null
+node "$ROOT_DIR/tools/verify-app-update.mjs" "$ZIP_PATH" "$VERSION"
 jar --create --file "$RELEASE_DIR/smartstock-ai-model-migration.jar" --main-class app.StudioModelMigration -C "$TARGET_DIR/classes" app/StudioModelMigration.class
 (cd "$RELEASE_DIR" && shasum -a 256 smartstock-ai-model-migration.jar >smartstock-ai-model-migration.jar.sha256)
 printf '%s  %s\n' "$SHA256" "$(basename "$ZIP_PATH")" >"$ZIP_PATH.sha256"
@@ -256,20 +307,12 @@ Version: $VERSION
 SHA-256: $SHA256
 Size bytes: $SIZE_BYTES
 
-Supabase metadata example:
-insert into app_releases (
-  version, build_number, platform, artifact_bucket, artifact_path,
-  sha256, file_size_bytes, release_notes, required, published, published_at
-) values (
-  '$VERSION', $BUILD_NUMBER, 'mac', 'smartstock-releases', 'mac/smartstock-mac-$VERSION.zip',
-  '$SHA256', $SIZE_BYTES, 'SmartStock $VERSION Mac update.', false, true, now()
-);
+Build number: $BUILD_NUMBER
+App bundle: $RELEASE_DIR/$APP_NAME.app
+Verify the installed app before publishing with tools/publish-r2-update.sh.
 EOF
 
 if [[ -f "$DMG_PATH" ]]; then
-  printf '\nBootstrap DMG: %s\n' "$DMG_PATH"
-fi
-
-if [[ -d "$APP_BUNDLE/Contents/runtime" ]]; then
-  printf 'Bundled runtime: %s\n' "$APP_BUNDLE/Contents/runtime"
+  (cd "$RELEASE_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" >"$(basename "$DMG_PATH").sha256")
+  printf '\nInternal bootstrap DMG: %s\n' "$DMG_PATH"
 fi

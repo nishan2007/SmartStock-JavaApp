@@ -221,7 +221,6 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261112120000_order_payment_reversal_permission.sql"
             ,"database/migrations/v1_after/20261121120000_employee_photo_framing.sql"
             ,"database/migrations/v1_after/20261122120100_store_key_permissions_cloud.sql"
-    ,"database/migrations/v1_after/20261123120000_product_tags.sql"
             ,"database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"
             ,"database/migrations/v1_after/20261125180100_customer_order_history_snapshot_cloud.sql"
             ,"database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql"
@@ -234,6 +233,7 @@ public final class SchemaContractService {
             ConcurrentHashMap.newKeySet();
     private static final Set<String> REQUIRED_BUILTIN_PERMISSION_KEYS = Set.of(
             "CANCEL_QUOTATIONS", "CANCEL_INVOICES", "CANCEL_INVOICE_DELIVERIES", "CANCEL_INVOICE_PAYMENTS",
+            "PROCESS_TEMPLATE_SUBMISSIONS", "RESET_TEMPLATE_QUEUE_CODE",
             "REPRINT_STUDIO_RECORDS", StudioImageGeneration.PERMISSION,
             "VIEW_SALES_TASKS", "MANAGE_SALES_TASKS", "SALES_TASK_PAYMENT", "SALES_TASK_REFUND", "SALES_TASK_COLLECT",
             "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_QUOTE", "OVERSEAS_ORDERS_ISSUE", "OVERSEAS_ORDERS_PAYMENT",
@@ -870,9 +870,16 @@ public final class SchemaContractService {
         upgradeStoreTransferUuid(connection);
         upgradeCrossStoreTimeClockIdentity(connection);
         ensureMobileItemWebUpgrade(connection);
+        if (tableExists(connection, "public", "smartstock_schema_metadata")) {
+            ensureOptionalNewItemCostPriceUpgrade(connection);
+            ensureConfigurableTwentyDollarRoundingUpgrade(connection);
+            if (!columnExists(connection, "public", "employee_payroll_settings", "pay_rate")) {
+                ensureEffectiveDatedPayRatesUpgrade(connection);
+                ensureMissingPayrollBaselinesUpgrade(connection);
+            }
+        }
         ensureOneDriveImageUpgrade(connection);
         ensureWhatsAppSalesDocumentsUpgrade(connection);
-        ensureSchedulerLinkEmailUpgrade(connection);
         ensureCashDrawerCountHistoryUpgrade(connection);
         ensureProductVariantsUpgrade(connection);
         ensureProductGroupBarcodesUpgrade(connection);
@@ -919,16 +926,18 @@ public final class SchemaContractService {
         ensureCustomOrderCallStatusUpgrade(connection);
         ensureCatalogSyncIdentityUpgrade(connection);
         ensureCustomerPhoneOwnershipUpgrade(connection);
-        ensureCustomerAccountMergesUpgrade(connection);
-        ensureCustomerCreditHoldsUpgrade(connection);
-        ensureRemovedCustomerPhonesUpgrade(connection);
-        ensureAdditionalCustomerPhonesUpgrade(connection);
         ensureBalanceSheetWorkspacesUpgrade(connection);
+        // The merge migration discovers customer references in the tables
+        // already installed. Install the sales and minutes tables first.
         ensureSalesTasksUpgrade(connection);
         ensureSalesTaskAsapUpgrade(connection);
         ensurePhoneMinutesUpgrade(connection);
         ensurePhoneMinutesWebUpgrade(connection);
         ensurePhoneMinutesOptionalPhoneUpgrade(connection);
+        ensureCustomerAccountMergesUpgrade(connection);
+        ensureCustomerCreditHoldsUpgrade(connection);
+        ensureRemovedCustomerPhonesUpgrade(connection);
+        ensureAdditionalCustomerPhonesUpgrade(connection);
         ensureOneTimeCustomOrderCustomerUpgrade(connection);
         ensureCustomOrderAmendmentsUpgrade(connection);
         ensureDailyHalfDaysUpgrade(connection);
@@ -945,6 +954,14 @@ public final class SchemaContractService {
                 "database/migrations/v1_after/20261211150000_remote_override_codes.sql");
         ensureLocalColumnUpgrade(connection, "customer_files", "file_id", "database/migrations/v1_after/20261212120000_customer_files.sql");
         ensureLocalColumnUpgrade(connection, "customer_files", "photo_frames", "database/migrations/v1_after/20261212220000_customer_photo_frames.sql");
+        ensureLocalUpgrade(connection, "studio intake", () ->
+                        tableExists(connection, "public", "studio_badge_print_records")
+                        && tableExists(connection, "public", "studio_template_submission_links")
+                        && tableExists(connection, "public", "studio_template_submission_sessions")
+                        && tableExists(connection, "public", "studio_template_submissions"),
+                "database/migrations/v1_after/20261019140000_studio_badge_records.sql",
+                "database/migrations/v1_after/20261019150000_studio_template_submissions.sql",
+                "database/migrations/v1_after/20261019150100_studio_submission_permissions.sql");
         ensureBuiltinPermissionsUpgrade(connection);
         ensureCustomItemPermissionNameUpgrade(connection);
         ensureSaleQuickPickSizesUpgrade(connection);
@@ -955,6 +972,7 @@ public final class SchemaContractService {
         ensureSharedCardAndBadgeTemplatesUpgrade(connection);
         ensureIndividualCustomerTemplateRename(connection);
         ensureSchedulerWebUpgrade(connection);
+        ensureSchedulerLinkEmailUpgrade(connection);
         ensureCustomerPhotoCardExpiryUpgrade(connection);
         ensureCustomerTypeAccountClassificationUpgrade(connection);
         ensureAppleWalletBadgeUpgrade(connection);
@@ -962,11 +980,21 @@ public final class SchemaContractService {
         ensureWalletSessionAuthSourcesUpgrade(connection);
         ensureWalletLocationRelevanceUpgrade(connection);
         ensureCrossStoreEgressUpgrade(connection);
+        ensureLocalColumnUpgrade(connection, "product_image_coverage", "product_id",
+                "database/migrations/v1_after/20261113120000_product_image_coverage.sql");
+        ensureProductTagsUpgrade(connection);
         ensureProductMergesUpgrade(connection);
         ensureProductAdDraftsUpgrade(connection);
-        ensureProductTagsUpgrade(connection);
         ensureSharedMobileManagementUpgrade(connection);
         ensureMobileHomeScreenLinksUpgrade(connection);
+        ensureLocalUpgrade(connection, "employee web", () ->
+                        tableExists(connection, "public", "employee_web_runtime")
+                        && tableExists(connection, "public", "employee_web_auth_attempts")
+                        && tableExists(connection, "public", "employee_web_devices")
+                        && tableExists(connection, "public", "employee_web_sessions")
+                        && tableExists(connection, "public", "employee_web_grants"),
+                "database/migrations/v1_after/20261020120000_employee_web.sql",
+                "database/migrations/v1_after/20261020120100_employee_web_permissions.sql");
         ensureEmployeeWebRememberDeviceUpgrade(connection);
         if (tableExists(connection,"public","employee_web_sessions")) {
             ensureLocalColumnUpgrade(connection,"employee_web_sessions","auth_assurance",
@@ -1459,9 +1487,19 @@ public final class SchemaContractService {
     }
 
     private static void ensureLocalColumnUpgrade(Connection connection, String table, String column,
-                                                 String migration) throws SQLException {
-        if (!tableExists(connection, "public", "smartstock_schema_metadata")
-                || columnExists(connection, "public", table, column)) return;
+                                                 String... migrations) throws SQLException {
+        ensureLocalUpgrade(connection, table + "." + column,
+                () -> columnExists(connection, "public", table, column), migrations);
+    }
+
+    @FunctionalInterface
+    private interface LocalSchemaCheck {
+        boolean ready() throws SQLException;
+    }
+
+    private static void ensureLocalUpgrade(Connection connection, String feature, LocalSchemaCheck check,
+                                           String... migrations) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata") || check.ready()) return;
         boolean autoCommit = connection.getAutoCommit();
         connection.setAutoCommit(false);
         try {
@@ -1472,12 +1510,13 @@ public final class SchemaContractService {
                 statement.setInt(1, BASELINE_VERSION);
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next() || !catalogFingerprint(connection, List.of("public"), false).equals(rows.getString(1))) {
-                        throw new SQLException("Local schema drift blocks " + table + "." + column + " upgrade.", "55000");
+                        throw new SQLException("Local schema drift blocks " + feature + " upgrade.", "55000");
                     }
                 }
             }
-            if (!columnExists(connection, "public", table, column)) {
-                SqlScriptRunner.runResource(connection, migration);
+            if (!check.ready()) {
+                for (String migration : migrations) SqlScriptRunner.runResource(connection, migration);
+                if (!check.ready()) throw new SQLException("Incomplete local migration for " + feature, "55000");
                 try (var statement = connection.prepareStatement("""
                         UPDATE public.smartstock_schema_metadata
                         SET resource_fingerprint_sha256=?, catalog_fingerprint_sha256=?
@@ -1486,13 +1525,13 @@ public final class SchemaContractService {
                     statement.setString(1, resourceFingerprint(localContractResources()));
                     statement.setString(2, catalogFingerprint(connection, List.of("public"), false));
                     statement.setInt(3, BASELINE_VERSION);
-                    statement.executeUpdate();
+                    if (statement.executeUpdate() != 1) throw new SQLException("Local schema metadata is missing.");
                 }
             }
             connection.commit();
         } catch (Exception ex) {
             connection.rollback();
-            throw new SQLException("Local schema upgrade failed for " + table + "." + column + ".", ex);
+            throw new SQLException("Local schema upgrade failed for " + feature + ".", ex);
         } finally {
             connection.setAutoCommit(autoCommit);
         }
@@ -2213,28 +2252,27 @@ public final class SchemaContractService {
         }catch(Exception ex){connection.rollback();if(ex instanceof SQLException sql)throw sql;throw new SQLException("Cash drawer count history could not be installed.",ex);}finally{connection.setAutoCommit(auto);}
     }
 
-    public static void ensureSchedulerLinkEmailUpgrade(Connection connection)throws SQLException{
-        if(!tableExists(connection,"public","smartstock_schema_metadata")
-                ||!tableExists(connection,"public","company_customization")
-                ||(columnExists(connection,"public","company_customization","scheduler_link_email_enabled")
-                &&columnExists(connection,"public","company_customization","scheduler_link_notification_email")
-                &&columnExists(connection,"public","scheduler_web_runtime","last_notified_origin")
-                &&columnExists(connection,"public","scheduler_web_runtime","last_notified_recipient")))return;
-        boolean auto=connection.getAutoCommit();connection.setAutoCommit(false);try{
-            SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20260904120000_scheduler_link_email_notifications.sql"));
-            try(PreparedStatement ps=connection.prepareStatement("UPDATE public.smartstock_schema_metadata SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=? WHERE schema_scope='LOCAL' AND baseline_version=?")){ps.setString(1,resourceFingerprint(localContractResources()));ps.setString(2,catalogFingerprint(connection,List.of("public"),false));ps.setInt(3,BASELINE_VERSION);ps.executeUpdate();}
-            connection.commit();
-        }catch(Exception ex){connection.rollback();if(ex instanceof SQLException sql)throw sql;throw new SQLException("Scheduler link email settings could not be installed.",ex);}finally{connection.setAutoCommit(auto);}
+    public static void ensureSchedulerLinkEmailUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "company_customization")
+                || !tableExists(connection, "public", "scheduler_web_runtime")) return;
+        ensureLocalUpgrade(connection, "scheduler link email", () ->
+                        columnExists(connection, "public", "company_customization", "scheduler_link_email_enabled")
+                        && columnExists(connection, "public", "company_customization", "scheduler_link_notification_email")
+                        && columnExists(connection, "public", "scheduler_web_runtime", "last_notified_origin")
+                        && columnExists(connection, "public", "scheduler_web_runtime", "last_notified_recipient"),
+                "database/migrations/v1_after/20260904120000_scheduler_link_email_notifications.sql");
     }
 
-    public static void ensureWhatsAppSalesDocumentsUpgrade(Connection connection)throws SQLException{
-        if(!tableExists(connection,"public","smartstock_schema_metadata")
-                ||!tableExists(connection,"public","customer_accounts"))return;
-        boolean auto=connection.getAutoCommit();connection.setAutoCommit(false);try{
-            SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20260903120000_whatsapp_sales_documents.sql"));
-            try(PreparedStatement ps=connection.prepareStatement("UPDATE public.smartstock_schema_metadata SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=? WHERE schema_scope='LOCAL' AND baseline_version=?")){ps.setString(1,resourceFingerprint(localContractResources()));ps.setString(2,catalogFingerprint(connection,List.of("public"),false));ps.setInt(3,BASELINE_VERSION);ps.executeUpdate();}
-            connection.commit();
-        }catch(Exception ex){connection.rollback();if(ex instanceof SQLException sql)throw sql;throw new SQLException("WhatsApp sales document support could not be installed.",ex);}finally{connection.setAutoCommit(auto);}
+    public static void ensureWhatsAppSalesDocumentsUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "customer_accounts")) return;
+        ensureLocalUpgrade(connection, "WhatsApp sales documents", () ->
+                        columnExists(connection, "public", "customer_accounts", "whatsapp_opt_in")
+                        && columnExists(connection, "public", "customer_accounts", "whatsapp_consent_phone")
+                        && columnExists(connection, "public", "customer_accounts", "whatsapp_consent_at")
+                        && columnExists(connection, "public", "customer_accounts", "whatsapp_consent_by_user_id")
+                        && tableExists(connection, "public", "whatsapp_configuration")
+                        && tableExists(connection, "public", "whatsapp_outbox"),
+                "database/migrations/v1_after/20260903120000_whatsapp_sales_documents.sql");
     }
 
     public static void ensureProductArchivingUpgrade(Connection connection)throws SQLException{
@@ -2488,6 +2526,9 @@ public final class SchemaContractService {
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261112120000_order_payment_reversal_permission.sql"));
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"));
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261122120100_store_key_permissions_cloud.sql"));
+            // Releases before the template queue need its original ADMIN grants
+            // before applying the newer record and reprint permissions.
+            SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261019150100_studio_submission_permissions.sql");
             SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql");
             SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql");
             SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261201120000_order_workflow_permissions.sql");
@@ -3058,6 +3099,10 @@ public final class SchemaContractService {
                 FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid
                 JOIN pg_namespace n ON n.oid=c.relnamespace
                 WHERE n.nspname = ANY (?)
+                  -- The fixed storefront contract already fingerprints column nullability.
+                  -- PostgreSQL 18 also lists these as constraints. Leave recorded public
+                  -- and cloud catalog fingerprints unchanged on every server version.
+                  AND NOT (n.nspname='storefront' AND con.contype='n' AND con.convalidated)
                 """, schemas);
         collect(connection, entries, """
                 SELECT 'index|'||schemaname||'|'||tablename||'|'||indexname||'|'||indexdef

@@ -23,7 +23,7 @@ class CurrentPeriodPayRateIntegrationTest {
             c.setAutoCommit(false);
             try {
                 int user;
-                try (var ps = c.prepareStatement("INSERT INTO users(username,compensation_type,salary) VALUES (?,'SALARY',0) RETURNING user_id")) {
+                try (var ps = c.prepareStatement("INSERT INTO users(username,full_name,compensation_type,salary) VALUES (?,'Salary test','SALARY',0) RETURNING user_id")) {
                     ps.setString(1, "salary-fix-" + UUID.randomUUID());
                     try (var rs = ps.executeQuery()) { rs.next(); user = rs.getInt(1); }
                 }

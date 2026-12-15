@@ -237,10 +237,7 @@ public final class AppUpdateService {
         Path zipPath = stagingDir.resolve("release.zip");
         String signedUrl = createSignedDownloadUrl(release.artifactBucket(), release.artifactPath());
         downloadFile(signedUrl, zipPath);
-        String actualSha256 = sha256(zipPath);
-        if (!actualSha256.equalsIgnoreCase(release.sha256())) {
-            throw new IOException("Checksum mismatch. Expected " + release.sha256() + " but downloaded " + actualSha256 + ".");
-        }
+        verifyReleaseArchive(zipPath, release.fileSizeBytes(), release.sha256());
 
         Path updaterRunner = stagingDir.resolve("smartstock-updater-runner.jar");
         extractUpdaterRunner(zipPath, updaterRunner);
@@ -402,7 +399,8 @@ public final class AppUpdateService {
     }
 
     private static void launchUpdaterAsync(Component parent, Path manifest) {
-        JDialog progress = createProgressDialog(parent, "Waiting for Windows administrator approval and updater startup...");
+        JDialog progress = createProgressDialog(parent, isWindows()
+                ? "Waiting for Windows administrator approval and updater startup..." : "Starting the updater...");
         new SwingWorker<Void, Void>() {
             protected Void doInBackground() throws Exception { launchUpdaterAndExit(manifest); return null; }
             protected void done() {
@@ -544,6 +542,17 @@ public final class AppUpdateService {
         Path parent = appBundle.getParent();
         if (parent == null || !Files.isWritable(parent)) {
             throw new IOException("SmartStock cannot update its current installation. Reinstall SmartStock.app in Applications, then try again.");
+        }
+    }
+
+    static void verifyReleaseArchive(Path zipPath, long expectedBytes, String expectedSha256) throws IOException {
+        long bytes = Files.size(zipPath);
+        if (expectedBytes <= 0 || bytes != expectedBytes) {
+            throw new IOException("Update size mismatch. Expected " + expectedBytes + " bytes but downloaded " + bytes + ".");
+        }
+        String actualSha256 = sha256(zipPath);
+        if (!actualSha256.equalsIgnoreCase(expectedSha256)) {
+            throw new IOException("Checksum mismatch. Expected " + expectedSha256 + " but downloaded " + actualSha256 + ".");
         }
     }
 

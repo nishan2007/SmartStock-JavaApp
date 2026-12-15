@@ -34,27 +34,35 @@ public final class SyncServiceMain {
             if (lanApiServer != null) {
                 lanApiServer.close();
             }
-            SyncServiceStatusService.mark("Stopped", "SmartStock background sync is stopping.");
+            if (DatabaseConfig.load().mode() == DatabaseMode.SERVER) {
+                SyncServiceStatusService.mark("Stopped", "SmartStock background sync is stopping.");
+            }
         }, "smartstock-sync-shutdown"));
 
         System.out.println("Starting SmartStock background sync service.");
         try {
             if (DatabaseConfig.load().mode() == DatabaseMode.SERVER) {
                 services.LocalDatabaseBootstrapService.reconcileConfiguredCredential();
+                SyncServiceStatusService.mark("Starting", "SmartStock background sync is starting.");
             }
         } catch (Exception ex) {
             System.err.println("Saved local server credential reconciliation will retry during setup: "
                     + ex.getMessage());
         }
-        SyncServiceStatusService.mark("Starting", "SmartStock background sync is starting.");
+        DatabaseMode waitingMode = null;
         while (running) {
             DatabaseConfig config = DatabaseConfig.load();
             int intervalSeconds = Math.max(15, config.syncIntervalSeconds());
             if (config.mode() != DatabaseMode.SERVER) {
-                SyncServiceStatusService.mark("Waiting", "Database mode is " + config.mode() + "; background sync runs only in SERVER mode.");
+                stopLanApiForInactiveRole();
+                if (waitingMode != config.mode()) {
+                    waitingMode = config.mode();
+                    System.out.println("Background sync is inactive in " + waitingMode + " mode.");
+                }
                 sleepSeconds(intervalSeconds);
                 continue;
             }
+            waitingMode = null;
 
             try (Connection connection = DB.getConnection()) {
                 if (!services.ServerSetupGuardService.authorizeBackgroundService(connection)) {
@@ -127,8 +135,11 @@ public final class SyncServiceMain {
     }
 
     private static void stopLanApiForInactiveRole() {
-        if(ServerRoleGuard.state()!=ServerRoleGuard.State.PRIMARY&&ServerRoleGuard.state()!=ServerRoleGuard.State.DRAINING)
+        if (DatabaseConfig.load().mode() != DatabaseMode.SERVER
+                || (ServerRoleGuard.state() != ServerRoleGuard.State.PRIMARY
+                && ServerRoleGuard.state() != ServerRoleGuard.State.DRAINING)) {
             services.StoreNetworkProvisioning.close();
+        }
         synchronized (SyncServiceMain.class) {
             if (schedulerWeb != null) {
                 schedulerWeb.close();

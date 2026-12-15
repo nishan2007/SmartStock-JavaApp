@@ -1219,12 +1219,13 @@ public class TimeClock extends JFrame {
 
     private void updateButtons(boolean canClockIn, boolean canLunchStart, boolean canLunchEnd,
                                boolean canBreakStart, boolean canBreakEnd, boolean canClockOut) {
-        setActionButtonState(clockInButton, clockInColor, canClockIn);
-        setActionButtonState(lunchStartButton, lunchStartColor, canLunchStart);
-        setActionButtonState(lunchEndButton, lunchEndColor, canLunchEnd);
-        setActionButtonState(breakStartButton, DeckersPalette.PURPLE, canBreakStart);
-        setActionButtonState(breakEndButton, DeckersPalette.YELLOW, canBreakEnd);
-        setActionButtonState(clockOutButton, clockOutColor, canClockOut);
+        boolean atStore = !services.RemoteAdminPolicy.isRemoteAdminClient();
+        setActionButtonState(clockInButton, clockInColor, atStore && canClockIn);
+        setActionButtonState(lunchStartButton, lunchStartColor, atStore && canLunchStart);
+        setActionButtonState(lunchEndButton, lunchEndColor, atStore && canLunchEnd);
+        setActionButtonState(breakStartButton, DeckersPalette.PURPLE, atStore && canBreakStart);
+        setActionButtonState(breakEndButton, DeckersPalette.YELLOW, atStore && canBreakEnd);
+        setActionButtonState(clockOutButton, clockOutColor, atStore && canClockOut);
     }
 
     private void setActionButtonState(JButton button, Color enabledColor, boolean enabled) {

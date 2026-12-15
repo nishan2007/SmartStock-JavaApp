@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { prepareLegacyPreviews } from '../src/prepare-previews.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function fixture(t) {
-    const root = await mkdtemp(join(tmpdir(), 'smartdrive-preview-prepare-'));
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'smartdrive-preview-prepare-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const stores = { 1: join(root, 'Stores', '1') }, records = [];
     for (const number of [1, 2]) {

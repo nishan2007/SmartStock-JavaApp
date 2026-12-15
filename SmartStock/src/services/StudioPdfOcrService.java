@@ -56,6 +56,13 @@ final class StudioPdfOcrService {
         }
 
         private static String defaultExecutable() {
+            // Finder and launchd do not normally inherit Homebrew's bin directory.
+            if (System.getProperty("os.name", "").startsWith("Mac")) {
+                for (String candidate : List.of("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract")) {
+                    Path binary = Path.of(candidate);
+                    if (Files.isRegularFile(binary) && Files.isExecutable(binary)) return candidate;
+                }
+            }
             String programFiles = System.getenv("ProgramFiles");
             if (programFiles != null && !programFiles.isBlank()) {
                 Path installed = Path.of(programFiles, "Tesseract-OCR", "tesseract.exe");

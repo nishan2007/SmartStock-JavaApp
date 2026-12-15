@@ -14,6 +14,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class StudioPreviewPreparationTest {
     @TempDir Path temporary;
 
+    @org.junit.jupiter.api.BeforeEach
+    void usePhysicalTemporaryDirectory() throws IOException {
+        // macOS places temporary directories below /var, a link to /private/var.
+        temporary = temporary.toRealPath();
+    }
+
     @Test void preservesMigratedIdentityFromNativeStreamInPreparedDocument() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         Path file = temporary.resolve("migrated.sstbadge"), recovery = Files.createDirectory(temporary.resolve("recovery"));

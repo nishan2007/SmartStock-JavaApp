@@ -115,7 +115,7 @@ public final class AiModelsDialog extends JDialog {
         }
         void update(JsonObject model) {
             long size = model.get("sizeBytes").getAsLong();
-            info.setText(model.get("version").getAsString() + " • " + formatBytes(size)
+            info.setText(model.get("version").getAsString() + (size > 0 ? " • " + formatBytes(size) : "")
                     + " • " + (model.get("available").getAsBoolean() ? "Ready to use" : "Unavailable"));
             JsonObject job = model.getAsJsonObject("progress");
             String state = job.get("state").getAsString();

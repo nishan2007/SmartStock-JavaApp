@@ -19,6 +19,8 @@ class CustomOrderSpoilDatabaseTest {
      CREATE TABLE roles(role_id serial PRIMARY KEY,role_name text);INSERT INTO roles(role_name) VALUES('ADMIN');
      CREATE TABLE role_permissions(role_id int,permission_id int,updated_at timestamptz,PRIMARY KEY(role_id,permission_id));
      CREATE TABLE locations(location_id int PRIMARY KEY); INSERT INTO locations VALUES(1),(2);
+     CREATE TABLE custom_order_payments(payment_id bigint PRIMARY KEY);
+     CREATE TABLE cash_drawer_sessions(cash_drawer_session_id bigint PRIMARY KEY);
      CREATE TABLE custom_orders(custom_order_id bigint PRIMARY KEY,location_id int,order_number text,customer_name text,status text,created_at timestamptz DEFAULT now());
      CREATE TABLE custom_order_items(custom_item_id bigint PRIMARY KEY,product_type text,has_variants boolean DEFAULT false,reorder_level numeric DEFAULT 0,quantity_on_hand numeric,sold_quantity numeric DEFAULT 0,updated_at timestamptz);
      CREATE TABLE custom_order_item_variants(custom_variant_id bigint PRIMARY KEY,custom_item_id bigint,reorder_level numeric DEFAULT 0,quantity_on_hand numeric,sold_quantity numeric DEFAULT 0,is_active bool DEFAULT true,updated_at timestamptz);
@@ -33,8 +35,15 @@ class CustomOrderSpoilDatabaseTest {
      """);
     String migration=SqlScriptRunner.readResource("database/migrations/v1_after/20261008170000_custom_order_spoils.sql");SqlScriptRunner.runSql(c,migration);SqlScriptRunner.runSql(c,migration);
     SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261116120000_custom_inventory_per_store.sql"));
+    SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261211130000_cross_store_order_tills.sql"));
+    SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261211140000_cross_store_order_stock.sql"));
     sql(c,"UPDATE custom_order_items SET has_variants=true WHERE custom_item_id=2");
     c.setAutoCommit(false);CustomItemStockService.migrateLegacy(c,1);c.commit();var photos=List.of(new CustomOrderSpoilService.Photo(new byte[]{1,2,3}));UUID first=UUID.randomUUID();
+    sql(c,"UPDATE custom_order_lines SET stock_source_store_id=2 WHERE custom_order_line_id=11");
+    assertEquals("22023",assertThrows(SQLException.class,()->CustomOrderSpoilService.submit(c,1,5,"Employee",first,1,11,"Smudged",photos)).getSQLState());
+    assertEquals(0,number(c,"SELECT count(*) FROM custom_order_spoils"));
+    assertEquals(0,number(c,"SELECT count(*) FROM custom_order_spoil_photos"));
+    c.rollback();
     CustomOrderSpoilService.submit(c,1,5,"Employee",first,1,11,"Smudged",photos);c.commit();assertEquals(0,number(c,"SELECT custom_stock_value(1,NULL,1,'quantity_on_hand')"));
     CustomOrderSpoilService.submit(c,1,5,"Employee",first,1,11,"Smudged",photos);c.commit();assertEquals(1,number(c,"SELECT count(*) FROM custom_order_item_movements"));
     assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.submit(c,1,5,"Employee",first,1,11,"Different reason",photos));c.rollback();
@@ -57,9 +66,11 @@ class CustomOrderSpoilDatabaseTest {
     assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.photo(c,2,photo));assertNotNull(CustomOrderSpoilService.photo(c,1,photo));
     c.commit();String client="spoil_client_"+UUID.randomUUID().toString().replace("-","");sql(root,"CREATE ROLE "+client+" NOLOGIN");
     try{
+     // PostgreSQL 16+ no longer gives a non-superuser creator SET ROLE automatically.
+     sql(root,"GRANT "+client+" TO CURRENT_USER");
      sql(c,"GRANT USAGE ON SCHEMA public TO "+client);sql(c,"GRANT SELECT ON custom_order_spoils,custom_order_spoil_photos TO "+client);c.commit();
      sql(c,"SET ROLE "+client);assertEquals(0,number(c,"SELECT count(*) FROM custom_order_spoils"));assertEquals(0,number(c,"SELECT count(*) FROM custom_order_spoil_photos"));sql(c,"RESET ROLE");c.commit();
-    }finally{sql(c,"RESET ROLE");sql(c,"REVOKE SELECT ON custom_order_spoils,custom_order_spoil_photos FROM "+client);sql(c,"REVOKE USAGE ON SCHEMA public FROM "+client);c.commit();sql(root,"DROP ROLE "+client);}
+    }finally{c.rollback();sql(c,"RESET ROLE");sql(c,"REVOKE SELECT ON custom_order_spoils,custom_order_spoil_photos FROM "+client);sql(c,"REVOKE USAGE ON SCHEMA public FROM "+client);c.commit();sql(root,"DROP ROLE "+client);}
 
    }finally{sql(root,"DROP DATABASE "+db+" WITH (FORCE)");}
   }

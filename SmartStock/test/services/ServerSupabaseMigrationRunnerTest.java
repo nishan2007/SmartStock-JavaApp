@@ -52,7 +52,7 @@ class ServerSupabaseMigrationRunnerTest {
 
     @Test
     void v1ManifestContainsOnlyTheCanonicalBaselineAndImmutablePostV1Chain() {
-        assertEquals(53, ServerSupabaseMigrationRunner.migrationResources().size());
+        assertEquals(52, ServerSupabaseMigrationRunner.migrationResources().size());
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains(
                 "database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql"));
         assertFalse(ServerSupabaseMigrationRunner.migrationResources().contains(
@@ -62,7 +62,8 @@ class ServerSupabaseMigrationRunnerTest {
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261125180100_customer_order_history_snapshot_cloud.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"));
-        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261123120000_product_tags.sql"));
+        assertFalse(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261123120000_product_tags.sql"),
+                "Product tags require the local POS products table and reach recovery through the store snapshot.");
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261122120100_store_key_permissions_cloud.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261121120000_employee_photo_framing.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261112120000_order_payment_reversal_permission.sql"));

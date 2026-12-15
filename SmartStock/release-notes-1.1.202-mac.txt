@@ -1,0 +1,9 @@
+SmartStock 1.1.202 for Apple silicon Macs
+
+Update the store server first, then the registers. Reload Deckers after the server restarts. On an older Mac with bundled AI models, run the verified model migration helper before the first upgrade.
+
+- Configure the HTTPS gateway and enroll Remote Admin from the welcome screen. An administrator must approve the device in Device Management. Switching assigned stores requires the updated gateway service. Checkout, drawer operations and physical receiving stay at the store.
+- Mac login stays available if the NFC reader service stops responding. The updater checks the new app and Java runtime before replacing the installed copy.
+- Web Status groups Deckers, Customer Website, PICS and Store Infrastructure. Approved phones with Web Status enabled and Device Management access can also monitor service health.
+- PICS reports public page availability and store photo uploads separately. Custom Order Spoils improves photo handling and confirmation on phones.
+- This Mac package includes the Java runtime, updater and storefront assets. Administrators can install Fast and Best models separately and use them offline.

@@ -39,6 +39,23 @@ class StudioModelServiceTest {
         assertEquals(store.resolve(StudioQuality.BEST), restarted.resolve(StudioQuality.BEST));
     }
 
+    @Test void statusChecksIdentityAfterAnEqualSizeReplacement() throws Exception {
+        var best = entry(StudioQuality.BEST, "best model");
+        var store = new StudioModelService(root, key -> new ByteArrayInputStream("best model".getBytes()));
+        store.install(best);
+        Path file = root.resolve(best.sha256() + ".onnx");
+        assertEquals(true, store.status().get(1).get("available"));
+        Path replacement = Files.writeString(root.resolve("replacement"), "fake model");
+        if (Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).fileKey() != null)
+            Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(file));
+        else Files.setLastModifiedTime(replacement, java.nio.file.attribute.FileTime.fromMillis(1000));
+        Files.move(replacement, file, StandardCopyOption.REPLACE_EXISTING);
+        assertEquals(false, store.status().get(1).get("available"));
+        assertFalse(store.available(StudioQuality.BEST));
+        store.install(best);
+        assertTrue(store.available(StudioQuality.BEST));
+    }
+
     @Test void failedUpdatesRetainActiveVersionAndClearPartialFiles() throws Exception {
         var first = entry(StudioQuality.FAST, "old model");
         var second = entry(StudioQuality.FAST, "new model");

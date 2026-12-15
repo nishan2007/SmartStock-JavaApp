@@ -18,7 +18,10 @@ class StudioFontLibraryTest {
  }
  @Test void downloadCannotEscapeStorage()throws Exception{var r=request("READ");r.addProperty("sha256","../catalog.json");r.addProperty("offset",0);assertThrows(IllegalArgumentException.class,()->new StudioFontLibrary(root).execute(1,false,r));}
  @Test void validFontIsRetainedAcrossServerRestartAndDuplicateUpload()throws Exception{
-  Path source=Path.of(System.getProperty("os.name").startsWith("Windows")?"C:/Windows/Fonts/arial.ttf":"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");Assumptions.assumeTrue(Files.isRegularFile(source),"Requires a local TrueType font");byte[] bytes=Files.readAllBytes(source);var library=new StudioFontLibrary(root);
+  String os=System.getProperty("os.name");
+  Path source=Path.of(os.startsWith("Windows")?"C:/Windows/Fonts/arial.ttf":
+          os.startsWith("Mac")?"/System/Library/Fonts/Supplemental/Arial.ttf":"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+  Assumptions.assumeTrue(Files.isRegularFile(source),"Requires a local TrueType font");byte[] bytes=Files.readAllBytes(source);var library=new StudioFontLibrary(root);
   for(int attempt=0;attempt<2;attempt++){
    var begin=request("BEGIN");begin.addProperty("name","original.ttf");begin.addProperty("license","Test font notice");begin.addProperty("size",bytes.length);String id=library.execute(1,true,begin).get("uploadId").getAsString();
    for(int offset=0;offset<bytes.length;offset+=StudioFontLibrary.CHUNK){var chunk=request("CHUNK");chunk.addProperty("uploadId",id);chunk.addProperty("offset",offset);chunk.addProperty("bytes",java.util.Base64.getEncoder().encodeToString(java.util.Arrays.copyOfRange(bytes,offset,Math.min(bytes.length,offset+StudioFontLibrary.CHUNK))));library.execute(1,true,chunk);}

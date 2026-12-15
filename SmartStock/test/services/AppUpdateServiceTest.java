@@ -18,6 +18,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppUpdateServiceTest {
     @Test
+    void verifiesBothReleaseSizeAndDigestBeforeStaging(@TempDir Path folder) throws Exception {
+        Path zip = Files.writeString(folder.resolve("release.zip"), "abc");
+        String digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        AppUpdateService.verifyReleaseArchive(zip, 3, digest);
+        assertThrows(IOException.class, () -> AppUpdateService.verifyReleaseArchive(zip, 4, digest));
+        assertThrows(IOException.class, () -> AppUpdateService.verifyReleaseArchive(zip, 3, "0".repeat(64)));
+    }
+
+    @Test
     void compatibilityRetryRecognizesTagFailuresWithoutRetryingCertificateErrors() {
         assertTrue(AppUpdateService.isTlsTagMismatch(new IOException(
                 new javax.crypto.AEADBadTagException("Tag mismatch!"))));
@@ -111,7 +120,7 @@ class AppUpdateServiceTest {
                 Path.of("C:\\Users\\Test User\\stage's\\updater.jar"),
                 Path.of("C:\\Users\\Test User\\stage's\\update.properties"));
 
-        assertTrue(command.get(0).endsWith("WindowsPowerShell\\v1.0\\powershell.exe"));
+        assertTrue(Path.of(command.get(0)).endsWith(Path.of("WindowsPowerShell", "v1.0", "powershell.exe")));
         String script = command.get(command.size() - 1);
         assertTrue(script.contains("-Verb RunAs"));
         assertTrue(script.contains("-WindowStyle Hidden"));

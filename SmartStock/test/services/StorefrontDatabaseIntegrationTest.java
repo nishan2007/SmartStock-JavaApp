@@ -183,6 +183,7 @@ class StorefrontDatabaseIntegrationTest {
                 StorefrontSchema.ensure(backup);
                 for(String damage:List.of("DROP INDEX storefront.storefront_orders_expiry",
                         "ALTER TABLE storefront.orders DROP COLUMN note",
+                        "ALTER TABLE storefront.orders ALTER COLUMN total DROP NOT NULL",
                         "ALTER TABLE storefront.orders ALTER COLUMN total TYPE numeric(8,2)",
                         "ALTER TABLE storefront.customer_links DROP CONSTRAINT customer_links_location_id_customer_uuid_key",
                         "GRANT USAGE ON SCHEMA storefront TO PUBLIC")){

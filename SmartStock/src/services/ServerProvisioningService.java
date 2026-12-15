@@ -24,7 +24,12 @@ public final class ServerProvisioningService {
     private ServerProvisioningService() {
     }
 
-    public static ProvisionResult provision(DatabaseConfig config) throws Exception {
+    /** Local-only path for the Mac installer. It never requests a cloud restore or starts a service. */
+    public static ProvisionResult provisionLocalOnly(DatabaseConfig config) throws Exception {
+        return new ProvisionResult(String.join("\n", prepareLocalDatabase(config)));
+    }
+
+    private static List<String> prepareLocalDatabase(DatabaseConfig config) throws Exception {
         if (config.mode() != DatabaseMode.SERVER) {
             throw new SQLException("Switch Mode to SERVER before provisioning this machine.");
         }
@@ -65,6 +70,11 @@ public final class ServerProvisioningService {
             steps.add("Validated local schema version " + readiness.version() + ".");
         }
 
+        return steps;
+    }
+
+    public static ProvisionResult provision(DatabaseConfig config) throws Exception {
+        List<String> steps = prepareLocalDatabase(config);
         if (ServerSupabaseCredentials.isConfigured()) {
             CloudSyncManifest manifest = CloudSyncManifest.fetch();
             steps.add("Verified the server-only Supabase HTTPS API ("
@@ -86,7 +96,7 @@ public final class ServerProvisioningService {
             steps.add("Cloud sync and recovery are disabled until the server-only Supabase credential is installed; local POS and LAN operation remain available offline.");
         }
 
-        config.save();
+        LanApiClient.saveConnectionSettings(config);
         PostgresRuntimeService.CommandResult lanResult = PostgresRuntimeService.ensureServiceOnlyDatabaseAccess(config);
         steps.add("Saved server-mode configuration.");
         steps.add(lanResult.success()

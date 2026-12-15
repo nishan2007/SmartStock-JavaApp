@@ -62,6 +62,22 @@ class CustomerCreditHoldDatabaseTest {
         }
     }
 
+    @Test void legacyMacChargePreservesTheExplanationAndStillHonorsCreditHolds() throws Exception {
+        try (var c = open()) {
+            var request = json("""
+                    {"customerId":990,"amount":20,"action":"CHARGE","note":"Badge printing","allocations":[]}
+                    """);
+            LanCustomerAccountService.adjust(c, request, DEVICE, ADMIN, "Credit Admin", STORE);
+            assertEquals(1, scalar(c, """
+                    SELECT COUNT(*) FROM customer_account_transactions
+                    WHERE customer_id=990 AND transaction_type='MANUAL_CHARGE' AND amount=20 AND note='Badge printing'
+                    """));
+            LanCustomerAccountService.setCreditHold(c, CUSTOMER, true, DEVICE, ADMIN, STORE);
+            blocked(c, () -> LanCustomerAccountService.adjust(c, request, DEVICE, ADMIN, "Credit Admin", STORE));
+            c.rollback();
+        }
+    }
+
     @Test void blocksNewCreditAcrossPostingPathsAndAllowsPayment() throws Exception {
         try (var c = open()) {
             ServerRequestIdentity.bind(ADMIN, STORE, "Credit hold test store", "Credit Admin",

@@ -56,6 +56,14 @@ and the [Tesseract project's English language data](https://github.com/tesseract
 are pinned in SmartStock. See the [PDF Editor setup guide](../../SmartStudio/docs/pdf-editor.md)
 for other server platforms and custom language configurations.
 
+On a Mac store server, install Tesseract and the required language data on the
+server account. SmartStock checks `/opt/homebrew/bin/tesseract` and
+`/usr/local/bin/tesseract` even when Finder or the service has a limited
+search path. To select another executable, set `executable` to its absolute
+path in `~/.smartstock/profiles/<environment>/studio-ocr.properties`. Use
+`dataDirectory` and `language` for custom language files. Refresh **AI Models**
+to run a local recognition check. The Mac does not fetch the Windows runtime.
+
 ## Storage and compatibility
 
 Models live at `~/.smartstock/profiles/<environment>/ai-models`, under the same
