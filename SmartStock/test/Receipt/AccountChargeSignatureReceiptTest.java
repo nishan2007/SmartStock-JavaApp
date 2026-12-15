@@ -17,7 +17,9 @@ class AccountChargeSignatureReceiptTest {
     @Test void authorizedAccountReceiptIncludesBlankSigningSectionAtBottomIncludingReprint()throws Exception{
         var settings=new Gson().fromJson("{\"companyName\":\"DECKERS\",\"footerLine\":\"Thank you\"}",CompanyCustomizationManager.ReceiptSettings.class);
         String text=ReceiptFormatter.formatText(receipt("Jane Collector"),settings);
-        java.nio.file.Files.writeString(java.nio.file.Path.of("target/account-charge-receipt-preview.txt"),text);
+        var preview = java.nio.file.Path.of("target/account-charge-receipt-preview.txt");
+        java.nio.file.Files.createDirectories(preview.getParent());
+        java.nio.file.Files.writeString(preview,text);
         assertFalse(text.contains("Collected by:"));
         assertTrue(text.contains("Account balance"));assertTrue(text.contains("1,250")||text.contains("1250"));
         assertTrue(text.contains("Signature"));assertFalse(text.contains("Date: _"));
