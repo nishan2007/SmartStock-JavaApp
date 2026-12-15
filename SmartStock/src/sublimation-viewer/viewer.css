@@ -1,0 +1,15 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem system-ui, sans-serif; color: #211833; background: #f3f0f8; }
+main { width: min(100% - 2rem, 70rem); margin: 1.5rem auto; }
+h1 { margin: 0 0 1rem; font-size: 1.5rem; }
+#stage { height: min(72vh, 52rem); border: 1px solid #d9d2e8; border-radius: .65rem; overflow: hidden; background: #e9e4f2; }
+#stage canvas { display: block; }
+nav { margin-top: .8rem; display: flex; gap: .5rem; flex-wrap: wrap; }
+[hidden] { display: none; }
+button { background: white; color: #39245b; border: 1px solid #b8a9d2; border-radius: .4rem; padding: .5rem .8rem; font: inherit; }
+button[aria-pressed="true"] { background: #e7dcf2; border-color: #6e48b4; }
+button:focus-visible { outline: 3px solid #6e48b4; outline-offset: 2px; }
+#status { min-height: 1.5em; }
+#photo-list { display: flex; flex-wrap: wrap; gap: 1rem; margin-block: 1rem; }
+#photo-list figure { margin: 0; }
+#photo-list img { max-width: min(100%, 18rem); max-height: 18rem; display: block; }

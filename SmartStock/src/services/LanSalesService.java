@@ -42,17 +42,21 @@ final class LanSalesService {
         return checkoutInternal(connection,body,deviceId,userId,userName,locationId,approvalConsumer,null,true);
     }
     static Map<String,Object> checkoutSalesTask(Connection c,JsonObject body,UUID device,int user,String name,int location,ApprovalConsumer approvals,JsonObject quote,BigDecimal advance)throws Exception {
-        return checkoutInternal(c,body,device,user,name,location,approvals,quote,false,advance);
+        return checkoutInternal(c,body,device,user,name,location,approvals,quote,false,advance,"SALES_TASK_COLLECT");
+    }
+
+    static Map<String,Object> previewSalesTask(Connection c,JsonObject body,UUID device,int user,String name,int location,ApprovalConsumer approvals)throws Exception {
+        return checkoutInternal(c,body,device,user,name,location,approvals,null,true,null,"MANAGE_SALES_TASKS");
     }
     private static Map<String,Object> checkoutInternal(Connection connection,JsonObject body,UUID deviceId,int userId,String userName,int locationId,ApprovalConsumer approvalConsumer,JsonObject lockedQuote,boolean preview)throws Exception {
-        return checkoutInternal(connection,body,deviceId,userId,userName,locationId,approvalConsumer,lockedQuote,preview,null);
+        return checkoutInternal(connection,body,deviceId,userId,userName,locationId,approvalConsumer,lockedQuote,preview,null,"MAKE_SALE");
     }
-    private static Map<String,Object> checkoutInternal(Connection connection,JsonObject body,UUID deviceId,int userId,String userName,int locationId,ApprovalConsumer approvalConsumer,JsonObject lockedQuote,boolean preview,BigDecimal taskAdvance)throws Exception {
+    private static Map<String,Object> checkoutInternal(Connection connection,JsonObject body,UUID deviceId,int userId,String userName,int locationId,ApprovalConsumer approvalConsumer,JsonObject lockedQuote,boolean preview,BigDecimal taskAdvance,String checkoutPermission)throws Exception {
         StorefrontService.lock(connection,locationId);
         CheckoutRequest request = GSON.fromJson(body, CheckoutRequest.class);
         validateRequest(request);
         Set<String> permissions = loadPermissions(connection, userId);
-        requirePermission(permissions, "MAKE_SALE");
+        requirePermission(permissions, checkoutPermission);
 
         CashDrawerContext drawer = CashDrawerService.resolveDrawerForDevice(
                 connection, locationId, deviceId.toString());
@@ -168,6 +172,11 @@ final class LanSalesService {
             eligibleVat=eligibleVat.add(money(net.multiply(rate).divide(HUNDRED,2,RoundingMode.HALF_UP)));
         }
         if(lockedQuote!=null && request.loyaltyPoints()>0)throw new SQLException("Apply loyalty through the original order before payment.");
+        if (!preview && accountPayment && request.loyaltyPoints() > 0 && request.customerId() != null) {
+            // The loyalty authority can reserve points outside the checkout transaction.
+            PhoneMinutesService.lockCustomer(connection, request.customerId(), true);
+            CustomerCreditHold.requireCreditAvailable(connection, request.customerId());
+        }
         BigDecimal loyaltyDiscount=LoyaltyCheckout.reserve(connection,loyaltyDocument,request.customerId(),request.loyaltyPoints(),loyaltyEligible,locationId,preview);
         BigDecimal loyaltyMultiplier=loyaltyEligible.signum()==0?BigDecimal.ONE:BigDecimal.ONE.subtract(loyaltyDiscount.divide(loyaltyEligible,12,RoundingMode.HALF_UP));
         preVatTotal=preVatTotal.subtract(loyaltyDiscount);
@@ -501,8 +510,9 @@ final class LanSalesService {
 
     private static void chargeCustomerAccount(Connection c, int customerId, BigDecimal amount, int userId,
                                               String userName, UUID deviceId, int locationId) throws SQLException {
-        CustomerAccountLedgerService.requireCurrentMultiStoreBalance(c,locationId);
         PhoneMinutesService.lockCustomer(c,customerId,true);
+        CustomerCreditHold.requireCreditAvailable(c,customerId);
+        CustomerAccountLedgerService.requireCurrentMultiStoreBalance(c,locationId);
         CustomerAccountLedgerService.repairCustomerBalance(c,customerId);
         try (PreparedStatement lock = c.prepareStatement("SELECT credit_limit,current_balance,customer_card_expires_on FROM customer_accounts WHERE customer_id=? AND is_active=TRUE AND internal_expense_location_id IS NULL FOR UPDATE")) {
             lock.setInt(1, customerId);

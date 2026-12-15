@@ -201,10 +201,13 @@ public final class ServerCustomOrderDataService {
                 SELECT customer_id, name, phone,
                        COALESCE(account_number,'') AS account_number,
                        COALESCE(email,'') AS email,COALESCE(require_charge_authorization,FALSE) AS require_charge_authorization,
-                       COALESCE(custom_order_discount_enabled,FALSE),COALESCE(custom_order_discount_percent,0),custom_order_deposit_exempt
+                       COALESCE(custom_order_discount_enabled,FALSE),COALESCE(custom_order_discount_percent,0),
+                       custom_order_deposit_exempt,
+                       COALESCE((SELECT h.credit_on_hold FROM customer_credit_holds h WHERE h.customer_uuid=customer_accounts.sync_uuid),FALSE)
                 FROM customer_accounts
                 WHERE is_active = TRUE
-                  AND (? = '' OR name ILIKE ? OR COALESCE(phone, '') ILIKE ? OR COALESCE(email,'') ILIKE ? OR COALESCE(account_number,'') ILIKE ?)
+                  AND (? = '' OR name ILIKE ? OR COALESCE(phone, '') ILIKE ? OR COALESCE(email,'') ILIKE ? OR COALESCE(account_number,'') ILIKE ?
+                       OR (? ~ '^[+0-9(). -]+$' AND public.customer_phone_key(phone) = public.customer_phone_key(?)))
                 ORDER BY name
                 LIMIT 100
                 """;
@@ -215,6 +218,8 @@ public final class ServerCustomOrderDataService {
             ps.setString(3, pattern);
             ps.setString(4, pattern);
             ps.setString(5, pattern);
+            ps.setString(6, searchText);
+            ps.setString(7, searchText);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     customers.add(new CustomerOption(
@@ -222,7 +227,7 @@ public final class ServerCustomOrderDataService {
                             rs.getString("name"),
                             rs.getString("phone"),
                             rs.getString("account_number"),
-                            rs.getString("email"),rs.getBoolean("require_charge_authorization"),rs.getBoolean(7),rs.getBigDecimal(8),rs.getBoolean(9)
+                            rs.getString("email"),rs.getBoolean("require_charge_authorization"),rs.getBoolean(7),rs.getBigDecimal(8),rs.getBoolean(9),rs.getBoolean(10)
                     ));
                 }
             }
@@ -273,7 +278,7 @@ public final class ServerCustomOrderDataService {
         // A typed contact is not a selection of an existing financial account.
         // Reject duplicates instead of silently creating (or charging) another account.
         CustomerPhoneOwnership.requireAvailable(conn, phone, null);
-        return createGeneralCustomerAccount(conn, name, phone);
+        return createGeneralCustomerAccount(conn, name, phone, selectedCustomer==null?null:selectedCustomer.email());
     }
 
     private static void updateCustomerPhone(Connection conn, int customerId, String phone) throws SQLException {
@@ -307,11 +312,29 @@ public final class ServerCustomOrderDataService {
     }
 
     static String saveCustomOrder(Connection conn, OrderSaveRequest request, boolean oneTimeCustomer) throws SQLException {
-        return saveCustomOrder(conn, request, oneTimeCustomer, CustomOrderCredit::reject);
+        return saveCustomOrder(conn, request, oneTimeCustomer, CustomOrderCredit::reject, null);
     }
 
     static <E extends Exception> String saveCustomOrder(Connection conn, OrderSaveRequest request,
-            boolean oneTimeCustomer, CustomOrderCredit.Approver<E> approver) throws SQLException, E {
+            boolean oneTimeCustomer, CustomOrderCredit.Approver<E> approver,
+            CustomOrderStoreExpense.Authorization expenseAuthorization) throws SQLException, E {
+        return saveCustomOrder(conn, request, oneTimeCustomer, approver, expenseAuthorization, false);
+    }
+
+    static String saveWebOrder(Connection conn, OrderSaveRequest request,
+            CustomOrderStoreExpense.Authorization expenseAuthorization) throws SQLException {
+        if (conn.getAutoCommit() || request.amountPaid().signum()!=0 || "PENDING".equals(request.pricingState()))
+            throw new SQLException("Web orders require final pricing and zero upfront payment in a transaction.");
+        if (expenseAuthorization == null && (request.paymentMethod()!=null || request.paymentReference()!=null
+                || request.balanceDue().compareTo(request.total())!=0))
+            throw new SQLException("Web orders require final pricing, no payment and the full balance due.");
+        return saveCustomOrder(conn, request, false, message -> {throw new SQLException(message,"22023");},
+                expenseAuthorization, true);
+    }
+
+    private static <E extends Exception> String saveCustomOrder(Connection conn, OrderSaveRequest request,
+            boolean oneTimeCustomer, CustomOrderCredit.Approver<E> approver,
+            CustomOrderStoreExpense.Authorization expenseAuthorization, boolean webIntake) throws SQLException, E {
         String orderNumber = generateOrderNumber();
         String orderSql = """
                 INSERT INTO custom_orders (
@@ -325,30 +348,6 @@ public final class ServerCustomOrderDataService {
                     customer_discount_percent,customer_discount_applied,customer_discount_amount,pricing_state,pricing_apply_customer_discount
                 )
                 VALUES (?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """;
-        String lineSql = """
-                INSERT INTO custom_order_lines (
-                    custom_order_id, custom_item_id, item_name, pricing_type, unit_price,
-                    line_total, customization_details, order_instructions, sort_order,
-                    custom_variant_id, variant_name,
-                    width_value, length_value, dimension_unit, area_value, area_unit, area_price,
-                    base_item_price, print_material_id, print_material_name,
-                    print_size_preset_id, print_size_name, print_charge, print_line_count,
-                    original_line_total, line_discount_percent, line_discount_amount,
-                    line_discount_by_user_id, line_discount_by_name, line_discount_reason,
-                    minimum_deposit_percent, original_base_price, price_override_price,
-                    price_override_reason, price_override_by_user_id, price_override_by_name,
-                    item_size, item_color, inventory_product_id
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """;
-        String addonSql = """
-                INSERT INTO custom_order_line_print_addons (
-                    custom_order_line_id, print_material_id, print_material_name,
-                    print_size_preset_id, print_size_name, pricing_mode,
-                    print_description, print_charge, print_line_count, sort_order
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         String paymentSql = """
                 INSERT INTO custom_order_payments (
@@ -367,20 +366,35 @@ public final class ServerCustomOrderDataService {
                 """;
 
         try (PreparedStatement orderPs = conn.prepareStatement(orderSql, Statement.RETURN_GENERATED_KEYS);
-                 PreparedStatement linePs = conn.prepareStatement(lineSql, Statement.RETURN_GENERATED_KEYS);
-                 PreparedStatement addonPs = conn.prepareStatement(addonSql);
                  PreparedStatement paymentPs = conn.prepareStatement(paymentSql);
                  PreparedStatement accountTransactionPs = conn.prepareStatement(accountTransactionSql)) {
-                DeviceContextService.requireOrdersAllowed(conn);
-                Integer customerId = oneTimeCustomer ? null
+                if (!webIntake) DeviceContextService.requireOrdersAllowed(conn);
+                lockInventoryForOrder(conn,request);
+                boolean storeExpense = CustomOrderStoreExpense.METHOD.equals(request.paymentMethod());
+                if (storeExpense != (expenseAuthorization != null)) throw new SQLException("Store expense authorization is required.");
+                if (storeExpense && (conn.getAutoCommit() || oneTimeCustomer || !"FINAL".equals(request.pricingState())
+                        || request.amountPaid().signum() != 0 || request.balanceDue().signum() != 0)) {
+                    throw new SQLException("Store expenses require a final order with zero payment and balance due in a transaction.");
+                }
+                Integer customerId = oneTimeCustomer || storeExpense ? null
                         : resolveOrderCustomerId(conn, request.selectedCustomer(), request.customerName(), request.customerPhone());
                 boolean explicitCharge = "ACCOUNT".equalsIgnoreCase(request.paymentMethod());
                 boolean pendingPrice = "PENDING".equals(request.pricingState());
                 if (explicitCharge && (customerId == null || pendingPrice || request.amountPaid().signum() != 0)) {
                     throw new SQLException("Account charges require a customer account, final pricing and zero upfront payment.");
                 }
-                CustomOrderCredit.Charge charge = pendingPrice ? null : CustomOrderCredit.check(conn, customerId,
+                boolean creditOnHold = !pendingPrice && customerId != null
+                        && (request.balanceDue().signum() > 0 || request.amountPaid().signum() > 0)
+                        && CustomerCreditHold.isOnHold(conn, customerId);
+                BigDecimal minimumDeposit = defaultZero(request.minimumDepositRequired());
+                if (creditOnHold) {
+                    if (explicitCharge) throw new CustomerCreditHold.Rejected();
+                    minimumDeposit = CustomOrderCredit.requiredDeposit(conn, request.locationId(), request.total());
+                    CustomOrderCredit.requireDepositOnHold(request.amountPaid(), minimumDeposit);
+                }
+                CustomOrderCredit.Charge charge = pendingPrice || creditOnHold ? null : CustomOrderCredit.check(conn, customerId,
                         request.locationId(), request.balanceDue(), explicitCharge, approver);
+                if (webIntake) charge = null;
                 boolean hasAccountBalanceDue = customerId != null && request.balanceDue().signum() > 0;
                 if(hasAccountBalanceDue)CustomerChargeAuthorizationService.validateRequired(conn,customerId,request.authorization());
                 CashDrawerContext cashDrawer = new CashDrawerContext(null, null);
@@ -391,7 +405,7 @@ public final class ServerCustomOrderDataService {
                 }
                 orderPs.setString(1, orderNumber);
                 setNullableInteger(orderPs, 2, customerId);
-                orderPs.setString(3, request.customerName());
+                orderPs.setString(3, storeExpense ? "Deckers " + request.locationName() : request.customerName());
                 orderPs.setString(4, utils.CustomerPhoneNumber.normalize(request.customerPhone()));
                 if (request.dueDate() == null) {
                     orderPs.setNull(5, Types.DATE);
@@ -414,7 +428,7 @@ public final class ServerCustomOrderDataService {
                 setNullableLong(orderPs, 19, cashDrawer.cashDrawerId());
                 orderPs.setString(20, blankToNull(cashDrawer.drawerName()));
                 setNullableLong(orderPs, 21, cashDrawer.sessionId());
-                orderPs.setBigDecimal(22, defaultZero(request.minimumDepositRequired()));
+                orderPs.setBigDecimal(22, minimumDeposit);
                 orderPs.setString(23, blankToNull(request.depositOverrideReason()));
                 setNullableInteger(orderPs, 24, request.depositOverrideByUserId());
                 orderPs.setString(25, blankToNull(request.depositOverrideByName()));
@@ -432,6 +446,8 @@ public final class ServerCustomOrderDataService {
                     }
                     orderId = rs.getLong(1);
                 }
+
+                if (storeExpense) CustomOrderStoreExpense.post(conn, orderId, orderNumber, request, expenseAuthorization);
 
                 if (request.amountPaid().compareTo(BigDecimal.ZERO) > 0) {
                     paymentPs.setLong(1, orderId);
@@ -451,7 +467,9 @@ public final class ServerCustomOrderDataService {
                     BigDecimal accountHistoryAmount = hasAccountBalanceDue ? request.balanceDue() : BigDecimal.ZERO;
                     String accountHistoryType = "PENDING".equals(request.pricingState()) ? "CUSTOM_ORDER_DEPOSIT" : hasAccountBalanceDue ? "CUSTOM_ORDER_BALANCE" : "CUSTOM_ORDER_PAID";
                     String accountHistoryNote = hasAccountBalanceDue
-                            ? "Custom order balance charged to account. payment_method=" + blankToNull(request.paymentMethod())
+                            ? (charge == null ? "Balance due on custom order. payment_method="
+                                              : "Custom order balance charged to account. payment_method=")
+                            + blankToNull(request.paymentMethod())
                             + ", amount_paid=" + request.amountPaid()
                             + ", balance_due=" + request.balanceDue()
                             + ", custom_order_id=" + orderId
@@ -487,81 +505,10 @@ public final class ServerCustomOrderDataService {
 
                 int sortOrder = 1;
                 for (OrderLineRequest line : request.lines()) {
-                    if(line.customItemId()!=null)try(PreparedStatement available=conn.prepareStatement("SELECT 1 FROM custom_order_items WHERE custom_item_id=? AND is_archived=FALSE FOR SHARE")){
-                        available.setLong(1,line.customItemId());
-                        try(ResultSet found=available.executeQuery()){if(!found.next())throw new SQLException("This custom item is archived or no longer available. Refresh the catalog.");}
-                    }
-                    CustomerSuppliedItem.validate(line,"PENDING".equals(request.pricingState()));
-                    ItemAttributes attributes = resolveItemAttributes(conn, line.customItemId(), line.customVariantId(), line.itemSize(), line.itemColor());
-                    setNullableLong(linePs, 2, line.customItemId());
-                    linePs.setLong(1, orderId);
-                    linePs.setString(3, line.itemName());
-                    linePs.setString(4, line.pricingType());
-                    linePs.setBigDecimal(5, line.unitPrice());
-                    linePs.setBigDecimal(6, line.unitPrice());
-                    linePs.setString(7, line.customizationDetails());
-                    linePs.setString(8, blankToNull(line.orderInstructions()));
-                    linePs.setInt(9, sortOrder++);
-                    setNullableLong(linePs, 10, line.customVariantId());
-                    linePs.setString(11, blankToNull(line.variantName()));
-                    setNullableBigDecimal(linePs, 12, line.widthValue());
-                    setNullableBigDecimal(linePs, 13, line.lengthValue());
-                    linePs.setString(14, blankToNull(line.dimensionUnit()));
-                    setNullableBigDecimal(linePs, 15, line.areaValue());
-                    linePs.setString(16, blankToNull(line.areaUnit()));
-                    setNullableBigDecimal(linePs, 17, line.areaPrice());
-                    setNullableBigDecimal(linePs, 18, line.baseItemPrice());
-                    setNullableLong(linePs, 19, line.printMaterialId());
-                    linePs.setString(20, blankToNull(line.printMaterialName()));
-                    setNullableLong(linePs, 21, line.printSizePresetId());
-                    linePs.setString(22, blankToNull(line.printSizeName()));
-                    setNullableBigDecimal(linePs, 23, line.printCharge());
-                    linePs.setInt(24, line.printLineCount());
-                    setNullableBigDecimal(linePs, 25, line.originalLineTotal());
-                    setNullableBigDecimal(linePs, 26, line.lineDiscountPercent());
-                    setNullableBigDecimal(linePs, 27, line.lineDiscountAmount());
-                    setNullableInteger(linePs, 28, line.lineDiscountByUserId());
-                    linePs.setString(29, blankToNull(line.lineDiscountByName()));
-                    linePs.setString(30, blankToNull(line.lineDiscountReason()));
-                    setNullableBigDecimal(linePs, 31, line.minimumDepositPercent());
-                    setNullableBigDecimal(linePs, 32, line.originalBasePrice());
-                    setNullableBigDecimal(linePs, 33, line.priceOverridePrice());
-                    linePs.setString(34, blankToNull(line.priceOverrideReason()));
-                    setNullableInteger(linePs, 35, line.priceOverrideByUserId());
-                    linePs.setString(36, blankToNull(line.priceOverrideByName()));
-                    linePs.setString(37, attributes.size());
-                    linePs.setString(38, attributes.color());
-                    setNullableInteger(linePs,39,line.inventoryProductId());
-                    linePs.executeUpdate();
-
-                    long lineId;
-                    try (ResultSet lineKeys = linePs.getGeneratedKeys()) {
-                        if (!lineKeys.next()) {
-                            throw new SQLException("Failed to get custom order line ID.");
-                        }
-                        lineId = lineKeys.getLong(1);
-                    }
-                    insertReservationIfInventory(conn, orderId, lineId, line);
-                    CustomOrderInventoryService.consume(conn,orderId,lineId,line.inventoryProductId(),request.locationId(),request.takenByUserId(),request.takenByName(),request.deviceId(),request.deviceName());
-
-                    int addonSortOrder = 1;
-                    for (PrintAddonRequest addon : line.printAddons()) {
-                        addonPs.setLong(1, lineId);
-                        setNullableLong(addonPs, 2, addon.printMaterialId());
-                        addonPs.setString(3, addon.materialName());
-                        setNullableLong(addonPs, 4, addon.printSizePresetId());
-                        addonPs.setString(5, addon.printSizeName());
-                        addonPs.setString(6, addon.pricingMode());
-                        addonPs.setString(7, blankToNull(addon.printDescription()));
-                        addonPs.setBigDecimal(8, addon.printCharge());
-                        addonPs.setInt(9, addon.printLineCount());
-                        addonPs.setInt(10, addonSortOrder++);
-                        addonPs.addBatch();
-                    }
-
-                    if(line.customItemId()!=null)CustomItemStockService.consume(conn,line.customItemId(),line.customVariantId(),request.locationId());
+                    long lineId = writeLine(conn,orderId,null,sortOrder++,line,pendingPrice,true);
+                    consumeLineStock(conn,orderId,lineId,line,request.locationId(),request.takenByUserId(),
+                            request.takenByName(),request.deviceId(),request.deviceName());
                 }
-                addonPs.executeBatch();
                 CustomOrderDesignService.createForOrder(conn,orderId);
                 SyncOutboxService.recordEvent(conn, "CUSTOM_ORDER_CREATED", customOrderEvent(customerId, Map.of(
                         "custom_order_id", orderId,
@@ -585,6 +532,65 @@ public final class ServerCustomOrderDataService {
                     )));
                 }
             return orderNumber;
+        }
+    }
+
+    private static void lockInventoryForOrder(Connection conn, OrderSaveRequest request) throws SQLException {
+        var quantities = new java.util.TreeMap<Integer,Long>();
+        var inventoryItems = new java.util.TreeMap<Integer,OrderLineRequest>();
+        var quickPickParts = new java.util.HashMap<Integer,String>();
+        for (var line : request.lines()) {
+            if (line.inventoryProductId() != null) {
+                quantities.merge(line.inventoryProductId(), 1L, Long::sum);
+                inventoryItems.put(line.inventoryProductId(), line);
+            }
+            if (line.quickPick() != null) {
+                if (conn.getAutoCommit()) throw new SQLException("A Quick Pick must be saved in a transaction.");
+                for (var part : line.quickPick().parts()) {
+                    quantities.merge(part.productId(),(long)part.quantity()*line.quickPick().quantity(),Long::sum);
+                    quickPickParts.put(part.productId(),part.name());
+                }
+            }
+        }
+        if (quantities.isEmpty() || conn.getAutoCommit()) return;
+        var available = new java.util.HashMap<Integer,Long>();
+        try (var p = conn.prepareStatement("""
+                SELECT product_id,quantity_on_hand FROM inventory WHERE location_id=? AND product_id=ANY(?)
+                ORDER BY product_id FOR UPDATE
+                """)) {
+            p.setInt(1,request.locationId());
+            var ids = conn.createArrayOf("integer",quantities.keySet().toArray());
+            try {
+                p.setArray(2,ids);
+                try (var rows = p.executeQuery()) {
+                    while (rows.next()) {
+                        int product=rows.getInt(1);
+                        available.put(product, rows.getLong(2));
+                    }
+                }
+            } finally {
+                ids.free();
+            }
+        }
+        var shortQuickPickParts = new java.util.TreeSet<String>();
+        for (var entry : quickPickParts.entrySet()) {
+            if (available.getOrDefault(entry.getKey(), 0L) < quantities.get(entry.getKey())) {
+                shortQuickPickParts.add(entry.getValue());
+            }
+        }
+        if (!shortQuickPickParts.isEmpty()) {
+            throw new SQLException("Insufficient stock for "+String.join(", ", shortQuickPickParts)+".","SS001");
+        }
+        for (var entry : inventoryItems.entrySet()) {
+            int product = entry.getKey();
+            long onHand = available.getOrDefault(product, 0L);
+            long requested = quantities.get(product);
+            if (onHand < requested) {
+                var line = entry.getValue();
+                String color = blankToNull(line.itemColor());
+                String itemName = color == null ? line.itemName() : line.itemName() + " (" + color + ")";
+                throw new CustomOrderInventoryService.InsufficientStock(itemName, requested, onHand);
+            }
         }
     }
 
@@ -642,6 +648,134 @@ public final class ServerCustomOrderDataService {
         }
     }
 
+    private static final String LINE_COLUMNS = """
+                    custom_order_id, custom_item_id, item_name, pricing_type, unit_price,
+                    line_total, customization_details, order_instructions, sort_order,
+                    custom_variant_id, variant_name,
+                    width_value, length_value, dimension_unit, area_value, area_unit, area_price,
+                    base_item_price, print_material_id, print_material_name,
+                    print_size_preset_id, print_size_name, print_charge, print_line_count,
+                    original_line_total, line_discount_percent, line_discount_amount,
+                    line_discount_by_user_id, line_discount_by_name, line_discount_reason,
+                    minimum_deposit_percent, original_base_price, price_override_price,
+                    price_override_reason, price_override_by_user_id, price_override_by_name,
+                    item_size, item_color, inventory_product_id, quick_pick_snapshot
+                """;
+    private static final String LINE_VALUES = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb";
+
+    static long writeLine(Connection conn, long orderId, Long existingLineId, int sortOrder,
+            OrderLineRequest line, boolean pending, boolean stockChanged) throws SQLException {
+        if(line.customItemId()!=null)try(PreparedStatement available=conn.prepareStatement("SELECT 1 FROM custom_order_items WHERE custom_item_id=? AND is_archived=FALSE FOR SHARE")){
+            available.setLong(1,line.customItemId());
+            try(ResultSet found=available.executeQuery()){if(!found.next())throw new SQLException("This custom item is archived or no longer available. Refresh the catalog.");}
+        }
+        CustomerSuppliedItem.validate(line,pending);
+        ItemAttributes attributes = resolveItemAttributes(conn, line.customItemId(), line.customVariantId(), line.itemSize(), line.itemColor());
+        String sql = existingLineId == null
+                ? "INSERT INTO custom_order_lines (" + LINE_COLUMNS + ") VALUES (" + LINE_VALUES + ")"
+                : "UPDATE custom_order_lines SET (" + LINE_COLUMNS + ") = (" + LINE_VALUES + ")"
+                    + (stockChanged ? ", inventory_restocked=FALSE" : "")
+                    + " WHERE custom_order_line_id=? AND custom_order_id=?";
+        long lineId;
+        try (PreparedStatement linePs = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            setNullableLong(linePs, 2, line.customItemId());
+            linePs.setLong(1, orderId);
+            linePs.setString(3, line.itemName());
+            linePs.setString(4, line.pricingType());
+            linePs.setBigDecimal(5, line.unitPrice());
+            linePs.setBigDecimal(6, line.unitPrice());
+            linePs.setString(7, line.customizationDetails());
+            linePs.setString(8, blankToNull(line.orderInstructions()));
+            linePs.setInt(9, sortOrder);
+            setNullableLong(linePs, 10, line.customVariantId());
+            linePs.setString(11, blankToNull(line.variantName()));
+            setNullableBigDecimal(linePs, 12, line.widthValue());
+            setNullableBigDecimal(linePs, 13, line.lengthValue());
+            linePs.setString(14, blankToNull(line.dimensionUnit()));
+            setNullableBigDecimal(linePs, 15, line.areaValue());
+            linePs.setString(16, blankToNull(line.areaUnit()));
+            setNullableBigDecimal(linePs, 17, line.areaPrice());
+            setNullableBigDecimal(linePs, 18, line.baseItemPrice());
+            setNullableLong(linePs, 19, line.printMaterialId());
+            linePs.setString(20, blankToNull(line.printMaterialName()));
+            setNullableLong(linePs, 21, line.printSizePresetId());
+            linePs.setString(22, blankToNull(line.printSizeName()));
+            setNullableBigDecimal(linePs, 23, line.printCharge());
+            linePs.setInt(24, line.printLineCount());
+            setNullableBigDecimal(linePs, 25, line.originalLineTotal());
+            setNullableBigDecimal(linePs, 26, line.lineDiscountPercent());
+            setNullableBigDecimal(linePs, 27, line.lineDiscountAmount());
+            setNullableInteger(linePs, 28, line.lineDiscountByUserId());
+            linePs.setString(29, blankToNull(line.lineDiscountByName()));
+            linePs.setString(30, blankToNull(line.lineDiscountReason()));
+            setNullableBigDecimal(linePs, 31, line.minimumDepositPercent());
+            setNullableBigDecimal(linePs, 32, line.originalBasePrice());
+            setNullableBigDecimal(linePs, 33, line.priceOverridePrice());
+            linePs.setString(34, blankToNull(line.priceOverrideReason()));
+            setNullableInteger(linePs, 35, line.priceOverrideByUserId());
+            linePs.setString(36, blankToNull(line.priceOverrideByName()));
+            linePs.setString(37, attributes.size());
+            linePs.setString(38, attributes.color());
+            setNullableInteger(linePs,39,line.inventoryProductId());
+            linePs.setString(40,line.quickPick()==null?null:LanJson.create().toJson(line.quickPick()));
+            if (existingLineId != null) {
+                linePs.setLong(41,existingLineId);
+                linePs.setLong(42,orderId);
+            }
+            if (linePs.executeUpdate()!=1) throw new SQLException("The order line could not be saved.");
+            try (ResultSet keys = linePs.getGeneratedKeys()) {
+                if (!keys.next()) throw new SQLException("Failed to get custom order line ID.");
+                lineId=keys.getLong("custom_order_line_id");
+            }
+        }
+        if (existingLineId != null) {
+            try (var delete = conn.prepareStatement("DELETE FROM custom_order_line_print_addons WHERE custom_order_line_id=?")) {
+                delete.setLong(1,lineId);
+                delete.executeUpdate();
+            }
+        }
+        String addonSql = """
+                INSERT INTO custom_order_line_print_addons (
+                    custom_order_line_id, print_material_id, print_material_name,
+                    print_size_preset_id, print_size_name, pricing_mode,
+                    print_description, print_charge, print_line_count, sort_order
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        try (var addonPs = conn.prepareStatement(addonSql)) {
+            int addonSortOrder = 1;
+            for (PrintAddonRequest addon : line.printAddons()) {
+                addonPs.setLong(1, lineId);
+                setNullableLong(addonPs, 2, addon.printMaterialId());
+                addonPs.setString(3, addon.materialName());
+                setNullableLong(addonPs, 4, addon.printSizePresetId());
+                addonPs.setString(5, addon.printSizeName());
+                addonPs.setString(6, addon.pricingMode());
+                addonPs.setString(7, blankToNull(addon.printDescription()));
+                addonPs.setBigDecimal(8, addon.printCharge());
+                addonPs.setInt(9, addon.printLineCount());
+                addonPs.setInt(10, addonSortOrder++);
+                addonPs.addBatch();
+            }
+
+            addonPs.executeBatch();
+        }
+        return lineId;
+    }
+
+    static void consumeLineStock(Connection c,long orderId,long lineId,OrderLineRequest line,
+            Integer location,Integer actor,String name,String device,String deviceName) throws SQLException {
+        insertReservationIfInventory(c,orderId,lineId,line);
+        CustomOrderInventoryService.consume(c,orderId,lineId,line.inventoryProductId(),location,actor,name,device,deviceName);
+        if (line.quickPick()!=null) {
+            for (var part : line.quickPick().parts()) {
+                CustomOrderInventoryService.consume(c,orderId,lineId,part.productId(),part.quantity()*line.quickPick().quantity(),
+                        location,actor,name,device,deviceName,part.name());
+            }
+        }
+        if (line.customItemId()!=null) CustomItemStockService.consume(c,line.customItemId(),line.customVariantId(),location);
+    }
+
     private static void insertReservationIfInventory(Connection conn, long orderId, long lineId, OrderLineRequest line) throws SQLException {
         if (line.customItemId() == null) {
             return;
@@ -671,19 +805,20 @@ public final class ServerCustomOrderDataService {
         return value == null || value.isBlank() ? null : value;
     }
 
-    private static int createGeneralCustomerAccount(Connection conn, String name, String phone) throws SQLException {
+    private static int createGeneralCustomerAccount(Connection conn, String name, String phone,String email) throws SQLException {
         String sql = """
                 INSERT INTO customer_accounts (
                     name, customer_type_id, phone, credit_limit,
-                    current_balance, is_active
+                    current_balance, is_active, email
                 )
-                VALUES (?, ?, ?, 0, 0, TRUE)
+                VALUES (?, ?, ?, 0, 0, TRUE, ?)
                 RETURNING customer_id
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, name);
             ps.setInt(2, 1);
             ps.setString(3, phone);
+            ps.setString(4,blankToNull(email));
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw new SQLException("Failed to create customer account.");
@@ -708,7 +843,10 @@ public final class ServerCustomOrderDataService {
         return matches.isEmpty() ? null : new LookupResult(matches.get(0).customItemId(), matches.get(0).customVariantId());
     }
 
-    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl) {
+    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode) {
+        public ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl) {
+            this(customItemId,customVariantId,label,imageUrl,false);
+        }
         public ItemSearchOption(Long customItemId, Long customVariantId, String label) { this(customItemId,customVariantId,label,null); } }
 
     public static List<ItemSearchOption> searchCustomItems(Connection conn, String search) throws SQLException {
@@ -783,7 +921,7 @@ public final class ServerCustomOrderDataService {
                       AND coiv.is_active = TRUE
                       AND %s
                 )
-                SELECT m.custom_item_id, m.custom_variant_id, coi.item_name,
+                SELECT m.custom_item_id, m.custom_variant_id, m.rank < 50 AS exact_code, coi.item_name,
                        coiv.variant_name,
                        COALESCE(NULLIF(coiv.size,''),coi.size,'') AS size,
                        COALESCE(NULLIF(coiv.color,''),coi.color,'') AS color,
@@ -817,7 +955,7 @@ public final class ServerCustomOrderDataService {
                     String label = attributeLabel(name, rs.getString("size"), rs.getString("color"));
                     String sku = rs.getString("sku");
                     if (sku != null && !sku.isBlank()) label += " [" + sku + "]";
-                    options.add(new ItemSearchOption(itemId, variant, label, rs.getString("image_url")));
+                    options.add(new ItemSearchOption(itemId, variant, label, rs.getString("image_url"),rs.getBoolean("exact_code")));
                 }
                 return options;
             }
@@ -880,7 +1018,8 @@ public final class ServerCustomOrderDataService {
         }
     }
 
-    public record CustomerOption(Integer customerId, String name, String phone, String accountNumber, String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt) {
+    public record CustomerOption(Integer customerId, String name, String phone, String accountNumber, String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt,boolean creditOnHold) {
+        public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt){this(customerId,name,phone,accountNumber,email,requireChargeAuthorization,customOrderDiscountEnabled,customOrderDiscountPercent,customOrderDepositExempt,false);}
         public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent){this(customerId,name,phone,accountNumber,email,requireChargeAuthorization,customOrderDiscountEnabled,customOrderDiscountPercent,false);}
         public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email){this(customerId,name,phone,accountNumber,email,false,false,BigDecimal.ZERO);}
         public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email,boolean requireChargeAuthorization){this(customerId,name,phone,accountNumber,email,requireChargeAuthorization,false,BigDecimal.ZERO);}
@@ -998,7 +1137,48 @@ public final class ServerCustomOrderDataService {
             String priceOverrideApprovalToken,
             String itemSize,
             String itemColor
-    , CustomerSuppliedItem customerItem, Integer inventoryProductId) {
+    , CustomerSuppliedItem customerItem, Integer inventoryProductId, CustomOrderQuickPicks.Quote quickPick) {
+        public OrderLineRequest(
+            Long customItemId,
+            Long customVariantId,
+            String itemName,
+            String variantName,
+            String pricingType,
+            BigDecimal unitPrice,
+            String customizationDetails,
+            String orderInstructions,
+            BigDecimal widthValue,
+            BigDecimal lengthValue,
+            String dimensionUnit,
+            BigDecimal areaValue,
+            String areaUnit,
+            BigDecimal areaPrice,
+            BigDecimal baseItemPrice,
+            Long printMaterialId,
+            String printMaterialName,
+            Long printSizePresetId,
+            String printSizeName,
+            BigDecimal printCharge,
+            int printLineCount,
+            BigDecimal originalLineTotal,
+            BigDecimal lineDiscountPercent,
+            BigDecimal lineDiscountAmount,
+            Integer lineDiscountByUserId,
+            String lineDiscountByName,
+            String lineDiscountReason,
+            BigDecimal minimumDepositPercent,
+            BigDecimal originalBasePrice,
+            BigDecimal priceOverridePrice,
+            String priceOverrideReason,
+            Integer priceOverrideByUserId,
+            String priceOverrideByName,
+            List<PrintAddonRequest> printAddons,
+            String lineDiscountApprovalToken,
+            String priceOverrideApprovalToken,
+            String itemSize,
+            String itemColor, CustomerSuppliedItem customerItem, Integer inventoryProductId) {
+            this(customItemId, customVariantId, itemName, variantName, pricingType, unitPrice, customizationDetails, orderInstructions, widthValue, lengthValue, dimensionUnit, areaValue, areaUnit, areaPrice, baseItemPrice, printMaterialId, printMaterialName, printSizePresetId, printSizeName, printCharge, printLineCount, originalLineTotal, lineDiscountPercent, lineDiscountAmount, lineDiscountByUserId, lineDiscountByName, lineDiscountReason, minimumDepositPercent, originalBasePrice, priceOverridePrice, priceOverrideReason, priceOverrideByUserId, priceOverrideByName, printAddons, lineDiscountApprovalToken, priceOverrideApprovalToken, itemSize, itemColor, customerItem, inventoryProductId, null);
+        }
         public OrderLineRequest(
             Long customItemId,
             Long customVariantId,

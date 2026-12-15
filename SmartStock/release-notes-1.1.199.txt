@@ -1,0 +1,5 @@
+SmartStock 1.1.199
+- Confirm a custom order spoil directly in the form and see errors or success beside Record spoil.
+- Keep the page open to retry the same report if the connection drops, even when browser storage is full.
+
+Update the store server first, then the registers. Reload Custom Order Spoils after the server update.

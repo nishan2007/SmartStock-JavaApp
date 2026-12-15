@@ -41,7 +41,7 @@ public final class SalesTasks extends JFrame {
             public void save(String action){saveWorkspace(action);}
             public void action(String action){try{workspaceAction(action);}catch(Exception e){error(e);}}
             public boolean discardChanges(){return JOptionPane.showConfirmDialog(SalesTasks.this,"Discard the unsaved changes to this task?","Unsaved task",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION;}
-        });
+        }, managers.SessionManager.getCurrentPermissions());
         if(taskId!=null){workspace.search.setText("ST-"+taskId);workspace.filter.setSelectedItem("All tasks");}
         JPanel root=new JPanel(new BorderLayout());root.setBackground(DeckersPalette.background());root.add(buildBrandHeader(),BorderLayout.NORTH);root.add(workspace,BorderLayout.CENTER);message.setBorder(BorderFactory.createEmptyBorder(5,14,5,14));root.add(message,BorderLayout.SOUTH);setContentPane(root);
         addWindowListener(new java.awt.event.WindowAdapter(){@Override public void windowClosing(java.awt.event.WindowEvent e){dispose();}});setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
@@ -76,7 +76,12 @@ public final class SalesTasks extends JFrame {
         if(busy)return;
         try {
             JsonObject draft=workspace.draft();boolean creating=workspace.isNew();
-            if("FINALIZE".equals(nextAction)&&!approvePricing(draft.getAsJsonObject("checkout")))return;
+            if (creating && "FINALIZE".equals(nextAction)) {
+                throw new IllegalArgumentException("Save the task before finalizing its price.");
+            }
+            if ("FINALIZE".equals(nextAction) && !approvePricing(draft.getAsJsonObject("checkout"),
+                    new services.ManagerApprovalService.OverrideContext("SALES_TASK",
+                            command("EDIT").get("taskId").getAsString()))) return;
             JsonObject request=creating?draft:command("EDIT");if(!creating)merge(request,draft);request.addProperty("action",creating?"CREATE":"EDIT");
             String saveKey=UUID.randomUUID().toString(),transitionKey=UUID.randomUUID().toString();
             saveAndTransition(request,saveKey,nextAction,transitionKey);
@@ -154,7 +159,7 @@ public final class SalesTasks extends JFrame {
         if(id.isBlank())throw new IllegalArgumentException("The final receipt is available after collection.");
         UiTaskRunner.submit(this,"task-sale-receipt",()->LanApiClient.loadSaleReceipt(Integer.parseInt(id),null,null),receipt->new ReceiptPreview(receipt,true).setVisible(true),this::error);
     }
-    private boolean approvePricing(JsonObject checkout){
+    private boolean approvePricing(JsonObject checkout, services.ManagerApprovalService.OverrideContext remoteOverride){
         for(JsonElement el:checkout.getAsJsonArray("lines")) {
             JsonObject line=el.getAsJsonObject();
             if(!line.has("unitPrice")||!line.has("quantity"))throw new IllegalArgumentException("Enter all final quantities and prices.");
@@ -163,19 +168,19 @@ public final class SalesTasks extends JFrame {
                 for(JsonElement product:options.getAsJsonArray("products")) {
                     JsonObject catalog=product.getAsJsonObject();
                     if(catalog.get("product_id").getAsInt()==line.get("productId").getAsInt()&&catalog.get("price").getAsBigDecimal().compareTo(line.get("unitPrice").getAsBigDecimal())!=0)
-                        if(!approval(line,"CHANGE_SALE_ITEM_PRICE","priceApprovalToken","priceOverrideReason"))return false;
+                        if(!approval(remoteOverride,line,"CHANGE_SALE_ITEM_PRICE","priceApprovalToken","priceOverrideReason"))return false;
                 }
             }
             if(line.get("discountPercent").getAsBigDecimal().signum()>0&&!managers.PermissionManager.hasPermission("APPLY_SALE_DISCOUNT"))
-                if(!approval(line,"APPLY_SALE_DISCOUNT","discountApprovalToken","discountOverrideReason"))return false;
+                if(!approval(remoteOverride,line,"APPLY_SALE_DISCOUNT","discountApprovalToken","discountOverrideReason"))return false;
         }
         BigDecimal percent=checkout.get("saleDiscountPercent").getAsBigDecimal();
         BigDecimal limit=options.has("discountLimit")?options.get("discountLimit").getAsBigDecimal():new BigDecimal("5");
         String permission=percent.compareTo(limit)>0?"SALE_DISCOUNT_OVERRIDE":"APPLY_SALE_DISCOUNT";
-        return percent.signum()<=0||managers.PermissionManager.hasPermission(permission)||approval(checkout,permission,"saleDiscountApprovalToken","saleDiscountOverrideReason");
+        return percent.signum()<=0||managers.PermissionManager.hasPermission(permission)||approval(remoteOverride,checkout,permission,"saleDiscountApprovalToken","saleDiscountOverrideReason");
     }
-    private boolean approval(JsonObject target,String permission,String tokenKey,String reasonKey){
-        var approved=services.ManagerApprovalService.requestApproval(this,permission,"Sales task pricing","Reason for this price or discount:");
+    private boolean approval(services.ManagerApprovalService.OverrideContext remoteOverride,JsonObject target,String permission,String tokenKey,String reasonKey){
+        var approved=services.ManagerApprovalService.requestApproval(this,remoteOverride,permission,"Sales task pricing","Reason for this price or discount:");
         if(approved==null)return false;target.addProperty(tokenKey,approved.lanApprovalToken());target.addProperty(reasonKey,approved.reason());return true;
     }
     private void attach(){JsonObject b=command("ATTACH");JFileChooser chooser=new JFileChooser();if(chooser.showOpenDialog(this)!=JFileChooser.APPROVE_OPTION)return;var path=chooser.getSelectedFile().toPath();UiTaskRunner.submit(this,"task-file-read",()->{if(Files.size(path)>5242880)throw new IllegalArgumentException("File must be at most 5 MB.");return Base64.getEncoder().encodeToString(Files.readAllBytes(path));},encoded->{b.addProperty("filename",path.getFileName().toString());b.addProperty("content",encoded);send(b);},this::error);}

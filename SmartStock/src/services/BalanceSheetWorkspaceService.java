@@ -47,8 +47,12 @@ public final class BalanceSheetWorkspaceService {
         }
     }
     private static Object open(Connection c,JsonObject b)throws Exception {
-        LocalDate today=LocalDate.now(ZoneId.of(zone(c)));
-        LocalDate from=b.has("from")?LocalDate.parse(text(b,"from")):today,to=b.has("to")?LocalDate.parse(text(b,"to")):from;
+        LocalDate today = LocalDate.now(ZoneId.of(zone(c)));
+        boolean useDefaultRange = !b.has("from") && !b.has("to");
+        LocalDate from = useDefaultRange ? nextPeriodStart(c, today)
+                : b.has("from") ? LocalDate.parse(text(b, "from")) : today;
+        LocalDate to = useDefaultRange ? (today.isBefore(from) ? from : today)
+                : b.has("to") ? LocalDate.parse(text(b, "to")) : from;
         if(to.isBefore(from))throw new IllegalArgumentException("To date must be on or after From date.");
         List<Long> ids=sessions(b);
         for(long id:ids)try(var p=c.prepareStatement("SELECT 1 FROM cash_drawer_sessions WHERE cash_drawer_session_id=? AND location_id=?")) {
@@ -63,6 +67,17 @@ public final class BalanceSheetWorkspaceService {
         }
         JsonObject request=new JsonObject();request.addProperty("workspaceId",id.toString());return poll(c,request);
     }
+    private static LocalDate nextPeriodStart(Connection c, LocalDate today) throws SQLException {
+        try (var query = c.prepareStatement("SELECT MAX(period_end) FROM balance_sheet_submissions WHERE location_id = ?")) {
+            query.setInt(1, ServerRequestIdentity.locationId());
+            try (var result = query.executeQuery()) {
+                result.next();
+                LocalDate previousEnd = result.getObject(1, LocalDate.class);
+                return previousEnd == null ? today : previousEnd.plusDays(1);
+            }
+        }
+    }
+
     private record Workspace(UUID id,LocalDate from,LocalDate to,List<Long> sessions,long revision,String hash) { }
     private static Workspace lock(Connection c,JsonObject b)throws SQLException {
         UUID id=UUID.fromString(text(b,"workspaceId"));
@@ -105,8 +120,110 @@ public final class BalanceSheetWorkspaceService {
         JsonObject out=new JsonObject();out.addProperty("workspaceId",w.id.toString());out.addProperty("revision",revision);out.addProperty("storeZoneId",zone(c));
         out.addProperty("isAdmin",isAdmin(c));
         out.add("sheet",full.get("sheet"));out.addProperty("from",w.from.toString());out.addProperty("to",w.to.toString());
-        JsonArray own=new JsonArray();for(JsonElement d:full.getAsJsonArray("drafts"))if(d.getAsJsonObject().get("userId").getAsInt()==ServerRequestIdentity.userId()&&text(d.getAsJsonObject(),"deviceId").equals(ServerRequestIdentity.deviceId()))own.add(d);
-        out.add("drafts",own);return out;
+        JsonArray visible = new JsonArray();
+        for (JsonElement value : full.getAsJsonArray("drafts")) {
+            JsonObject draft = value.getAsJsonObject();
+            if (w.id.toString().equals(text(draft, "formId"))) continue;
+            if (ownsDraft(draft.get("userId").getAsInt(), text(draft, "deviceId"))
+                    || sharedEntry(draft.getAsJsonObject("content"))) visible.add(draft);
+        }
+        out.add("drafts", visible);
+        JsonObject fields = sharedFields(full, w.id);
+        out.add("sharedFields", fields == null ? legacySharedFields(c, w.id) : fields);
+        return out;
+    }
+
+    private static boolean ownsDraft(int userId, String deviceId) {
+        return userId == ServerRequestIdentity.userId() && Objects.equals(deviceId, ServerRequestIdentity.deviceId());
+    }
+
+    private static boolean sharedEntry(JsonObject content) {
+        return hasDraftEditor(content) && !Set.of("REVISE", "RECOVER_LEGACY_CASH",
+                "Attach NULL-session legacy cash to this register's open drawer")
+                .contains(Objects.toString(optional(content, "kind"), ""));
+    }
+
+    private static boolean hasDraftEditor(JsonObject content) {
+        return Set.of("web", "swing").contains(Objects.toString(optional(content, "editor"), ""));
+    }
+
+    private static JsonObject sharedFields(JsonObject snapshot, UUID workspaceId) {
+        for (JsonElement value : snapshot.getAsJsonArray("drafts")) {
+            JsonObject draft = value.getAsJsonObject();
+            if (workspaceId.toString().equals(text(draft, "formId"))) {
+                return draft.getAsJsonObject("content").getAsJsonObject("values").deepCopy();
+            }
+        }
+        return null;
+    }
+
+    private static JsonObject legacySharedFields(Connection c, UUID workspaceId) throws SQLException {
+        JsonObject fields = new JsonObject();
+        try (var query = c.prepareStatement("""
+                SELECT kind, values FROM (
+                    SELECT DISTINCT ON (d.content->>'kind')
+                           d.content->>'kind' AS kind, d.content->'values' AS values, e.revision
+                    FROM balance_sheet_workspace_events e
+                    JOIN balance_sheet_workspace_drafts d ON d.workspace_id=e.workspace_id
+                         AND d.form_id::text=e.details->>'formId'
+                    WHERE e.workspace_id=? AND d.content->>'kind' IN ('SHEET', 'CASH_CHECKS')
+                          AND d.content->>'status'='editing'
+                    ORDER BY d.content->>'kind', e.revision DESC
+                ) latest ORDER BY revision
+                """)) {
+            query.setObject(1, workspaceId);
+            try (var result = query.executeQuery()) {
+                while (result.next()) {
+                    String raw = result.getString(2);
+                    if (raw == null || !JsonParser.parseString(raw).isJsonObject()) continue;
+                    JsonObject values = JsonParser.parseString(raw).getAsJsonObject();
+                    for (var field : values.entrySet()) {
+                        if ("SHEET".equals(result.getString(1))) {
+                            copyLegacyField(fields, field.getKey(), field.getValue());
+                        } else if (field.getValue().isJsonArray() && field.getKey().startsWith("cash checks.")) {
+                            copyLegacyCounts(fields, field.getValue().getAsJsonArray(), field.getKey().equals("cash checks.0"));
+                        } else if (field.getKey().endsWith(" Shortage / overage reason")) {
+                            copyLegacyField(fields, "overseasReason", field.getValue());
+                        }
+                    }
+                }
+            }
+        }
+        return fields;
+    }
+
+    private static void copyLegacyCounts(JsonObject fields, JsonArray rows, boolean cf) {
+        int row = 0;
+        String valueKey = cf ? "Qty" : "Quantity";
+        for (JsonElement element : rows) {
+            if (row >= OverseasCashService.COUNT_DENOMINATIONS.size() || !element.isJsonObject()) break;
+            JsonObject count = element.getAsJsonObject();
+            String name = (cf ? "cf_" : "overseas_") + OverseasCashService.COUNT_DENOMINATIONS.get(row++);
+            copyLegacyField(fields, name, count.has("editing " + valueKey) ? count.get("editing " + valueKey) : count.get(valueKey));
+        }
+    }
+
+    private static void copyLegacyField(JsonObject target, String name, JsonElement value) {
+        if (validSharedField(name, value)) target.add(name, value);
+    }
+
+    private static boolean validSharedField(String name, JsonElement value) {
+        return (name.equals("notes") || name.equals("overseasReason")
+                || name.matches("(cf|overseas)_(5000|2000|1000|500|100|50|20)"))
+                && value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                && value.getAsString().length() <= 5000;
+    }
+
+    private static void mergeSharedFields(JsonObject target, JsonObject changes) {
+        if (changes == null) throw new IllegalArgumentException("Shared draft fields are required.");
+        for (var field : changes.entrySet()) {
+            String name = field.getKey();
+            JsonElement value = field.getValue();
+            if (!validSharedField(name, value)) {
+                throw new IllegalArgumentException("Invalid shared draft field.");
+            }
+            target.add(name, value);
+        }
     }
     private static Object capture(Connection c,JsonObject b)throws Exception {
         Workspace w=lock(c,b);UUID key=UUID.fromString(text(b,"eventKey"));String requestHash=hash(b);
@@ -114,14 +231,31 @@ public final class BalanceSheetWorkspaceService {
         String type=text(b,"eventType");if(!INPUT_EVENTS.contains(type))throw new IllegalArgumentException("Invalid input event.");
         UUID form=UUID.fromString(text(b,"formId"));JsonObject content=b.getAsJsonObject("content");
         if(content==null||content.toString().length()>65536)throw new IllegalArgumentException("Draft is too large.");
+        boolean sharedFields = form.equals(w.id);
         long expected=b.get("formRevision").getAsLong(),actual=0;
-        try(var p=c.prepareStatement("SELECT user_id,device_id,revision FROM balance_sheet_workspace_drafts WHERE workspace_id=? AND form_id=?")) {
+        JsonObject previous = null;
+        try(var p=c.prepareStatement("SELECT user_id,device_id,revision,content FROM balance_sheet_workspace_drafts WHERE workspace_id=? AND form_id=?")) {
             p.setObject(1,w.id);p.setObject(2,form);try(var r=p.executeQuery()){if(r.next()) {
-                if(r.getInt(1)!=ServerRequestIdentity.userId()||!r.getString(2).equals(ServerRequestIdentity.deviceId()))throw new SecurityException("This entry belongs to another employee or device.");actual=r.getLong(3);
+                previous = JsonParser.parseString(r.getString(4)).getAsJsonObject();
+                if (!sharedFields && !ownsDraft(r.getInt(1), r.getString(2))
+                        && (!sharedEntry(previous) || !Objects.equals(optional(previous, "editor"), optional(content, "editor")))) {
+                    throw new SecurityException("This entry belongs to another employee or device.");
+                }
+                actual=r.getLong(3);
             }}
         }
-        if(actual!=expected)throw new Conflict("This entry changed in another window. Your unsaved input has been preserved.");
-        try(var p=c.prepareStatement("INSERT INTO balance_sheet_workspace_drafts(workspace_id,form_id,user_id,device_id,revision,content) VALUES(?,?,?,?,?,?::jsonb) ON CONFLICT(workspace_id,form_id) DO UPDATE SET revision=EXCLUDED.revision,content=EXCLUDED.content")) {
+        if (sharedFields) {
+            if (!"SHARED_SHEET".equals(optional(content, "kind"))) throw new IllegalArgumentException("Invalid shared draft.");
+            JsonObject fields = previous == null ? legacySharedFields(c, w.id) : previous.getAsJsonObject("values").deepCopy();
+            mergeSharedFields(fields, content.getAsJsonObject("values"));
+            content = new JsonObject();
+            content.addProperty("kind", "SHARED_SHEET");
+            content.add("values", fields);
+        } else if (actual != expected || previous != null && hasDraftEditor(previous)
+                && "posted".equals(optional(previous, "status"))) {
+            throw new Conflict("This entry changed in another window. Your unsaved input has been preserved.");
+        }
+        try(var p=c.prepareStatement("INSERT INTO balance_sheet_workspace_drafts(workspace_id,form_id,user_id,device_id,revision,content) VALUES(?,?,?,?,?,?::jsonb) ON CONFLICT(workspace_id,form_id) DO UPDATE SET user_id=EXCLUDED.user_id,device_id=EXCLUDED.device_id,revision=EXCLUDED.revision,content=EXCLUDED.content")) {
             p.setObject(1,w.id);p.setObject(2,form);p.setInt(3,ServerRequestIdentity.userId());p.setString(4,ServerRequestIdentity.deviceId());p.setLong(5,actual+1);p.setString(6,content.toString());p.executeUpdate();
         }
         JsonObject result=new JsonObject();result.addProperty("revision",w.revision+1);result.addProperty("formRevision",actual+1);
@@ -231,9 +365,29 @@ public final class BalanceSheetWorkspaceService {
             throw new Conflict("Accounting totals changed. Refresh and review before saving.");
         }
         String change=text(b,"change");JsonObject payload=b.getAsJsonObject("payload");if(payload==null)payload=new JsonObject();
+        if ("ADD_EXPENSE".equals(change)) {
+            JsonObject expense = payload.getAsJsonObject("expense");
+            String date = expense == null ? null : optional(expense, "expenseDate");
+            if (date == null) throw new Validation("Choose an expense date.");
+            LocalDate postedOn = LocalDate.parse(date);
+            if (postedOn.isBefore(w.from) || postedOn.isAfter(w.to)) {
+                throw new Validation("Expense not posted. Open a balance sheet covering " + date
+                        + " or choose a date within " + w.from + " to " + w.to + ".");
+            }
+        }
         if(b.has("formId")) {
-            try(var p=c.prepareStatement("SELECT 1 FROM balance_sheet_workspace_drafts WHERE workspace_id=? AND form_id=? AND user_id=? AND device_id=?")) {
-                p.setObject(1,w.id);p.setObject(2,UUID.fromString(text(b,"formId")));p.setInt(3,ServerRequestIdentity.userId());p.setString(4,ServerRequestIdentity.deviceId());try(var r=p.executeQuery()){if(!r.next())throw new SecurityException("Capture this entry before posting it.");}
+            try(var p=c.prepareStatement("SELECT user_id,device_id,content FROM balance_sheet_workspace_drafts WHERE workspace_id=? AND form_id=?")) {
+                UUID formId = UUID.fromString(text(b, "formId"));
+                p.setObject(1,w.id);p.setObject(2,formId);
+                try (var r = p.executeQuery()) {
+                    if (formId.equals(w.id) || !r.next() || !ownsDraft(r.getInt(1), r.getString(2))) {
+                        throw new SecurityException("Capture this entry before posting it.");
+                    }
+                    JsonObject entry = JsonParser.parseString(r.getString(3)).getAsJsonObject();
+                    if (hasDraftEditor(entry) && !"editing".equals(optional(entry, "status"))) {
+                        throw new Conflict("This entry is already closed.");
+                    }
+                }
             }
         }
         JsonObject result;

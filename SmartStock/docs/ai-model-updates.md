@@ -1,5 +1,37 @@
 # Independent AI model updates
 
+## SmartStudio Image Gen
+
+Image Gen runs the store server's FLUX.2 Klein 4B pilot runtime on demand.
+On Windows, the SmartStock background account looks for
+`%LOCALAPPDATA%\SmartStudio-AI-Pilot`. For a different layout, set the background
+JVM property `smartstock.imageGenRuntime` to the approved runtime directory.
+It contains `runtime/sd-cli.exe`, `flux-2-klein-4b-Q4_0.gguf`,
+`Qwen3-4B-Q4_K_M.gguf`, and `flux2-vae.safetensors`. Retain the runtime and model
+notices and give the background account read and execute access. Text-only
+outputs have a 1,024-pixel long edge. Jobs with reference photos use a
+512-pixel long edge and resize references to at most 384 pixels to keep the
+inference workload practical.
+
+Update the store server and paired SmartStudio clients. Then grant selected staff
+**SmartStudio → Image Gen → Generate images** in role permissions. Verify a
+prompt, two reference photos, and a follow-up edit on a paired workstation. Open
+the same private session from a second workstation and confirm that **Copy image**
+pastes into a SmartStudio design. Preserve the store database and the active
+profile's `studio-image-gen` directory together during a server replacement.
+
+An approved server can also expose **Qwen Image Edit** in SmartStudio. It uses
+Qwen Image Edit 2511 Q2_K, the Qwen2.5-VL 7B Q4_K_S text encoder and vision
+projector, and the Qwen Image VAE with six sampling steps. Place the
+verified assets under `qwen-image-edit-2511` in the runtime directory. Write the
+`benchmark-passed` marker only after verifying the installed runtime generates
+a usable reference edit with the disk-backed Vulkan configuration on that
+server. Preserve `verified-assets.json`, `verified-q2.json`, and the
+Apache notices with the weights. Qwen requires a reference image and shares the
+existing Image Gen queue and permissions.
+
+## SmartStock photo and PDF models
+
 SmartStock application and installer packages omit the Fast and Best ONNX model
 files. The ONNX runtime, model notice and licences remain in the application.
 An administrator opens **Status > AI Models** to install, check for updates, or

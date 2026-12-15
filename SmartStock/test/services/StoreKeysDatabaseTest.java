@@ -19,12 +19,14 @@ class StoreKeysDatabaseTest {
             s.execute("CREATE TABLE lan_api_idempotency(device_id uuid,idempotency_key text,operation_key text,request_hash text,response_status int,response_body text,completed_at timestamptz,PRIMARY KEY(device_id,idempotency_key))");
             SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261122120000_store_keys.sql"));
             SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261122120000_store_keys.sql"));
+            SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261127140000_store_key_peer_requests.sql"));
+            s.execute("ALTER TABLE users ADD COLUMN auth_user_id uuid");
             s.execute("INSERT INTO role_permissions SELECT 2,permission_id,CURRENT_TIMESTAMP FROM permissions WHERE permission_key='STORE_KEYS_SELF'");
         }
     }
     @BeforeEach void fixtures()throws Exception {
         try(Connection c=open();Statement s=c.createStatement()) {
-            s.execute("TRUNCATE store_key_events,store_key_custody,store_keys,lan_api_idempotency,user_locations,users,locations CASCADE");
+            s.execute("TRUNCATE store_key_events,store_key_custody,store_keys,store_key_peer_requests,lan_api_idempotency,user_locations,users,locations CASCADE");
             s.execute("INSERT INTO locations VALUES(1,'Main','America/Guyana'),(2,'Other','UTC'); INSERT INTO users VALUES(1,'manager','Manager',true,1),(2,'alice','Alice',true,2),(3,'bob','Bob',true,2),(4,'inactive','Inactive',false,2),(5,'other','Other store',true,2),(6,'denied','Denied',true,3); INSERT INTO user_locations VALUES(1,1),(2,1),(3,1),(4,1),(5,2),(6,1)");
         }
     }
@@ -53,6 +55,8 @@ class StoreKeysDatabaseTest {
     }
     @Test void permissionsLocationEligibilityAndForcedReturnAreServerEnforced()throws Exception {
         try(Connection c=open()){c.setAutoCommit(false);create(c,1);
+            assertEquals(Boolean.TRUE, ServerStoreKeyService.list(c,1,1).canConfigure());
+            assertEquals(Boolean.FALSE, ServerStoreKeyService.list(c,2,1).canConfigure());
             rule("PERMISSION_DENIED",()->ServerStoreKeyService.list(c,6,1));rule("STORE_ACCESS_DENIED",()->ServerStoreKeyService.list(c,2,2));
             rule("PERMISSION_DENIED",()->ServerStoreKeyService.mutate(c,2,1,"retire",key(current(c,0))));
             rule("PERMISSION_DENIED",()->checkout(c,0,2,3));rule("EMPLOYEE_UNAVAILABLE",()->checkout(c,0,1,4));rule("EMPLOYEE_UNAVAILABLE",()->checkout(c,0,1,5));
@@ -121,5 +125,79 @@ class StoreKeysDatabaseTest {
             start.countDown();int winners=0;for(var f:results)if(f.get(15,TimeUnit.SECONDS))winners++;assertEquals(1,winners);
             try(Connection c=open()){assertEquals(1,ServerStoreKeyService.history(c,1,1,body("search","CHECKOUT")).events().size());}
         }finally{workers.shutdownNow();}
+    }
+
+    @Test void crossStorePairingAndAssignmentCommitAtTargetAndReplayOnlyOnce() throws Exception {
+        UUID requestId = UUID.randomUUID();
+        JsonObject assignment;
+        JsonObject result;
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            UUID managerIdentity = UUID.randomUUID();
+            try (var p = c.prepareStatement("UPDATE users SET auth_user_id=? WHERE user_id=1")) {
+                p.setObject(1, managerIdentity);
+                p.executeUpdate();
+            }
+            assertEquals(managerIdentity, ServerStoreKeyService.remoteActorIdentity(c, 1));
+            int actor = ServerStoreKeyService.resolveRemoteActor(c, managerIdentity);
+            rule("STORE_ACCESS_DENIED", () -> ServerStoreKeyService.requireRemoteAction(c, actor, 2, "list", body()));
+            try (var s = c.createStatement()) { s.execute("INSERT INTO user_locations VALUES(1,2)"); }
+            assertEquals(List.of(1, 2), ServerStoreKeyService.stores(c, actor, 1).stores().stream().map(StoreKeys.Store::locationId).toList());
+            ServerStoreKeyService.requireRemoteAction(c, 5, 2, "list", body());
+            rule("KEY_ACTION_REQUIRES_LOCAL_STORE", () -> ServerStoreKeyService.requireRemoteAction(c, actor, 2, "force-return", body()));
+            ServerStoreKeyService.mutateFromPeer(c, 1, actor, 2, "count", UUID.randomUUID(), body("count", 1, "expectedCount", 0));
+            var pair = key(ServerStoreKeyService.list(c, actor, 2).keys().get(0));
+            pair.addProperty("cardToken", token());
+            ServerStoreKeyService.mutateFromPeer(c, 1, actor, 2, "pair", UUID.randomUUID(), pair);
+            var paired = ServerStoreKeyService.list(c, actor, 2).keys().get(0);
+            assertTrue(paired.paired());
+            assignment = key(paired);
+            assignment.addProperty("employeeId", 5);
+            result = ServerStoreKeyService.mutateFromPeer(c, 1, actor, 2, "checkout", requestId, assignment);
+            c.commit();
+        }
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            assertEquals(result, ServerStoreKeyService.mutateFromPeer(c, 1, 1, 2, "checkout", requestId, assignment));
+            var changed = assignment.deepCopy();
+            changed.addProperty("employeeId", 1);
+            rule("IDEMPOTENCY_KEY_REUSED", () -> ServerStoreKeyService.mutateFromPeer(c, 1, 1, 2, "checkout", requestId, changed));
+            assertTrue(ServerStoreKeyService.list(c, 1, 1).keys().isEmpty());
+            var events = ServerStoreKeyService.history(c, 1, 2, body("search", "CHECKOUT")).events();
+            assertEquals(1, events.size());
+            assertEquals("Manager", events.get(0).actorName());
+            assertEquals("Other store", events.get(0).holderName());
+            assertEquals("MANUAL", events.get(0).method());
+            var returning = key(ServerStoreKeyService.list(c, 1, 2).keys().get(0));
+            returning.addProperty("employeeId", 5);
+            ServerStoreKeyService.mutateFromPeer(c, 1, 1, 2, "return", UUID.randomUUID(), returning);
+            assertEquals("Available", ServerStoreKeyService.list(c, 1, 2).keys().get(0).status());
+
+            var available = ServerStoreKeyService.list(c, 5, 2).keys().get(0);
+            String tag = token();
+            var pairing = key(available);
+            pairing.addProperty("cardToken", tag);
+            ServerStoreKeyService.mutateFromPeer(c, 1, 1, 2, "pair", UUID.randomUUID(), pairing);
+            assertEquals(available.keyId(), ServerStoreKeyService.resolveCard(c, 2, tag));
+            rule("KEY_CARD_UNKNOWN", () -> ServerStoreKeyService.resolveCard(c, 1, tag));
+            var take = key(ServerStoreKeyService.list(c, 5, 2).keys().get(0));
+            take.addProperty("cardToken", tag);
+            var unauthorizedAssignment = take.deepCopy();
+            unauthorizedAssignment.addProperty("employeeId", 1);
+            rule("PERMISSION_DENIED", () -> ServerStoreKeyService.mutateFromPeer(c, 1, 5, 2, "checkout",
+                    UUID.randomUUID(), unauthorizedAssignment));
+            ServerStoreKeyService.mutateFromPeer(c, 1, 5, 2, "checkout", UUID.randomUUID(), take);
+            var held = ServerStoreKeyService.list(c, 5, 2).keys().get(0);
+            assertEquals(5, held.holderUserId());
+            rule("PERMISSION_DENIED", () -> ServerStoreKeyService.mutateFromPeer(c, 1, 1, 2, "return",
+                    UUID.randomUUID(), key(held)));
+            var selfReturn = key(held);
+            selfReturn.addProperty("cardToken", tag);
+            ServerStoreKeyService.mutateFromPeer(c, 1, 5, 2, "return", UUID.randomUUID(), selfReturn);
+            assertEquals("Available", ServerStoreKeyService.list(c, 5, 2).keys().get(0).status());
+            assertTrue(ServerStoreKeyService.history(c, 5, 2, body("search", "RETURN")).events().stream()
+                    .anyMatch(event -> event.method().equals("NFC") && event.actorName().equals("Other store")));
+            c.rollback();
+        }
     }
 }

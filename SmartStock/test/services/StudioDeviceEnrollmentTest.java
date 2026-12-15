@@ -19,6 +19,7 @@ class StudioDeviceEnrollmentTest {
                       device_name text,hostname text,os_name text,os_version text,os_arch text,java_version text,app_version text,local_username text,
                       mac_addresses text,pairing_public_key text,api_credential_hash text,api_previous_credential_hash text,last_store_id int,last_login_user_id int,
                       is_approved boolean DEFAULT false,is_blocked boolean DEFAULT false,allow_sales boolean DEFAULT true,allow_orders boolean DEFAULT true,
+                      allow_persistent_login boolean NOT NULL DEFAULT false,auto_logout_enabled boolean NOT NULL DEFAULT false,auto_logout_minutes integer NOT NULL DEFAULT 15,
                       first_seen timestamptz DEFAULT now(),last_seen timestamptz,access_mode text DEFAULT 'CLIENT')
                     """);
             s.execute("CREATE TABLE lan_api_sessions(session_id uuid DEFAULT gen_random_uuid(),device_id uuid,user_id int,location_id int,revoked_at timestamptz,session_hash text,expires_at timestamptz,absolute_expires_at timestamptz,auth_source text)");
@@ -44,10 +45,15 @@ class StudioDeviceEnrollmentTest {
             var credential=StudioDeviceEnrollmentService.claim(c,b);
             assertEquals(id,credential.deviceId());String hash=LanSecurity.sha256(credential.token());
             assertEquals(id,StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/remove-background").deviceId());
+            assertEquals(id,StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/sublimation-catalog").deviceId());
+            assertEquals(id,StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/sublimation-setup").deviceId());
+            assertEquals(id,StudioDeviceEnrollmentService.authenticate(c,hash,StudioImageGeneration.PATH).deviceId());
             assertThrows(StudioDeviceEnrollmentService.Denied.class,()->StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/sales/checkout"));
             assertEquals(1,count(c,"SELECT count(*) FROM devices WHERE pairing_public_key='register-key' AND api_credential_hash='register-hash'"));
             try(var s=c.createStatement()){s.execute("UPDATE devices SET allow_studio=false");}
-            assertThrows(StudioDeviceEnrollmentService.Denied.class,()->StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/branding"));c.rollback();
+            assertThrows(StudioDeviceEnrollmentService.Denied.class,()->StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/branding"));
+            assertThrows(StudioDeviceEnrollmentService.Denied.class,()->StudioDeviceEnrollmentService.authenticate(c,hash,"/v1/studio/sublimation-setup"));
+            c.rollback();
         }
     }
     @Test void serverComputerReusesApprovedRowAndPreservesRegisterCredential()throws Exception {
@@ -96,8 +102,8 @@ class StudioDeviceEnrollmentTest {
         }
     }
     @Test void studioCredentialsCannotInvokeRegisterOrAdministrationRoutes() {
-        for (String path : java.util.List.of("/v1/studio/fonts", "/v1/studio/drive-catalog", "/v1/studio/progress",
-                "/v1/studio/pdf-ocr", "/v1/studio/pdf-ocr/status")) {
+        for (String path : java.util.List.of("/v1/studio/fonts", "/v1/studio/drive-catalog", "/v1/studio/progress", "/v1/studio/sublimation-catalog",
+                "/v1/studio/pdf-ocr", "/v1/studio/pdf-ocr/status", "/v1/studio/sublimation-setup", "/v1/studio/image-gen")) {
             assertTrue(StudioDeviceEnrollmentService.allowedPath(path), path);
             assertFalse(StudioDeviceEnrollmentService.allowedPath(path + "/other"), path);
         }

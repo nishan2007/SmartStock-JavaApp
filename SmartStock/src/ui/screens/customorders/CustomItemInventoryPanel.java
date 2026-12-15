@@ -143,7 +143,12 @@ final class CustomItemInventoryPanel extends JPanel {
         JPanel statusRow = surface(new BorderLayout(8, 0));
         DeckersSwing.styleBand(statusRow, DeckersPalette.PURPLE, new Insets(4, 8, 4, 8));
         statusRow.add(status);
-        statusRow.add(reviewTemplates, BorderLayout.EAST);
+        JButton mockups = new JButton("Sublimation mockups");
+        mockups.addActionListener(event -> SublimationInventoryDialog.show(owner));
+        var reviewActions = surface(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        reviewActions.add(mockups);
+        reviewActions.add(reviewTemplates);
+        statusRow.add(reviewActions, BorderLayout.EAST);
         JPanel toolbar = surface(new BorderLayout(0, 8));
         toolbar.add(filterRows);
         toolbar.add(statusRow, BorderLayout.SOUTH);
@@ -555,7 +560,12 @@ final class CustomItemInventoryPanel extends JPanel {
                 if(number.signum()<0)throw new IllegalArgumentException("Price, quantity and reorder level cannot be negative.");
                 value.addProperty(field,number);
             }
-            if(!entry.getKey().startsWith("V:"))validateShirtSetup(value);
+            if (!entry.getKey().startsWith("V:")) {
+                // The grid edits item details. Keep its snapshot out of preset saves.
+                value.remove("heatingSettings");
+                value.remove("heatingPresets");
+                validateShirtSetup(value);
+            }
             pending.put(entry.getKey(),value);
         }}catch(Exception failure){JOptionPane.showMessageDialog(this,"Check the edited values: "+failure.getMessage());return;}
         saving=true;save.setEnabled(false);search.setEnabled(false);

@@ -17,6 +17,8 @@ final class OverseasCashChecker extends JPanel {
         public boolean isCellEditable(int row,int col){return !saved&&col==1;}
     };
     private final JTable table=new JTable(model);
+    JTable countTable() { return table; }
+    JTextField reasonField() { return reason; }
     OverseasCashChecker(){
         super(new BorderLayout(6,6));setOpaque(false);setBorder(BorderFactory.createTitledBorder("Overseas Cash Checker"));
         table.setRowHeight(22);table.getTableHeader().setReorderingAllowed(false);

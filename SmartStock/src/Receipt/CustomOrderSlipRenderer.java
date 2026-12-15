@@ -100,7 +100,7 @@ public class CustomOrderSlipRenderer {
                 currentY = drawLabelLine(g, left, right, currentY, "DELIVERED BY:", data.takenByName(), "RECEIVED BY:", "");
             }
             if (slipSettings.showPaymentSummary()) {
-                String payment = clean(data.paymentMethod()) + " / " + clean(data.paymentStatus());
+                String payment = data.storeExpense() ? "Store Expense" : clean(data.paymentMethod()) + " / " + clean(data.paymentStatus());
                 currentY = drawLabelLine(g, left, right, currentY, "PAYMENT METHOD:", payment, "BAL:", data.pricePending()?"Pending":money(data.balanceDue()));
                 currentY = drawLabelLine(g, left, right, currentY, data.pricePending()?"DEPOSIT:":"AMT:", money(data.amountPaid()), "TOTAL:", data.pricePending()?"Price pending":money(data.totalAmount()));
             }

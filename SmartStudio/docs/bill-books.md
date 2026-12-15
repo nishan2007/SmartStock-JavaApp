@@ -27,6 +27,9 @@ In Data, use **Add number field** to insert a movable text field on the current
 page. Position it on the bill and adjust its font, size and colour with the
 existing text controls. **Fill number series** generates the selected column
 using a starting number, step, count and minimum digits (for example 00001).
+Optional **Prefix** and **Suffix** are saved as part of each generated value.
+For example, **Prefix** `Receipt number: ` and **Suffix** `-2027` can produce
+`Receipt number: 0001-2027` in Numbers only output.
 Use the same `{{number}}` field on duplicate/triplicate pages when they must
 share each record's number; page-specific fields can have independent series.
 **Connect Excel** can instead load columns whose headers match `{{field}}`

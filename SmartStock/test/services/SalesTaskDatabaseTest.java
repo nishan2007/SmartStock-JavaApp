@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfSystemProperty(named="smartstock.test.salesTaskDatabaseUrl",matches="jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/sales_tasks_test")
 class SalesTaskDatabaseTest {
     private static final String DEVICE="00000000-0000-0000-0000-000000000992";
-    private static final Set<String> PERMISSIONS=Set.of("MANAGE_SALES_TASKS","MAKE_SALE","PROCESS_RETURNS","ADD_MISC_SALE_ITEM","CHANGE_SALE_ITEM_PRICE","APPLY_SALE_DISCOUNT","SALE_DISCOUNT_OVERRIDE");
+    private static final Set<String> PERMISSIONS=Set.of("VIEW_SALES_TASKS","MANAGE_SALES_TASKS","SALES_TASK_PAYMENT","SALES_TASK_REFUND","SALES_TASK_COLLECT","ADD_MISC_SALE_ITEM","CHANGE_SALE_ITEM_PRICE","APPLY_SALE_DISCOUNT","SALE_DISCOUNT_OVERRIDE");
     private static final SalesTaskService.Actor ACTOR=new SalesTaskService.Actor(992,992,"Task Tester",UUID.fromString(DEVICE),"Test register",PERMISSIONS);
     private static final LanSalesService.ApprovalConsumer NO_APPROVAL=(token,permission,action,reason)->{throw new SQLException("Approval required: "+permission);};
     private Connection c;
@@ -83,6 +83,48 @@ class SalesTaskDatabaseTest {
         JsonObject blocked=b;assertThrows(SQLException.class,()->SalesTaskService.mutate(c,blocked,ACTOR,NO_APPROVAL));payment(cancelled,"REFUND","10");b=cmd(cancelled,"CANCEL");b.addProperty("reason","Customer cancelled");SalesTaskService.mutate(c,b,ACTOR,NO_APPROVAL);
         equal("2",scalar("SELECT count(*) FROM sales_task_payments WHERE task_id="+cancelled));
     }
+    @Test void viewIntakePaymentRefundAndPickupCanBeAssignedSeparately() throws Exception {
+        var viewer = withPermissions("VIEW_SALES_TASKS", "MAKE_SALE", "PROCESS_RETURNS");
+        var intake = withPermissions("VIEW_SALES_TASKS", "MANAGE_SALES_TASKS");
+        var cashier = withPermissions("VIEW_SALES_TASKS", "SALES_TASK_PAYMENT");
+        var collector = withPermissions("VIEW_SALES_TASKS", "SALES_TASK_COLLECT");
+        var refund = withPermissions("VIEW_SALES_TASKS", "SALES_TASK_REFUND");
+        long id = create();
+
+        assertNotNull(SalesTaskService.read(c, json("{action:'LIST'}"), viewer).get("tasks"));
+        assertThrows(SQLException.class, () -> SalesTaskService.mutate(c, cmd(id,"START"), viewer, NO_APPROVAL));
+        JsonObject createWithAdvance = json("{action:'CREATE',customerName:'New',instructions:'Work',advance:5}");
+        assertThrows(SQLException.class, () -> SalesTaskService.mutate(c, createWithAdvance, intake, NO_APPROVAL));
+
+        JsonObject payment = cmd(id, "PAYMENT");
+        payment.addProperty("amount", 5);
+        payment.addProperty("method", "CARD");
+        payment.addProperty("reference", "TEST-PAYMENT");
+        assertThrows(SQLException.class, () -> SalesTaskService.mutate(c, payment, intake, NO_APPROVAL));
+        SalesTaskService.mutate(c, payment, cashier, NO_APPROVAL);
+
+        JsonObject refundRequest = cmd(id, "REFUND");
+        refundRequest.addProperty("amount", 5);
+        refundRequest.addProperty("method", "CARD");
+        refundRequest.addProperty("reference", "TEST-REFUND");
+        refundRequest.addProperty("reason", "Test");
+        assertThrows(SQLException.class, () -> SalesTaskService.mutate(c, refundRequest, cashier, NO_APPROVAL));
+        SalesTaskService.mutate(c, refundRequest, refund, NO_APPROVAL);
+
+        change(id, "COMPLETE");
+        finalizeBill(id);
+        assertThrows(SQLException.class, () -> SalesTaskService.mutate(c, cmd(id,"COLLECT"), collector, NO_APPROVAL));
+        payment(id, "PAYMENT", "75");
+        JsonObject pickup = cmd(id,"COLLECT");
+        pickup.addProperty("method", "CASH");
+        SalesTaskService.mutate(c, pickup, collector, NO_APPROVAL);
+        equal("1", scalar("SELECT count(*) FROM sales WHERE location_id=992"));
+    }
+
+    private static SalesTaskService.Actor withPermissions(String... permissions) {
+        return new SalesTaskService.Actor(992, 992, "Task tester", ACTOR.device(), "Test", Set.of(permissions));
+    }
+
     @Test void staleEditsCrossStoreAndMissingPermissionsAreRejected()throws Exception {
         long id=create();JsonObject stale=cmd(id,"START");change(id,"START");assertThrows(SQLException.class,()->SalesTaskService.mutate(c,stale,ACTOR,NO_APPROVAL));
         var other=new SalesTaskService.Actor(993,992,"Tester",ACTOR.device(),"Test",PERMISSIONS);
@@ -178,20 +220,20 @@ class SalesTaskDatabaseTest {
                 """);
         }
         var zone=java.time.ZoneId.of("America/Guyana");
-        var both=OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_CUSTOM_ORDERS","MANAGE_SALES_TASKS"),zone).rows();
+        var both=OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_CUSTOM_ORDERS","VIEW_SALES_TASKS"),zone).rows();
         assertEquals(3,both.size());assertEquals("QUEUE-ASSIGNED",both.get(0).number());assertTrue(both.get(0).overdue());
         assertTrue(both.stream().anyMatch(r->r.kind().equals("SALES_TASK")&&r.id()==task&&r.balance()==null));
         assertFalse(both.stream().anyMatch(r->r.kind().equals("SALES_TASK")&&r.id()==other));
         assertEquals(2,OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_CUSTOM_ORDERS"),zone).rows().size());
-        assertEquals(1,OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_SALES_TASKS"),zone).rows().size());
+        assertEquals(1,OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_SALES_TASKS"),zone).rows().size());
         var assigned=OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_ASSIGNED_CUSTOM_ORDERS"),zone).rows();
         assertEquals(1,assigned.size());assertEquals("QUEUE-ASSIGNED",assigned.get(0).number());
         assertThrows(SQLException.class,()->OrdersWorkQueueService.load(c,992,992,Set.of(),zone));
         change(task,"COMPLETE");
-        assertEquals("Awaiting pricing",OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_SALES_TASKS"),zone).rows().get(0).stage());
+        assertEquals("Awaiting pricing",OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_SALES_TASKS"),zone).rows().get(0).stage());
         finalizeBill(task);
-        assertEquals("Ready for pickup",OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_SALES_TASKS"),zone).rows().get(0).stage());
-        collect(task,"CARD");assertTrue(OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_SALES_TASKS"),zone).rows().isEmpty());
+        assertEquals("Ready for pickup",OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_SALES_TASKS"),zone).rows().get(0).stage());
+        collect(task,"CARD");assertTrue(OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_SALES_TASKS"),zone).rows().isEmpty());
     }
     @Test void asapPersistsAndSortsBeforeScheduledWorkWithoutAnArtificialDate()throws Exception {
         long regular=create();
@@ -199,7 +241,7 @@ class SalesTaskDatabaseTest {
         long id=((Number)SalesTaskService.mutate(c,request,ACTOR,NO_APPROVAL).get("taskId")).longValue();
         var detail=SalesTaskService.read(c,json("{action:'DETAILS',taskId:"+id+"}"),ACTOR);
         var task=(JsonObject)detail.get("task");assertTrue(task.get("due_asap").getAsBoolean());assertTrue(task.get("due_at").isJsonNull());
-        var queue=OrdersWorkQueueService.load(c,992,992,Set.of("MANAGE_SALES_TASKS"),java.time.ZoneId.of("America/Guyana")).rows();
+        var queue=OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_SALES_TASKS"),java.time.ZoneId.of("America/Guyana")).rows();
         assertEquals(id,queue.get(0).id());assertTrue(queue.get(0).asap());assertFalse(queue.get(0).overdue());
         JsonObject edit=cmd(id,"EDIT");edit.addProperty("customerName","Urgent");edit.addProperty("instructions","Copy later");edit.addProperty("dueAsap",false);edit.addProperty("dueAt","2026-12-31T12:00-04:00");
         SalesTaskService.mutate(c,edit,ACTOR,NO_APPROVAL);

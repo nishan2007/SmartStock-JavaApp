@@ -81,13 +81,26 @@ public final class PublicationClient {
   }
 
   public static Loaded load(UUID id) throws Exception {
+    return load(id, null, null);
+  }
+
+  public static Loaded loadOrderMockup(UUID id, long order, long line) throws Exception {
+    return load(id, order, line);
+  }
+
+  private static Loaded load(UUID id, Long order, Long line) throws Exception {
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     int size = 1, revision = -1;
     while (bytes.size() < size) {
       JsonObject body = new JsonObject();
       body.addProperty("projectId", id.toString());
       body.addProperty("offset", bytes.size());
-      JsonObject part = LanApiClient.publicationRequest("READ", body).getAsJsonObject("result");
+      if (order != null) {
+        body.addProperty("orderId", order);
+        body.addProperty("lineId", line);
+      }
+      JsonObject part = LanApiClient.publicationRequest(order == null ? "READ" : "ORDER_MOCKUP_READ", body)
+              .getAsJsonObject("result");
       size = part.get("size").getAsInt();
       if (size > PublicationFiles.MAX_BYTES)
         throw new IOException("Shared project exceeds size limit.");

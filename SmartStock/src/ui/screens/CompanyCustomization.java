@@ -84,6 +84,7 @@ public class CompanyCustomization extends JFrame {
     private static final String NAV_BACKUPS = "Backups";
     private static final String NAV_TIME_CLOCK_SAFETY = "Time Clock Safety";
     private static final String NAV_SCHEDULER_LINK_EMAIL = "Scheduler Link Email";
+    private static final String NAV_DISPLAY_SCHEDULE = "Display Schedule";
     private static final String NAV_SALE = "Sale";
     private static final String NAV_SALE_RECEIPT_FORMATTING = "Sale Receipt & Formatting";
     private static final String NAV_SALE_ITEM_TYPE_BUTTONS = "Sale Item-Type Buttons";
@@ -421,6 +422,7 @@ public class CompanyCustomization extends JFrame {
         addNodeIfPermitted(root,NAV_LOYALTY);
         addNodeIfPermitted(root, NAV_TIME_CLOCK_SAFETY);
         addNodeIfPermitted(root, NAV_SCHEDULER_LINK_EMAIL);
+        addNodeIfPermitted(root, NAV_DISPLAY_SCHEDULE);
 
         DefaultMutableTreeNode saleNode = new DefaultMutableTreeNode(NAV_SALE);
         addNodeIfPermitted(saleNode, NAV_SALE_RECEIPT_FORMATTING);
@@ -499,6 +501,7 @@ public class CompanyCustomization extends JFrame {
         String permittedKey = firstPermittedSection(key);
         String cardKey = canonicalCardKey(permittedKey);
         selectedPreferenceCardKey = cardKey;
+        if (saveButton != null) saveButton.setVisible(!NAV_DISPLAY_SCHEDULE.equals(cardKey));
         CardLayout cardLayout = (CardLayout) rightContentPanel.getLayout();
         cardLayout.show(rightContentPanel, cardKey);
         selectNavigationPath(permittedKey);
@@ -549,6 +552,7 @@ public class CompanyCustomization extends JFrame {
             case NAV_LOYALTY -> new ui.screens.companyprefs.LoyaltyPanel();
             case NAV_TIME_CLOCK_SAFETY -> buildTimeClockSafetyScreen();
             case NAV_SCHEDULER_LINK_EMAIL -> buildSchedulerLinkEmailScreen();
+            case NAV_DISPLAY_SCHEDULE -> buildDisplayScheduleScreen();
             case NAV_SALE_RECEIPT_FORMATTING -> buildSaleReceiptPreferencesScreen();
             case NAV_SALE_ITEM_TYPE_BUTTONS -> buildSaleItemTypeButtonsScreen();
             case NAV_SIGNATURE_PAD -> new ui.screens.companyprefs.SignaturePadPanel();
@@ -629,6 +633,7 @@ public class CompanyCustomization extends JFrame {
             case NAV_IMAGE_STORAGE -> "Company image storage, upload status, and maintenance.";
             case NAV_TIME_CLOCK_SAFETY -> "Automatic safeguards for stale and unusually long shifts.";
             case NAV_SCHEDULER_LINK_EMAIL -> "Automatically notify a designated address when the public employee scheduler link changes.";
+            case NAV_DISPLAY_SCHEDULE -> "Set daily monitor hours for Windows devices paired to the selected store. Times follow the store’s time zone.";
             case NAV_SALE_RECEIPT_FORMATTING -> "Sales rules and the information printed on receipts.";
             case NAV_SALE_ITEM_TYPE_BUTTONS -> "Choose and order the item-type buttons shown beside the sale cart for this store.";
             case NAV_SIGNATURE_PAD -> "Set up and test customer account signing on this register.";
@@ -715,7 +720,7 @@ public class CompanyCustomization extends JFrame {
         return new String[]{
                 NAV_COMPANY_IDENTITY, NAV_EMPLOYEE_BADGES, NAV_PRICE_TAG_TEMPLATE,
                 NAV_LOCATIONS, NAV_CASH_DRAWER_MANAGER, NAV_BACKUPS, NAV_TIME_CLOCK_SAFETY,
-                NAV_SCHEDULER_LINK_EMAIL,
+                NAV_SCHEDULER_LINK_EMAIL, NAV_DISPLAY_SCHEDULE,
                 NAV_IMAGE_STORAGE,
                 NAV_EMPLOYMENT_PORTAL, NAV_STOREFRONT, NAV_CUSTOM_ITEM_CATEGORIES, NAV_LOYALTY,
                 NAV_SALE, NAV_SALE_RECEIPT_FORMATTING, NAV_SALE_ITEM_TYPE_BUTTONS, NAV_ACCOUNT_PAYMENT_RECEIPTS, NAV_SIGNATURE_PAD,
@@ -746,7 +751,8 @@ public class CompanyCustomization extends JFrame {
             case NAV_LOCATIONS -> PermissionManager.hasPermission("LOCATION_MANAGEMENT") || canEditCompanyPreferences();
             case NAV_CASH_DRAWER_MANAGER -> PermissionManager.hasPermission("CASH_DRAWER_MANAGEMENT") || canEditCompanyPreferences();
             case NAV_BACKUPS -> isPhysicalServerMode() && canEditCompanyPreferences();
-            case NAV_IMAGE_STORAGE, NAV_EMPLOYMENT_PORTAL, NAV_STOREFRONT, NAV_CUSTOM_ITEM_CATEGORIES, NAV_LOYALTY -> canEditCompanyPreferences();
+            case NAV_IMAGE_STORAGE, NAV_EMPLOYMENT_PORTAL, NAV_STOREFRONT, NAV_CUSTOM_ITEM_CATEGORIES, NAV_LOYALTY,
+                 NAV_DISPLAY_SCHEDULE -> canEditCompanyPreferences();
             case NAV_COMPANY_IDENTITY, NAV_EMPLOYEE_BADGES, NAV_PRICE_TAG_TEMPLATE, NAV_TIME_CLOCK_SAFETY, NAV_SCHEDULER_LINK_EMAIL, NAV_SALE, NAV_SALE_RECEIPT_FORMATTING, NAV_SALE_ITEM_TYPE_BUTTONS, NAV_ACCOUNT_PAYMENT_RECEIPTS, NAV_SIGNATURE_PAD, NAV_CUSTOM_ORDERS,
                  NAV_CUSTOM_ORDER_DEPOSIT_REFUND, NAV_CUSTOM_ORDER_SLIP_FORMATTING, NAV_QUOTATION_ORDER_PRINTING -> canEditCompanyPreferences();
             default -> false;
@@ -1245,6 +1251,81 @@ public class CompanyCustomization extends JFrame {
         note.setForeground(new Color(75, 85, 99));
         panel.add(note, BorderLayout.SOUTH);
         schedulerLinkEmailEnabledBox.addActionListener(e -> schedulerLinkNotificationEmailField.setEnabled(schedulerLinkEmailEnabledBox.isSelected()));
+        return panel;
+    }
+
+    private JPanel buildDisplayScheduleScreen() {
+        JPanel panel = new JPanel(new BorderLayout(0, 12));
+        panel.setOpaque(false);
+        Integer storeId = managers.SessionManager.getCurrentLocationId();
+        if (storeId == null) {
+            panel.add(new JLabel("Select a store before setting its display hours."), BorderLayout.NORTH);
+            return panel;
+        }
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setOpaque(false);
+        String store = managers.SessionManager.getCurrentLocationName();
+        addBackupLabel(form, 0, "Store");
+        form.add(new JLabel(store == null || store.isBlank() ? "Selected store" : store), backupValueConstraints(0));
+        JTextField on = new JTextField(5);
+        JTextField off = new JTextField(5);
+        addBackupLabel(form, 1, "Turn on (HH:mm)");
+        form.add(on, backupValueConstraints(1));
+        addBackupLabel(form, 2, "Turn off (HH:mm)");
+        form.add(off, backupValueConstraints(2));
+        panel.add(form, BorderLayout.NORTH);
+
+        JButton save = new JButton("Save Schedule");
+        JButton retry = new JButton("Retry Load");
+        JLabel status = new JLabel();
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        actions.setOpaque(false);
+        actions.add(save);
+        actions.add(retry);
+        actions.add(status);
+        panel.add(actions, BorderLayout.CENTER);
+        Runnable load = () -> {
+            on.setEnabled(false);
+            off.setEnabled(false);
+            save.setEnabled(false);
+            retry.setVisible(false);
+            status.setText("Loading schedule…");
+            UiTaskRunner.submit(this, "company-preferences.display-schedule.load",
+                    () -> CompanyCustomizationManager.loadDisplayPowerSchedule(storeId), schedule -> {
+                        on.setText(schedule.onTime());
+                        off.setText(schedule.offTime());
+                        on.setEnabled(true);
+                        off.setEnabled(true);
+                        save.setEnabled(true);
+                        status.setText(" ");
+                    }, ex -> {
+                        status.setText("Could not load the store’s display schedule.");
+                        retry.setVisible(true);
+                    });
+        };
+        retry.addActionListener(e -> load.run());
+        save.addActionListener(e -> {
+            services.DisplayPowerSchedule schedule;
+            try {
+                schedule = services.DisplayPowerSchedule.parse(on.getText(), off.getText());
+            } catch (IllegalArgumentException ex) {
+                status.setText(ex.getMessage());
+                return;
+            }
+            save.setEnabled(false);
+            status.setText("Saving schedule…");
+            UiTaskRunner.submit(this, "company-preferences.display-schedule.save", () -> {
+                CompanyCustomizationManager.saveDisplayPowerSchedule(storeId, schedule);
+                return schedule;
+            }, saved -> {
+                save.setEnabled(true);
+                status.setText("Schedule saved.");
+            }, ex -> {
+                save.setEnabled(true);
+                status.setText("Could not save the store’s display schedule.");
+            });
+        });
+        load.run();
         return panel;
     }
 

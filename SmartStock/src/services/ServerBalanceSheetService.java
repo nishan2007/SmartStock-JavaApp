@@ -516,7 +516,7 @@ public final class ServerBalanceSheetService {
             Integer locationId = ServerRequestIdentity.locationId();
             syncPaidPayrollExpenses(conn, storeZoneId, locationId);
             List<SheetLine> income = loadIncome(conn, from, to, storeZoneId, locationId, cashDrawerSessionIds);
-            List<SheetLine> receivables = loadReceivables(conn, locationId);
+            List<SheetLine> receivables = loadReceivables(conn);
             List<SheetLine> expenses = loadExpenses(conn, from, to, storeZoneId, locationId, cashDrawerSessionIds, "PAID");
             List<SheetLine> payables = loadExpenses(conn, from, to, storeZoneId, locationId, cashDrawerSessionIds, "UNPAID");
             List<SheetLine> drawerCash = includeOtherCashInDrawerCash(
@@ -533,15 +533,8 @@ public final class ServerBalanceSheetService {
             BigDecimal totalReceivables = total(receivables);
             BigDecimal totalExpenses = total(expenses);
             BigDecimal totalPayables = total(payables);
-            BigDecimal balanceBf = loadBalanceBfOverride(conn, from, locationId);
-            if (balanceBf == null) {
-                balanceBf = loadPreviousBalanceCf(conn, from, locationId);
-            }
-            if (balanceBf == null) {
-                balanceBf = BigDecimal.ZERO;
-            }
-            BigDecimal balanceCf = balanceBf.add(totalIncome).add(total(accountPayments))
-                    .subtract(totalExpenses).subtract(totalPayables);
+            BigDecimal balanceBf = resolveBalanceBf(conn, from, locationId);
+            BigDecimal balanceCf = calculateBalanceCf(balanceBf, cashInHand, income, accountPayments, expenses, bankTransactions);
             return new BalanceSheet(null, null, null, null, null, null,
                     income, receivables, expenses, payables, drawerCash, deviceSales, deviceOrders, devicePayments, accountPayments, bankTransactions, pendingCheques, drawerChecks, cashInHand,
                     balanceBf, totalIncome, totalReceivables, totalExpenses, totalPayables, balanceCf,OverseasCashService.report(conn,locationId,from,to,storeZoneId));
@@ -818,8 +811,10 @@ public final class ServerBalanceSheetService {
 
     public static BalanceSheet loadBalanceSheet(Connection conn,LocalDate from,LocalDate to,String zone,List<Long>sessionIds)throws SQLException{
         ensureSchema(conn);Integer locationId=ServerRequestIdentity.locationId();syncPaidPayrollExpenses(conn,zone,locationId);
-        List<SheetLine>income=loadIncome(conn,from,to,zone,locationId,sessionIds),receivables=loadReceivables(conn,locationId),expenses=loadExpenses(conn,from,to,zone,locationId,sessionIds,"PAID"),payables=loadExpenses(conn,from,to,zone,locationId,sessionIds,"UNPAID"),drawerCash=includeOtherCashInDrawerCash(loadDrawerCash(conn,from,to,zone,locationId,sessionIds),income),deviceSales=loadDeviceSales(conn,from,to,zone,locationId,sessionIds),deviceOrders=loadDeviceOrders(conn,from,to,zone,locationId,sessionIds),devicePayments=loadDevicePayments(conn,from,to,zone,locationId,sessionIds),accountPayments=loadAccountPayments(conn,from,to,zone,locationId,sessionIds),drawerChecks=loadDrawerMatchChecks(conn,from,to,zone,locationId,sessionIds);
-        List<BankTransactionLine>bank=loadBankTransactions(conn,from,to,locationId);List<ChequeDepositOption>cheques=loadPendingChequeDeposits(conn,locationId);BigDecimal cash=total(drawerCash),totalIncome=total(income),totalReceivables=total(receivables),totalExpenses=total(expenses),totalPayables=total(payables),bf=loadPreviousBalanceCf(conn,from,locationId);if(bf==null)bf=BigDecimal.ZERO;BigDecimal cf=bf.add(totalIncome).add(total(accountPayments)).subtract(totalExpenses).subtract(totalPayables);
+        List<SheetLine>income=loadIncome(conn,from,to,zone,locationId,sessionIds),receivables=loadReceivables(conn),expenses=loadExpenses(conn,from,to,zone,locationId,sessionIds,"PAID"),payables=loadExpenses(conn,from,to,zone,locationId,sessionIds,"UNPAID"),drawerCash=includeOtherCashInDrawerCash(loadDrawerCash(conn,from,to,zone,locationId,sessionIds),income),deviceSales=loadDeviceSales(conn,from,to,zone,locationId,sessionIds),deviceOrders=loadDeviceOrders(conn,from,to,zone,locationId,sessionIds),devicePayments=loadDevicePayments(conn,from,to,zone,locationId,sessionIds),accountPayments=loadAccountPayments(conn,from,to,zone,locationId,sessionIds),drawerChecks=loadDrawerMatchChecks(conn,from,to,zone,locationId,sessionIds);
+        List<BankTransactionLine>bank=loadBankTransactions(conn,from,to,locationId);List<ChequeDepositOption>cheques=loadPendingChequeDeposits(conn,locationId);BigDecimal cash=total(drawerCash),totalIncome=total(income),totalReceivables=total(receivables),totalExpenses=total(expenses),totalPayables=total(payables);
+        BigDecimal bf = resolveBalanceBf(conn, from, locationId);
+        BigDecimal cf = calculateBalanceCf(bf, cash, income, accountPayments, expenses, bank);
         return new BalanceSheet(null,null,null,null,null,null,income,receivables,expenses,payables,drawerCash,deviceSales,deviceOrders,devicePayments,accountPayments,bank,cheques,drawerChecks,cash,bf,totalIncome,totalReceivables,totalExpenses,totalPayables,cf,OverseasCashService.report(conn,locationId,from,to,zone));
     }
 
@@ -1068,8 +1063,9 @@ public final class ServerBalanceSheetService {
         List<SheetLine> expenses = replaceManualExpenseLines(beforeSheet.expenses(),beforeExpenses,afterExpenses,"PAID","No expenses");
         List<SheetLine> payables = replaceManualExpenseLines(beforeSheet.payables(),beforeExpenses,afterExpenses,"UNPAID","No payables");
         BigDecimal totalIncome = total(income), totalExpenses = total(expenses), totalPayables = total(payables);
-        BigDecimal cf = beforeSheet.balanceBf().add(totalIncome).add(total(beforeSheet.accountPayments()))
-                .subtract(totalExpenses).subtract(totalPayables);
+        BigDecimal cashInHand = total(drawerCash);
+        BigDecimal cf = calculateBalanceCf(beforeSheet.balanceBf(), cashInHand, income, beforeSheet.accountPayments(),
+                expenses, beforeSheet.bankTransactions());
         int nextRevision = locked.revisionNo() + 1;
         String notes = blankToNull(request.notes());
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -1079,7 +1075,7 @@ public final class ServerBalanceSheetService {
                 WHERE balance_sheet_submission_id=? AND revision_no=?
                 """)) {
             ps.setString(1, encodeLines(income)); ps.setString(2, encodeLines(expenses)); ps.setString(3, encodeLines(payables));
-            ps.setString(4, encodeLines(drawerCash)); ps.setBigDecimal(5, total(drawerCash));
+            ps.setString(4, encodeLines(drawerCash)); ps.setBigDecimal(5, cashInHand);
             ps.setBigDecimal(6, totalIncome); ps.setBigDecimal(7, totalExpenses); ps.setBigDecimal(8, totalPayables);
             ps.setBigDecimal(9, cf); ps.setString(10, notes); ps.setInt(11, nextRevision);
             setNullableInteger(ps, 12, ServerRequestIdentity.userId()); ps.setString(13, ServerRequestIdentity.userName());
@@ -1436,6 +1432,7 @@ public final class ServerBalanceSheetService {
                 ))
                   AND (created_at AT TIME ZONE ?)::date BETWEEN ? AND ?
                   AND COALESCE(payment_action, 'PAYMENT') = 'PAYMENT'
+                  AND COALESCE(payment_reference, '') NOT ILIKE 'Account payment transaction #%'
                 """ + sessionFilter + """
                 GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'UNKNOWN')
                 """;
@@ -1537,6 +1534,7 @@ public final class ServerBalanceSheetService {
                     WHERE (? IS NULL OR location_id = ?)
                       AND (created_at AT TIME ZONE ?)::date BETWEEN ? AND ?
                       AND COALESCE(payment_action, 'PAYMENT') = 'PAYMENT'
+                      AND COALESCE(payment_reference, '') NOT ILIKE 'Account payment transaction #%'
                       AND voided_at IS NULL
                     """ + cashDrawerFilterSql(cashDrawerSessionIds, "cash_drawer_session_id", "payment_method") + """
                     GROUP BY COALESCE(NULLIF(TRIM(payment_method), ''), 'UNKNOWN')
@@ -1610,42 +1608,24 @@ public final class ServerBalanceSheetService {
         return lines;
     }
 
-    private static List<SheetLine> loadReceivables(Connection conn, Integer locationId) throws SQLException {
+    private static List<SheetLine> loadReceivables(Connection conn) throws SQLException {
         List<SheetLine> lines = new ArrayList<>();
+        // Use the same total as Customer Accounts, including orders and minutes charged to credit.
         String sql = """
-                SELECT label, SUM(amount) AS amount
-                FROM (
-                    SELECT customer_id,
-                           COALESCE(NULLIF(TRIM(name), ''), 'Customer Account') AS label,
-                           COALESCE(current_balance, 0) AS amount
-                    FROM customer_accounts
-                    WHERE COALESCE(current_balance, 0) > 0
-                    UNION ALL
-                    SELECT co.customer_id,
-                           COALESCE(NULLIF(TRIM(co.customer_name), ''), 'Customer Account') AS label,
-                           SUM(COALESCE(co.balance_due, 0)) AS amount
-                    FROM custom_orders co
-                    WHERE COALESCE(co.balance_due, 0) > 0
-                      AND COALESCE(co.status, '') <> 'CANCELLED'
-                      AND (? IS NULL OR co.location_id = ?)
-                    GROUP BY co.customer_id, COALESCE(NULLIF(TRIM(co.customer_name), ''), 'Customer Account')
-                ) receivable_sources
-                GROUP BY customer_id, label
-                HAVING SUM(amount) > 0
-                ORDER BY amount DESC, label ASC
-                LIMIT 30
+                SELECT COALESCE(NULLIF(TRIM(ca.name), ''), 'Customer Account') AS label,
+                       ca.current_balance AS amount
+                FROM customer_accounts ca
+                WHERE ca.internal_expense_location_id IS NULL
+                  AND ca.current_balance > 0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM customer_account_merges m WHERE m.source_customer_id = ca.customer_id
+                  )
+                ORDER BY amount DESC, label ASC, ca.customer_id ASC
                 """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            setNullableInteger(ps, 1, locationId);
-            setNullableInteger(ps, 2, locationId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    lines.add(new SheetLine(rs.getString("label"), defaultZero(rs.getBigDecimal("amount"))));
-                }
+        try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                lines.add(new SheetLine(rs.getString("label"), defaultZero(rs.getBigDecimal("amount"))));
             }
-        }
-        if (lines.isEmpty()) {
-            lines.add(new SheetLine("No receivables", BigDecimal.ZERO));
         }
         return lines;
     }
@@ -1662,6 +1642,7 @@ public final class ServerBalanceSheetService {
                 WHERE status = ?
                   AND (? IS NULL OR location_id = ?)
                   AND expense_date BETWEEN ? AND ?
+                  AND source_type IS DISTINCT FROM 'CUSTOM_ORDER_STORE_EXPENSE'
                 GROUP BY category, COALESCE(NULLIF(TRIM(payee), ''), NULLIF(TRIM(description), ''), category)
                 ORDER BY category ASC, label ASC
                 """;
@@ -1812,7 +1793,7 @@ public final class ServerBalanceSheetService {
                                                                   Integer locationId) throws SQLException {
         List<BankTransactionLine> lines = new ArrayList<>();
         String sql = """
-                SELECT transaction_name, transaction_direction, amount
+                SELECT transaction_name, transaction_direction, amount, COALESCE(source_type, '') AS source_type
                 FROM bank_transactions
                 WHERE (? IS NULL OR location_id = ?)
                   AND transaction_date BETWEEN ? AND ?
@@ -1828,7 +1809,8 @@ public final class ServerBalanceSheetService {
                     lines.add(new BankTransactionLine(
                             rs.getString("transaction_name"),
                             rs.getString("transaction_direction"),
-                            defaultZero(rs.getBigDecimal("amount"))
+                            defaultZero(rs.getBigDecimal("amount")),
+                            rs.getString("source_type")
                     ));
                 }
             }
@@ -2075,7 +2057,7 @@ public final class ServerBalanceSheetService {
                   AND COALESCE(t.payment_method,'') <> 'ACCOUNT_CREDIT'
                   AND (? IS NULL OR t.location_id = ?)
                   AND (t.created_at AT TIME ZONE ?)::date BETWEEN ? AND ?
-                """ + sessionFilterSql(cashDrawerSessionIds, "t.cash_drawer_session_id") + """
+                """ + cashDrawerFilterSql(cashDrawerSessionIds, "t.cash_drawer_session_id", "t.payment_method") + """
                 GROUP BY t.cash_drawer_session_id,
                          COALESCE(NULLIF(TRIM(t.payment_method), ''), 'UNKNOWN'),
                          COALESCE(NULLIF(TRIM(t.cash_drawer_name), ''), NULLIF(TRIM(cds.drawer_name), ''), 'No Drawer')
@@ -2240,43 +2222,35 @@ public final class ServerBalanceSheetService {
 
     public record LegacyCashRecovery(String sourceType,long sourceId,Long beforeSessionId,long afterSessionId,long drawerId,String drawerName){}
 
-    private static BigDecimal loadPreviousBalanceCf(Connection conn, LocalDate periodStart, Integer locationId) throws SQLException {
+    private static BigDecimal resolveBalanceBf(Connection conn, LocalDate from, Integer locationId) throws SQLException {
         String sql = """
-                SELECT balance_cf
-                FROM balance_sheet_submissions
-                WHERE (? IS NULL OR location_id = ?)
-                  AND period_end < ?
-                ORDER BY period_end DESC, submitted_at DESC, balance_sheet_submission_id DESC
-                LIMIT 1
+                WITH previous_sheet AS (
+                    SELECT balance_cf, submitted_at
+                    FROM balance_sheet_submissions
+                    WHERE (? IS NULL OR location_id = ?)
+                      AND period_end < ?
+                    ORDER BY period_end DESC, submitted_at DESC, balance_sheet_submission_id DESC
+                    LIMIT 1
+                )
+                SELECT COALESCE((
+                    SELECT override.amount
+                    FROM balance_sheet_bf_overrides override
+                    WHERE override.location_id = ?
+                      AND override.period_start = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM previous_sheet WHERE submitted_at > override.updated_at
+                      )
+                ), (SELECT balance_cf FROM previous_sheet), 0)
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             setNullableInteger(ps, 1, locationId);
             setNullableInteger(ps, 2, locationId);
-            ps.setDate(3, Date.valueOf(periodStart));
+            ps.setDate(3, Date.valueOf(from));
+            setNullableInteger(ps, 4, locationId);
+            ps.setDate(5, Date.valueOf(from));
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return defaultZero(rs.getBigDecimal("balance_cf"));
-                }
-            }
-        }
-        return null;
-    }
-
-    private static BigDecimal loadBalanceBfOverride(Connection conn, LocalDate periodStart, Integer locationId) throws SQLException {
-        if (locationId == null) {
-            return null;
-        }
-        String sql = """
-                SELECT amount
-                FROM balance_sheet_bf_overrides
-                WHERE location_id = ?
-                  AND period_start = ?
-                """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, locationId);
-            ps.setDate(2, Date.valueOf(periodStart));
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getBigDecimal("amount") : null;
+                rs.next();
+                return rs.getBigDecimal(1);
             }
         }
     }
@@ -2287,6 +2261,47 @@ public final class ServerBalanceSheetService {
             total = total.add(defaultZero(line.amount()));
         }
         return total;
+    }
+
+    static BigDecimal calculateBalanceCf(BigDecimal balanceBf, BigDecimal cashInHand, List<SheetLine> income,
+                                         List<SheetLine> accountPayments, List<SheetLine> paidExpenses,
+                                         List<BankTransactionLine> bankTransactions) {
+        BigDecimal balance = balanceBf.add(cashInHand);
+        for (SheetLine line : paidExpenses) {
+            if (!isDrawerCashRefund(line.label())) {
+                balance = balance.subtract(defaultZero(line.amount()));
+            }
+        }
+        for (SheetLine line : income) {
+            switch (line.label()) {
+                case "BANK_TRANSFER", "ORDER BANK_TRANSFER", "INVOICE BANK_TRANSFER" ->
+                        balance = balance.add(defaultZero(line.amount()));
+                default -> { }
+            }
+        }
+        for (SheetLine line : accountPayments) {
+            if (line.label().startsWith("BANK_TRANSFER / ")) {
+                balance = balance.add(defaultZero(line.amount()));
+            }
+        }
+        for (BankTransactionLine line : bankTransactions) {
+            if (line.isChequeDeposit()) {
+                continue;
+            }
+            switch (line.direction()) {
+                case "RECEIVED" -> balance = balance.add(defaultZero(line.amount()));
+                case "PAID" -> balance = balance.subtract(defaultZero(line.amount()));
+                default -> { }
+            }
+        }
+        return balance;
+    }
+
+    private static boolean isDrawerCashRefund(String label) {
+        // The drawer close already reflects cash paid out for register refunds.
+        return label.endsWith(" (CASH)") && (label.startsWith("SALE REFUND - ")
+                || label.startsWith("CUSTOM ORDER REFUND - ") || label.startsWith("INVOICE REFUND - ")
+                || label.startsWith("CROSS-STORE REFUND - "));
     }
 
     private static String formatIncomeLabel(String paymentMethod) {
@@ -2444,6 +2459,10 @@ public final class ServerBalanceSheetService {
             if (!encoded.isEmpty()) {
                 encoded.append('\n');
             }
+            if (line.sourceType() != null) {
+                // Older servers skip this two-column line and still read the transaction below it.
+                encoded.append("sourceType\t").append(escapeLine(line.sourceType())).append('\n');
+            }
             encoded.append(escapeLine(line.transaction()))
                     .append('\t')
                     .append(escapeLine(line.direction()))
@@ -2458,16 +2477,25 @@ public final class ServerBalanceSheetService {
         if (encoded == null || encoded.isBlank()) {
             return lines;
         }
+        String sourceType = null;
         for (String row : encoded.split("\\n")) {
             String[] parts = row.split("\\t", 3);
-            if (parts.length != 3) {
+            if (parts.length == 2 && parts[0].equals("sourceType")) {
+                sourceType = unescapeLine(parts[1]);
                 continue;
             }
-            try {
-                lines.add(new BankTransactionLine(unescapeLine(parts[0]), unescapeLine(parts[1]), new BigDecimal(parts[2])));
-            } catch (NumberFormatException ignored) {
-                lines.add(new BankTransactionLine(unescapeLine(parts[0]), unescapeLine(parts[1]), BigDecimal.ZERO));
+            if (parts.length != 3) {
+                sourceType = null;
+                continue;
             }
+            BigDecimal amount;
+            try {
+                amount = new BigDecimal(parts[2]);
+            } catch (NumberFormatException ignored) {
+                amount = BigDecimal.ZERO;
+            }
+            lines.add(new BankTransactionLine(unescapeLine(parts[0]), unescapeLine(parts[1]), amount, sourceType));
+            sourceType = null;
         }
         return lines;
     }
@@ -2639,7 +2667,19 @@ public final class ServerBalanceSheetService {
     }
     public record DrawerHistoryOption(long sessionId,String label,BigDecimal amount,boolean inferred){public String toString(){return "Session #"+sessionId+" - "+label+" - "+amount+(inferred?" (inferred)":"");}}
 
-    public record BankTransactionLine(String transaction, String direction, BigDecimal amount) {
+    public record BankTransactionLine(String transaction, String direction, BigDecimal amount, String sourceType) {
+        public BankTransactionLine(String transaction, String direction, BigDecimal amount) {
+            this(transaction, direction, amount, null);
+        }
+
+        boolean isChequeDeposit() {
+            if (sourceType != null) {
+                return "CHEQUE_DEPOSIT".equals(sourceType);
+            }
+            // Older saved sheets only stored the generated bank transaction name.
+            return "RECEIVED".equals(direction) && transaction != null
+                    && (transaction.equals("Cheque deposit") || transaction.startsWith("Cheque deposit - "));
+        }
     }
 
     public record DrawSessionRange(long sessionId, LocalDate openedDate, LocalDate closedDate, String label, String status) {

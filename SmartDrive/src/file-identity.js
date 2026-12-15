@@ -1,9 +1,14 @@
 import { open } from 'node:fs/promises';
 
+export const studioTemplateFormats = Object.freeze({
+    BADGE: '.sstbadge', BUSINESS_CARDS: '.sspub', LABELS: '.sspub', BILL_BOOKS: '.sspub', SUBLIMATION: '.sspub'
+});
+export const isStudioTemplateKind = kind => typeof kind === 'string' && Object.hasOwn(studioTemplateFormats, kind);
+
 export function validFileIdentity(value) {
     return value && typeof value.id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value.id) &&
         typeof value.storageStoreId === 'string' && /^[1-9]\d{0,8}$/u.test(value.storageStoreId) &&
-        ['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS'].includes(value.kind);
+        isStudioTemplateKind(value.kind);
 }
 export async function readFileIdentity(path) {
     if (process.platform !== 'win32') return null;

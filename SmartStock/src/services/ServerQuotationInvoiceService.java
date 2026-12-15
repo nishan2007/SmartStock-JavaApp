@@ -30,6 +30,12 @@ public final class ServerQuotationInvoiceService {
 
     public static DraftPreview previewDraftQuotation(Connection conn, int customerId, LocalDate validUntil,
             LocalDate productionDueDate, List<QuotationLineInput> lines, boolean compact) throws SQLException {
+        return previewDraftQuotation(conn, customerId, validUntil, productionDueDate, lines, compact, null);
+    }
+
+    public static DraftPreview previewDraftQuotation(Connection conn, int customerId, LocalDate validUntil,
+            LocalDate productionDueDate, List<QuotationLineInput> lines, boolean compact,
+            BigDecimal usdExchangeRate) throws SQLException {
         if (lines == null || lines.size() > 500) throw new SQLException("Preview supports up to 500 lines.");
         for (QuotationLineInput line : lines) {
             if (line == null || line.quantity() <= 0 || line.unitPrice() == null || line.unitPrice().signum() < 0
@@ -54,7 +60,7 @@ public final class ServerQuotationInvoiceService {
                 managers.ServerCompanyCustomizationRepository.loadQuotationInvoicePrintSettingsForLocation(locationId),
                 customer.name(), customer.phone(), customer.email(), validUntil == null ? "" : validUntil.toString(),
                 productionDueDate == null ? "" : productionDueDate.toString(), documentLines,
-                total, compact);
+                total, compact, usdExchangeRate);
         return new DraftPreview(text, total);
     }
 
@@ -144,18 +150,12 @@ public final class ServerQuotationInvoiceService {
                 configureTransactionTimeouts(conn);
                 QuotationInvoiceSchemaInstaller.ensureSchema(conn);
                 QuotationHeader quotation = lockQuotation(conn, quotationId);
-                if (!"DRAFT".equals(quotation.status()) && !"ISSUED".equals(quotation.status())) {
-                    throw new SQLException("Only draft or issued quotations can be accepted.");
-                }
-                if (quotation.validUntil() != null && quotation.validUntil().isBefore(LocalDate.now())) {
-                    throw new SQLException("This quotation expired on " + quotation.validUntil() + ".");
-                }
+                validateQuotationInvoicing(conn, quotationId, quotation.status(), quotation.validUntil());
                 int locationId = quotation.locationId() == null ? requireLocationId() : quotation.locationId();
                 String invoiceNumber = QuotationInvoiceNumberManager.nextInvoiceNumber(conn, locationId);
                 long invoiceId = insertInvoiceFromQuotation(conn, quotation, invoiceNumber);
                 copyQuotationLinesToInvoice(conn, quotationId, invoiceId);
-                updateQuotationAccepted(conn, quotationId);
-                QuotationInvoiceAuditService.recordQuotationStatus(conn, quotationId, quotation.status(), "ACCEPTED", "Quotation accepted and converted to invoice " + invoiceNumber + ".");
+                recordQuotationInvoiced(conn, quotation, invoiceNumber);
                 QuotationInvoiceAuditService.recordInvoiceStatus(conn, invoiceId, null, "OPEN", "Sales invoice created from quotation " + quotation.quotationNumber() + ".");
                 QuotationInvoiceAuditService.recordInvoiceAudit(conn, invoiceId, "ORDER_CREATED_FROM_QUOTE", "quotation_number", null, quotation.quotationNumber(), null);
                 SyncOutboxService.recordEvent(conn, "QUOTATION_ACCEPTED", Map.of("quotation_id", quotationId, "invoice_id", invoiceId, "invoice_number", invoiceNumber));
@@ -289,26 +289,9 @@ public final class ServerQuotationInvoiceService {
         try (Connection conn = DB.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                configureTransactionTimeouts(conn);
-                QuotationInvoiceSchemaInstaller.ensureSchema(conn);
-                InvoiceHeader invoice = lockInvoice(conn, invoiceId);
-                if ("CANCELLED".equals(invoice.status()) || "DELIVERED".equals(invoice.status())) {
-                    throw new SQLException("This invoice cannot receive another delivery.");
-                }
-                int locationId = invoice.locationId() == null ? requireLocationId() : invoice.locationId();
-                String deliveryNumber = QuotationInvoiceNumberManager.nextDeliveryNumber(conn, locationId);
-                long eventId = insertDeliveryEvent(conn, invoice, deliveryNumber, normalizeDeliveryMethod(deliveryMethod), receiverName, notes);
-                for (DeliveryLineInput line : lines) {
-                    postDeliveryLine(conn, invoice, eventId, line);
-                }
-                String oldStatus = invoice.status();
-                String newStatus = recomputeDeliveryStatus(conn, invoiceId);
-                updateInvoiceStatus(conn, invoiceId, newStatus);
-                QuotationInvoiceAuditService.recordInvoiceStatus(conn, invoiceId, oldStatus, newStatus, "Delivery posted: " + deliveryNumber + ".");
-                QuotationInvoiceAuditService.recordInvoiceAudit(conn, invoiceId, "DELIVERY_POSTED", "delivery_number", null, deliveryNumber, notes);
-                SyncOutboxService.recordEvent(conn, "INVOICE_DELIVERY_POSTED", Map.of("invoice_id", invoiceId, "delivery_number", deliveryNumber));
+                DeliveryResult result = postDelivery(conn, invoiceId, deliveryMethod, receiverName, notes, lines);
                 conn.commit();
-                return new DeliveryResult(eventId, deliveryNumber);
+                return result;
             } catch (SQLException ex) {
                 conn.rollback();
                 throw ex;
@@ -322,11 +305,17 @@ public final class ServerQuotationInvoiceService {
        audit/outbox rows, and idempotency result commit atomically. */
     public static QuotationResult createQuotation(Connection conn,int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,
                                                    List<QuotationLineInput> lines)throws SQLException{
+        return createQuotation(conn, customerId, validUntil, productionDueDate, notes, lines, null);
+    }
+
+    public static QuotationResult createQuotation(Connection conn,int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,
+                                                   List<QuotationLineInput> lines, BigDecimal usdExchangeRate)throws SQLException{
         if(lines==null||lines.isEmpty())throw new SQLException("Add at least one quotation line.");
         configureTransactionTimeouts(conn);QuotationInvoiceSchemaInstaller.ensureSchema(conn);int locationId=requireLocationId();
         CustomerInfo customer=loadCustomer(conn,customerId);LocalDate safe=validUntil==null?LocalDate.now().plusDays(QuotationInvoiceNumberManager.defaultQuotationValidityDays(conn,locationId)):validUntil;
         String number=QuotationInvoiceNumberManager.nextQuotationNumber(conn,locationId);Totals totals=totals(conn,locationId,lines);
         long id=insertQuotation(conn,number,customer,safe,productionDueDate,notes,totals,locationId);int sort=0;for(QuotationLineInput line:lines)insertQuotationLine(conn,id,line,locationId,sort++);
+        updateQuotationCurrency(conn, id, null, usdExchangeRate);
         QuotationInvoiceAuditService.recordQuotationStatus(conn,id,null,"DRAFT","Quotation created.");
         QuotationInvoiceAuditService.recordQuotationAudit(conn,id,"QUOTE_CREATED",null,null,number,notes);
         SyncOutboxService.recordEvent(conn,"QUOTATION_CREATED",Map.of("quotation_id",id,"quotation_number",number));return new QuotationResult(id,number);
@@ -334,14 +323,32 @@ public final class ServerQuotationInvoiceService {
 
     public static QuotationResult updateDraftQuotation(Connection conn,long quotationId,int customerId,LocalDate validUntil,LocalDate productionDueDate,
                                                         String notes,List<QuotationLineInput> lines)throws SQLException{
+        return updateDraftQuotation(conn, quotationId, customerId, validUntil, productionDueDate, notes, lines, false, null);
+    }
+
+    public static QuotationResult updateDraftQuotation(Connection conn,long quotationId,int customerId,LocalDate validUntil,LocalDate productionDueDate,
+                                                        String notes,List<QuotationLineInput> lines, boolean updateCurrency, BigDecimal usdExchangeRate)throws SQLException{
         if(lines==null||lines.isEmpty())throw new SQLException("Add at least one quotation line.");
         configureTransactionTimeouts(conn);QuotationInvoiceSchemaInstaller.ensureSchema(conn);QuotationHeader quotation=lockQuotation(conn,quotationId);
         if(!isEditableQuotationStatus(quotation.status()))throw new SQLException("Only draft or issued quotations can be edited.");
         int locationId=quotation.locationId()==null?requireLocationId():quotation.locationId();CustomerInfo customer=loadCustomer(conn,customerId);
         LocalDate safe=validUntil==null?quotation.validUntil():validUntil;if(safe==null)safe=LocalDate.now().plusDays(QuotationInvoiceNumberManager.defaultQuotationValidityDays(conn,locationId));
         Totals totals=totals(conn,locationId,lines);updateQuotationHeader(conn,quotationId,customer,safe,productionDueDate,notes,totals);replaceQuotationLines(conn,quotationId,lines,locationId);
+        if (updateCurrency) updateQuotationCurrency(conn, quotationId, quotation.usdExchangeRate(), usdExchangeRate);
         QuotationInvoiceAuditService.recordQuotationAudit(conn,quotationId,"QUOTE_UPDATED",null,null,quotation.quotationNumber(),notes);
         SyncOutboxService.recordEvent(conn,"QUOTATION_UPDATED",Map.of("quotation_id",quotationId,"quotation_number",quotation.quotationNumber()));return new QuotationResult(quotationId,quotation.quotationNumber());
+    }
+
+    private static void updateQuotationCurrency(Connection conn, long id, BigDecimal previousRate, BigDecimal rate) throws SQLException {
+        rate = utils.SalesDocumentCurrency.validateRate(rate);
+        if (previousRate == null ? rate == null : rate != null && previousRate.compareTo(rate) == 0) return;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE quotations SET usd_exchange_rate=? WHERE quotation_id=?")) {
+            ps.setBigDecimal(1, rate);
+            ps.setLong(2, id);
+            ps.executeUpdate();
+        }
+        QuotationInvoiceAuditService.recordQuotationAudit(conn, id, "CURRENCY_UPDATED", "usd_exchange_rate",
+                previousRate, rate, null);
     }
 
     public static void issueQuotation(Connection conn,long quotationId)throws SQLException{updateQuotationStatus(conn,quotationId,"ISSUED","Quotation issued to customer.");}
@@ -349,24 +356,69 @@ public final class ServerQuotationInvoiceService {
 
     public static InvoiceResult acceptQuotation(Connection conn,long quotationId)throws SQLException{
         configureTransactionTimeouts(conn);QuotationInvoiceSchemaInstaller.ensureSchema(conn);QuotationHeader quotation=lockQuotation(conn,quotationId);
-        if(!"DRAFT".equals(quotation.status())&&!"ISSUED".equals(quotation.status()))throw new SQLException("Only draft or issued quotations can be accepted.");
-        if(quotation.validUntil()!=null&&quotation.validUntil().isBefore(LocalDate.now()))throw new SQLException("This quotation expired on "+quotation.validUntil()+".");
+        validateQuotationInvoicing(conn, quotationId, quotation.status(), quotation.validUntil());
         int locationId=quotation.locationId()==null?requireLocationId():quotation.locationId();String number=QuotationInvoiceNumberManager.nextInvoiceNumber(conn,locationId);
-        long invoiceId=insertInvoiceFromQuotation(conn,quotation,number);copyQuotationLinesToInvoice(conn,quotationId,invoiceId);LinkedOrder linked=createLinkedCustomOrder(conn,quotation,invoiceId);updateQuotationAccepted(conn,quotationId);
-        QuotationInvoiceAuditService.recordQuotationStatus(conn,quotationId,quotation.status(),"ACCEPTED","Quotation accepted and converted to invoice "+number+".");
+        long invoiceId=insertInvoiceFromQuotation(conn,quotation,number);copyQuotationLinesToInvoice(conn,quotationId,invoiceId);LinkedOrder linked=createLinkedCustomOrder(conn,quotation,invoiceId);
+        recordQuotationInvoiced(conn, quotation, number);
         QuotationInvoiceAuditService.recordInvoiceStatus(conn,invoiceId,null,"OPEN","Sales invoice created from quotation "+quotation.quotationNumber()+".");
         QuotationInvoiceAuditService.recordInvoiceAudit(conn,invoiceId,"ORDER_CREATED_FROM_QUOTE","quotation_number",null,quotation.quotationNumber(),null);
         SyncOutboxService.recordEvent(conn,"QUOTATION_ACCEPTED",Map.of("quotation_id",quotationId,"invoice_id",invoiceId,"invoice_number",number));return new InvoiceResult(invoiceId,number,linked==null?null:linked.id(),linked==null?null:linked.number());
     }
 
+    static void validateQuotationInvoicing(Connection connection, long quotationId, String status, LocalDate validUntil)
+            throws SQLException {
+        boolean accepted = "ACCEPTED".equals(status);
+        if ("EXPIRED".equals(QuotationExpiry.effectiveStatus(status, validUntil))) {
+            throw new SQLException("This quotation expired on " + validUntil + ".");
+        }
+        if (!accepted && !"ISSUED".equals(status)) {
+            throw new SQLException("Issue this quotation before accepting it.", "22023");
+        }
+        // The caller holds the quotation row lock until the invoice is committed.
+        try (var statement = connection.prepareStatement("SELECT 1 FROM invoices WHERE quotation_id = ? LIMIT 1")) {
+            statement.setLong(1, quotationId);
+            try (var rows = statement.executeQuery()) {
+                if (rows.next()) throw new SQLException("This quotation already has an invoice.", "22023");
+            }
+        }
+    }
+
+    private static void recordQuotationInvoiced(Connection connection, QuotationHeader quotation, String number)
+            throws SQLException {
+        long id = quotation.salesQuotationId();
+        if ("ACCEPTED".equals(quotation.status())) {
+            QuotationInvoiceAuditService.recordQuotationAudit(connection, id, "INVOICE_CREATED", "invoice_number", null, number,
+                    "Sales invoice created for an accepted quotation.");
+        } else {
+            updateQuotationAccepted(connection, id);
+            QuotationInvoiceAuditService.recordQuotationStatus(connection, id, quotation.status(), "ACCEPTED",
+                    "Quotation accepted and converted to invoice " + number + ".");
+        }
+    }
+
     private static LinkedOrder createLinkedCustomOrder(Connection conn,QuotationHeader quotation,long invoiceId)throws SQLException{
         List<ServerCustomOrderDataService.OrderLineRequest> orderLines=new ArrayList<>();BigDecimal customTotal=BigDecimal.ZERO;
         boolean roundToNearestTwenty=true;try(PreparedStatement setting=conn.prepareStatement("SELECT COALESCE(round_custom_orders_to_nearest_twenty,TRUE) FROM company_customization WHERE location_id=?")){setting.setInt(1,quotation.locationId());try(ResultSet rs=setting.executeQuery()){if(rs.next())roundToNearestTwenty=rs.getBoolean(1);}}
-        try(PreparedStatement ps=conn.prepareStatement("SELECT item_name,quantity,unit_price,discount_percent,line_total,price_override_reason,custom_configuration FROM quotation_lines WHERE quotation_id=? AND custom_item_id IS NOT NULL ORDER BY sort_order,quotation_line_id")){ps.setLong(1,quotation.salesQuotationId());try(ResultSet rs=ps.executeQuery()){while(rs.next()){
+        String customLines = """
+                SELECT item_name, quantity, discount_percent, line_total, price_override_reason, custom_configuration
+                FROM quotation_lines
+                WHERE quotation_id = ? AND custom_configuration IS NOT NULL
+                ORDER BY sort_order, quotation_line_id
+                """;
+        try(PreparedStatement ps=conn.prepareStatement(customLines)){ps.setLong(1,quotation.salesQuotationId());try(ResultSet rs=ps.executeQuery()){while(rs.next()){
             CustomLineInput c=GSON.fromJson(rs.getString("custom_configuration"),CustomLineInput.class);if(c==null)continue;int quantity=rs.getInt("quantity");BigDecimal lineTotal=zero(rs.getBigDecimal("line_total")),unroundedEach=utils.CurrencyFormatter.normalize(lineTotal.divide(BigDecimal.valueOf(quantity),2,RoundingMode.HALF_UP)),each=unroundedEach;customTotal=customTotal.add(each.multiply(BigDecimal.valueOf(quantity)));
             List<ServerCustomOrderDataService.PrintAddonRequest> addons=new ArrayList<>();if(c.printAddons()!=null)for(PrintAddonInput a:c.printAddons())addons.add(new ServerCustomOrderDataService.PrintAddonRequest(a.printMaterialId(),a.materialName(),a.printSizePresetId(),a.printSizeName(),a.pricingMode(),a.description(),a.lineCount(),a.charge()));
             BigDecimal addonTotal=addons.stream().map(ServerCustomOrderDataService.PrintAddonRequest::printCharge).filter(java.util.Objects::nonNull).reduce(BigDecimal.ZERO,BigDecimal::add);
-            for(int i=0;i<quantity;i++)orderLines.add(new ServerCustomOrderDataService.OrderLineRequest(c.customItemId(),c.customVariantId(),rs.getString("item_name"),c.variantName(),c.pricingType(),each,c.customizationDetails(),c.orderInstructions(),c.widthValue(),c.lengthValue(),c.dimensionUnit(),c.areaValue(),c.areaUnit(),c.areaPrice(),each.subtract(addonTotal).max(BigDecimal.ZERO),null,null,null,null,addonTotal,addons.stream().mapToInt(ServerCustomOrderDataService.PrintAddonRequest::printLineCount).sum(),each,rs.getBigDecimal("discount_percent"),BigDecimal.ZERO,null,null,null,BigDecimal.ZERO,each,null,rs.getString("price_override_reason"),null,null,addons,null,null,c.itemSize(),c.itemColor()));
+            var orderLine = new ServerCustomOrderDataService.OrderLineRequest(
+                    c.customItemId(), c.customVariantId(), rs.getString("item_name"), c.variantName(), c.pricingType(),
+                    each, blankToEmpty(c.customizationDetails()), blankToEmpty(c.orderInstructions()),
+                    c.widthValue(), c.lengthValue(), c.dimensionUnit(), c.areaValue(), c.areaUnit(), c.areaPrice(),
+                    each.subtract(addonTotal).max(BigDecimal.ZERO), null, null, null, null, addonTotal,
+                    addons.stream().mapToInt(ServerCustomOrderDataService.PrintAddonRequest::printLineCount).sum(),
+                    each, rs.getBigDecimal("discount_percent"), BigDecimal.ZERO, null, null, null, BigDecimal.ZERO,
+                    each, null, rs.getString("price_override_reason"), null, null, addons, null, null,
+                    c.itemSize(), c.itemColor());
+            for (int i = 0; i < quantity; i++) orderLines.add(orderLine);
         }}}
         if(orderLines.isEmpty())return null;
         customTotal=utils.CurrencyFormatter.customOrderTotal(customTotal,roundToNearestTwenty);
@@ -414,6 +466,7 @@ public final class ServerQuotationInvoiceService {
         if(lines==null||lines.isEmpty())throw new SQLException("Select at least one line quantity to deliver.");configureTransactionTimeouts(conn);QuotationInvoiceSchemaInstaller.ensureSchema(conn);InvoiceHeader invoice=lockInvoice(conn,invoiceId);
         if("CANCELLED".equals(invoice.status())||"DELIVERED".equals(invoice.status()))throw new SQLException("This invoice cannot receive another delivery.");int locationId=invoice.locationId()==null?requireLocationId():invoice.locationId();
         String number=QuotationInvoiceNumberManager.nextDeliveryNumber(conn,locationId);long event=insertDeliveryEvent(conn,invoice,number,normalizeDeliveryMethod(deliveryMethod),receiverName,notes);for(DeliveryLineInput line:lines)postDeliveryLine(conn,invoice,event,line);
+        InvoiceCustomOrderDelivery.apply(conn, invoiceId);
         String old=invoice.status(),updated=recomputeDeliveryStatus(conn,invoiceId);updateInvoiceStatus(conn,invoiceId,updated);QuotationInvoiceAuditService.recordInvoiceStatus(conn,invoiceId,old,updated,"Delivery posted: "+number+".");
         QuotationInvoiceAuditService.recordInvoiceAudit(conn,invoiceId,"DELIVERY_POSTED","delivery_number",null,number,notes);SyncOutboxService.recordEvent(conn,"INVOICE_DELIVERY_POSTED",Map.of("invoice_id",invoiceId,"delivery_number",number));return new DeliveryResult(event,number);
     }
@@ -457,17 +510,7 @@ public final class ServerQuotationInvoiceService {
         try (Connection conn = DB.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                configureTransactionTimeouts(conn);
-                QuotationInvoiceSchemaInstaller.ensureSchema(conn);
-                QuotationHeader quotation = lockQuotation(conn, quotationId);
-                validateQuotationStatusChange(quotation.status(), newStatus);
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE quotations SET status = ? WHERE quotation_id = ?")) {
-                    ps.setString(1, newStatus);
-                    ps.setLong(2, quotationId);
-                    ps.executeUpdate();
-                }
-                QuotationInvoiceAuditService.recordQuotationStatus(conn, quotationId, quotation.status(), newStatus, reason);
-                SyncOutboxService.recordEvent(conn, "QUOTATION_STATUS_CHANGED", Map.of("quotation_id", quotationId, "status", newStatus));
+                updateQuotationStatus(conn, quotationId, newStatus, reason);
                 conn.commit();
             } catch (SQLException ex) {
                 conn.rollback();
@@ -481,7 +524,16 @@ public final class ServerQuotationInvoiceService {
     private static void updateQuotationStatus(Connection conn,long quotationId,String newStatus,String reason)throws SQLException{
         configureTransactionTimeouts(conn);QuotationInvoiceSchemaInstaller.ensureSchema(conn);QuotationHeader quotation=lockQuotation(conn,quotationId);
         validateQuotationStatusChange(quotation.status(), newStatus);
-        try(PreparedStatement ps=conn.prepareStatement("UPDATE quotations SET status = ? WHERE quotation_id = ?")){ps.setString(1,newStatus);ps.setLong(2,quotationId);ps.executeUpdate();}
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE quotations
+                SET status = ?, issue_date = CASE WHEN ? THEN CURRENT_DATE ELSE issue_date END
+                WHERE quotation_id = ?
+                """)) {
+            ps.setString(1, newStatus);
+            ps.setBoolean(2, "ISSUED".equals(newStatus));
+            ps.setLong(3, quotationId);
+            ps.executeUpdate();
+        }
         QuotationInvoiceAuditService.recordQuotationStatus(conn,quotationId,quotation.status(),newStatus,reason);
         SyncOutboxService.recordEvent(conn,"QUOTATION_STATUS_CHANGED",Map.of("quotation_id",quotationId,"status",newStatus));
     }
@@ -654,9 +706,9 @@ public final class ServerQuotationInvoiceService {
                     invoice_number, quotation_id, quotation_number, customer_id, customer_name, customer_phone, customer_email,
                     invoice_notes, subtotal_amount, discount_amount, vat_amount, vat_rate_percent, vat_mode, total_amount, balance_due,
                     location_id, location_name, device_id, device_name, created_by_user_id, created_by_name,
-                    customer_discount_percent, customer_discount_applied
+                    customer_discount_percent, customer_discount_applied, usd_exchange_rate
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 RETURNING invoice_id
                 """)) {
             ps.setString(1, invoiceNumber);
@@ -681,6 +733,7 @@ public final class ServerQuotationInvoiceService {
             setNullableInteger(ps, 20, ServerRequestIdentity.userId());
             ps.setString(21, ServerRequestIdentity.userName());
             ps.setBigDecimal(22,quotation.customerDiscountPercent());ps.setBoolean(23,quotation.customerDiscountApplied());
+            ps.setBigDecimal(24, quotation.usdExchangeRate());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getLong("invoice_id");
@@ -1057,7 +1110,7 @@ public final class ServerQuotationInvoiceService {
                             rs.getString("customer_name"),
                             rs.getString("customer_phone"),
                             rs.getString("customer_email"),
-                            rs.getString("status"),
+                            QuotationExpiry.effectiveStatus(rs.getString("status"), validUntil == null ? null : validUntil.toLocalDate()),
                             validUntil == null ? null : validUntil.toLocalDate(),
                             productionDueDate==null?null:productionDueDate.toLocalDate(),
                             rs.getString("quotation_notes"),
@@ -1068,7 +1121,8 @@ public final class ServerQuotationInvoiceService {
                             rs.getString("vat_mode"),
                             zero(rs.getBigDecimal("total_amount")),
                             nullableInt(rs, "location_id"),
-                            rs.getString("location_name"),zero(rs.getBigDecimal("customer_discount_percent")),rs.getBoolean("customer_discount_applied")
+                            rs.getString("location_name"),zero(rs.getBigDecimal("customer_discount_percent")),rs.getBoolean("customer_discount_applied"),
+                            rs.getBigDecimal("usd_exchange_rate")
                     );
                 }
             }
@@ -1144,8 +1198,11 @@ public final class ServerQuotationInvoiceService {
 
     private static boolean updateCustomerBalance(Connection conn,int customerId,BigDecimal delta,Integer locationId,boolean creditLimitOverride)throws SQLException{
         int location=locationId==null?requireLocationId():locationId;
-        if(money(delta).signum()>0)CustomerAccountLedgerService.requireCurrentMultiStoreBalance(conn,location);
         PhoneMinutesService.lockCustomer(conn,customerId,false);
+        if (money(delta).signum() > 0) {
+            CustomerCreditHold.requireCreditAvailable(conn, customerId);
+            CustomerAccountLedgerService.requireCurrentMultiStoreBalance(conn, location);
+        }
         CustomerAccountLedgerService.repairCustomerBalance(conn,customerId);
         try(PreparedStatement ps=conn.prepareStatement("SELECT current_balance,credit_limit,is_active,customer_card_expires_on FROM customer_accounts WHERE customer_id=? FOR UPDATE")){
             ps.setInt(1,customerId);try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw new SQLException("Customer account was not found.");
@@ -1375,7 +1432,7 @@ public final class ServerQuotationInvoiceService {
                                String quotationNotes, BigDecimal subtotalAmount, BigDecimal discountAmount,
                                BigDecimal vatAmount, BigDecimal vatRatePercent, String vatMode,
                                BigDecimal totalAmount, Integer locationId, String locationName,
-                               BigDecimal customerDiscountPercent,boolean customerDiscountApplied) {
+                               BigDecimal customerDiscountPercent,boolean customerDiscountApplied, BigDecimal usdExchangeRate) {
     }
     private record LinkedOrder(long id,String number){}
 

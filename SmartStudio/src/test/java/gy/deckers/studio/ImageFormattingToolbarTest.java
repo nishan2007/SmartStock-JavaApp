@@ -24,9 +24,13 @@ class ImageFormattingToolbarTest{
    var selected=new AtomicReference<>(new ImageFormattingToolbar.Picture("one",50.8,25.4));var count=new AtomicInteger();
    var toolbar=new ImageFormattingToolbar(selected::get,size->{count.incrementAndGet();selected.set(new ImageFormattingToolbar.Picture(selected.get().key(),size.width(),size.height()));});
    assertTrue(toolbar.locked.isSelected());assertEquals(2.,toolbar.width.getValue());assertEquals(0,count.get());
+   assertNotNull(toolbar.locked.getIcon());assertNotNull(toolbar.locked.getSelectedIcon());
+   assertNotSame(toolbar.locked.getIcon(),toolbar.locked.getSelectedIcon());
+   assertEquals("Picture aspect ratio locked",toolbar.locked.getAccessibleContext().getAccessibleName());
    toolbar.width.setValue(4.);assertEquals(50.8,selected.get().height());assertEquals(2.,toolbar.height.getValue());
    toolbar.units.setSelectedIndex(1);assertEquals(4.,toolbar.width.getValue());assertEquals(2.,toolbar.height.getValue());assertEquals(1,count.get());
    toolbar.locked.doClick();toolbar.height.setValue(3.);assertEquals(101.6,selected.get().width());assertEquals(76.2,selected.get().height(),.00001);
+   assertEquals("Picture aspect ratio unlocked",toolbar.locked.getAccessibleContext().getAccessibleName());
    selected.set(new ImageFormattingToolbar.Picture("two",30,60));toolbar.refresh();assertTrue(toolbar.locked.isSelected());
    selected.set(null);toolbar.refresh();assertFalse(toolbar.width.isEnabled());
   });
@@ -47,8 +51,31 @@ class ImageFormattingToolbarTest{
     var toolbar=find(panel);assertNotNull(toolbar);assertEquals(1,toolbar.units.getSelectedIndex());toolbar.units.setSelectedIndex(0);assertEquals(40.,toolbar.width.getValue());toolbar.width.setValue(60.);
     var after=panel.output().pages.get(0).objects.get(0);assertEquals(60,after.width);assertEquals(30,after.height);assertEquals(3,after.x);assertEquals(4,after.y);assertEquals(asset,after.asset);assertEquals(bytes,p.assets.get(asset));
     toolbar.locked.doClick();toolbar.height.setValue(25.);assertEquals(60,panel.output().pages.get(0).objects.get(0).width);assertEquals(25,panel.output().pages.get(0).objects.get(0).height);
+    double beyondPage = p.width + 40;
+    toolbar.width.setValue(beyondPage);
+    panel.applyPictureCrop(new PictureCrop(.25,0,.75,1));
+    var cropped = panel.output().pages.get(0).objects.get(0);
+    assertEquals(beyondPage * .75,cropped.width,.001);
+    assertEquals(3 + beyondPage * .25,cropped.x,.001);
+    assertEquals(25,cropped.height,.001);
+    assertEquals(asset,cropped.asset);
+    panel.applyPictureCrop(PictureCrop.FULL);
+    var restored = panel.output().pages.get(0).objects.get(0);
+    assertEquals(beyondPage,restored.width,.001);
+    assertEquals(3,restored.x,.001);
    }
   }catch(Exception ex){throw new RuntimeException(ex);}});
+ }
+ @Test void croppingARotatedPictureKeepsTheVisiblePixelsInPlace() {
+  var frame = new Rectangle2D.Double(10,20,80,40);
+  var rightHalf = new PictureCrop(.5,0,.5,1);
+  var cropped = rightHalf.boundsAfterCrop(frame,90,PictureCrop.FULL);
+  assertEquals(50,cropped.getCenterX(),.001);
+  assertEquals(60,cropped.getCenterY(),.001);
+  var restored = PictureCrop.FULL.boundsAfterCrop(cropped,90,rightHalf);
+  assertEquals(frame.getX(),restored.getX(),.001);
+  assertEquals(frame.getY(),restored.getY(),.001);
+  assertEquals(frame.getWidth(),restored.getWidth(),.001);
  }
  private ImageFormattingToolbar find(java.awt.Container c){for(var child:c.getComponents()){if(child instanceof ImageFormattingToolbar toolbar)return toolbar;if(child instanceof java.awt.Container nested){var result=find(nested);if(result!=null)return result;}}return null;}
 }

@@ -24,4 +24,26 @@ class StoreKeysTest {
     }
     @Test void staleVersionRequiresRefresh(){assertDoesNotThrow(()->ServerStoreKeyService.validateVersion(2,2));assertThrows(ServerStoreKeyService.Rule.class,()->ServerStoreKeyService.validateVersion(2,1));}
     @Test void remoteAdministrationCannotPerformKeyCustody(){assertTrue(RemoteAdminPolicy.isPhysicalOperation("/v1/store-keys/checkout"));assertTrue(RemoteAdminPolicy.isPhysicalOperation("/v1/store-keys/force-return"));}
+
+    @Test void storePeerSignatureBindsOriginTimeAndRequest() {
+        String secret = "test-only-key-material".repeat(2);
+        long now = 1_000;
+        String time = Long.toString(now);
+        String body = "{\"targetLocationId\":2,\"action\":\"pair\"}";
+        String signature = StoreKeyPeer.signature(secret, 1, time, body);
+        assertTrue(StoreKeyPeer.verify(secret, 1, time, signature, body, now));
+        assertFalse(StoreKeyPeer.verify(secret, 2, time, signature, body, now));
+        assertFalse(StoreKeyPeer.verify(secret, 1, time, signature, body.replace("pair", "retire"), now));
+        assertFalse(StoreKeyPeer.verify(secret, 1, time, signature, body, now + 121));
+        assertFalse(StoreKeyPeer.verify(secret, 1, time, signature, body, now - 121));
+    }
+
+    @Test void storePeerUsesOnlyHttpsAndTheDedicatedPeerPath() {
+        assertEquals("https://target.example:8443/v1/store-keys/peer",
+                StoreKeyPeer.endpoint("https://target.example:8443/").toString());
+        for (String invalid : new String[]{"http://target.example", "https://user@target.example",
+                "https://target.example:65536", "https://target.example?query", "https://target.example#fragment"}) {
+            assertThrows(IllegalArgumentException.class, () -> StoreKeyPeer.endpoint(invalid));
+        }
+    }
 }

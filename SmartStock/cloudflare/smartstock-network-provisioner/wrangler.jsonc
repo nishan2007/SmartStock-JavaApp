@@ -1,7 +1,7 @@
 {
   "name": "smartstock-network-provisioner",
   "account_id": "5a56ab6770eaa3b32509b0594417e9dc",
-  "main": "src/index.mjs",
+  "main": "src/worker.mjs",
   "compatibility_date": "2026-11-23",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
@@ -17,7 +17,14 @@
     "ADMIN_ACCESS_POLICY_ID":"deb7e5a2-9cf7-4583-b104-fb3510a8b347",
     "ADMIN_ACCESS_TEAM":"deckers23",
     "PROVISION_LAN":"true",
-    "PROVISION_REMOTE_ACCESS":"true"
+    "PROVISION_REMOTE_ACCESS":"true",
+    "PROVISION_STORE_KEYS":"true",
+    "PROVISION_STORE_PEERS":"false",
+    "PROVISION_STORE_DIRECTORY":"false",
+    "PROVISION_STOREFRONT":"false",
+    "PROVISION_STOREFRONT_ENROLLMENT":"false",
+    "STOREFRONT_STORE_IDS":"[]",
+    "SMARTSTOCK_AUXILIARY_ROUTES":"{}"
   }
   // Deployment also requires CF_ACCOUNT_ID, CF_ZONE_ID, SUPABASE_URL,
   // and secrets CF_API_TOKEN, SUPABASE_SERVER_KEY. Remote provisioning requires

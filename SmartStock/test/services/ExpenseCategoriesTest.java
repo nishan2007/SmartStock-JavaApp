@@ -17,6 +17,7 @@ class ExpenseCategoriesTest {
         assertEquals("Maintenance",ExpenseCategories.normalize("maintainence"));
         assertEquals("Inventory / Supplies",ExpenseCategories.normalize("inventory/supplies"));
         assertEquals("Marketing",ExpenseCategories.normalize("marketing"));
+        assertEquals("Bank",ExpenseCategories.normalize("Bank Charges"));
         assertEquals("Special event costs",ExpenseCategories.normalize(" Special event costs "));
         assertEquals("",ExpenseCategories.normalize(null));
         var entry=new ServerBalanceSheetService.ExpenseEntry(LocalDate.now(),"marketing","Vendor","Poster",

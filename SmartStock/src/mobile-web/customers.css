@@ -117,3 +117,34 @@ main:has(#customerAccount:not([hidden]))>.intro{display:none}
   .customer-controls button{font-size:11px}.transaction-heading,.transaction-body{padding-inline:12px}
 }
 
+#library{margin:16px 0}
+#library summary{cursor:pointer;font-weight:700;padding:10px}
+#fileDrop{border:2px dashed #a28cb8;border-radius:14px;padding:14px;margin-bottom:12px}
+#originalList article{border-top:1px solid #ab92be66;padding:16px 0;overflow-wrap:anywhere}
+#originalList small{display:block;margin:6px 0 12px}
+#originalList article div{display:flex;gap:6px;flex-wrap:wrap;clear:both}
+#originalList button{font-size:14px;padding:8px 12px}
+#originalList img,.directory-photo img{width:52px;height:52px;object-fit:contain;float:right;border-radius:10px}
+#accountInitials img{width:100%;height:100%;object-fit:contain;border-radius:50%}
+#previewImage{display:block;max-width:80vw;max-height:70vh;margin:12px auto}
+
+.customer-tabs,.photo-tools{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.customer-tabs{background:#f0e9fa;border-radius:15px;padding:4px}
+.customer-tabs button{flex:1;background:transparent;border:0;color:var(--purple);box-shadow:none}
+.customer-tabs button[aria-pressed=true]{background:var(--purple);color:white}
+#library[hidden],#accountOverview[hidden],.photo-tools [hidden]{display:none!important}
+#library input[type=file]{max-width:100%}
+#portraitEditor{width:min(94vw,540px);max-height:90dvh;padding:18px;border:0;border-radius:20px;margin:auto;overflow:auto}
+#portraitEditor::backdrop{background:#1b103888}
+#portraitEditor h2,#portraitEditor h3{margin:0 0 10px}
+#portraitEditor h3{font-size:15px}
+.frame-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;text-align:center}
+.frame-grid canvas{display:block;width:100%;height:auto;background:#ede9f3;touch-action:none;cursor:grab;margin:8px auto;max-height:36vh;object-fit:contain}
+.frame-grid canvas:active{cursor:grabbing}
+.frame-grid label{display:block;text-align:left}
+.frame-grid input[type=range]{width:100%;padding:0;margin:0;accent-color:var(--purple)}
+.frame-grid button{padding:8px;font-size:13px}
+#circleView{border-radius:50%}
+#cardView{border-radius:4px}
+#portraitEditor .photo-tools{justify-content:flex-end;margin-bottom:0}
+@media(max-width:360px){.frame-grid{grid-template-columns:1fr}.frame-grid canvas{width:140px}}

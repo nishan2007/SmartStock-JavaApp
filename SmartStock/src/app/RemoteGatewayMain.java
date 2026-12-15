@@ -31,7 +31,7 @@ public final class RemoteGatewayMain {
         }
         LanApiServer api = LanApiServer.start();
         SchedulerWebRuntimeController scheduler = SchedulerWebRuntimeController.start();
-        EmployeeWebRuntimeController employees = EmployeeWebRuntimeController.start();
+        EmployeeWebRuntimeController employees = EmployeeWebRuntimeController.start(api);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { employees.close(); scheduler.close(); api.close(); }, "smartstock-remote-gateway-shutdown"));
         System.out.println("SmartStock Remote Admin gateway and owner scheduler are ready.");
         new CountDownLatch(1).await();

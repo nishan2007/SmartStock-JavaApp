@@ -123,11 +123,25 @@ class CustomItemStockDatabaseTest {
                 variantDraft.remove("variantId");variantDraft.addProperty("name","Green");variantDraft.addProperty("quantity",9);
                 long newVariant=LanCustomOrderCatalogAdminService.mutate(c,"SAVE_VARIANT",variantPayload,911);
                 c.commit();stock(c,911,newVariant,911,9);stock(c,911,newVariant,910,0);
-                draft.remove("itemId");draft.addProperty("name","New store item");draft.addProperty("quantity",4);
+                draft.remove("itemId");draft.addProperty("quantity",4);
+                var duplicateName = assertThrows(LanCustomOrderCatalogAdminService.ItemNameConflict.class,
+                        () -> LanCustomOrderCatalogAdminService.mutate(c,"SAVE_ITEM",payload,911));
+                assertEquals("23505", duplicateName.getSQLState());
+                c.rollback();
+                draft.addProperty("name","New store item");
                 long newItem=LanCustomOrderCatalogAdminService.mutate(c,"SAVE_ITEM",payload,911);
                 c.commit();stock(c,newItem,null,911,4);stock(c,newItem,null,910,0);
 
                 assertEquals(22,((Number)LanInventoryService.receivingSearch(c,"Stock Bottle",910,911).stream().filter(r->r.get("itemType").equals("Custom Item")).findFirst().orElseThrow().get("quantityOnHand")).intValue());
+                sql(c, "UPDATE products SET barcode='0123456789012' WHERE product_id=910");
+                var receivingProduct = LanInventoryService.receivingSearch(c, "STOCK-REGULAR", 910, 911).get(0);
+                assertEquals("STOCK-REGULAR", receivingProduct.get("code"));
+                assertEquals("0123456789012", receivingProduct.get("barcode"));
+                var receivingVariant = LanInventoryService.receivingSearch(c, "Stock Shirt", 910, 911).stream()
+                        .filter(row -> row.get("itemId").equals(910) && row.get("itemType").equals("Custom Variant"))
+                        .findFirst().orElseThrow();
+                assertEquals("Stock Shirt\nBlue", receivingVariant.get("labelName"));
+                assertEquals("Navy", receivingVariant.get("color"));
                 assertFalse(LanProductAdminService.priceTagItems(c,"Stock",910,911).isEmpty());
                 var body=new JsonObject();body.addProperty("query","Stock");
                 assertNotNull(InventoryWebService.page(c,910,911,body));

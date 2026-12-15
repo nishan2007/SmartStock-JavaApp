@@ -38,6 +38,33 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class ServerCompanyCustomizationRepository {
+    public static services.DisplayPowerSchedule loadDisplayPowerSchedule(Connection connection, int locationId)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT display_on_minute, display_off_minute FROM company_customization WHERE location_id = ?
+                """)) {
+            statement.setInt(1, locationId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? new services.DisplayPowerSchedule(rows.getInt(1), rows.getInt(2))
+                        : services.DisplayPowerSchedule.DEFAULT;
+            }
+        }
+    }
+
+    public static void saveDisplayPowerSchedule(Connection connection, int locationId,
+                                                services.DisplayPowerSchedule schedule) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO company_customization (location_id, display_on_minute, display_off_minute, updated_at)
+                VALUES (?, ?, ?, NOW())
+                ON CONFLICT (location_id) DO UPDATE SET display_on_minute = EXCLUDED.display_on_minute,
+                    display_off_minute = EXCLUDED.display_off_minute, updated_at = NOW()
+                """)) {
+            statement.setInt(1, locationId);
+            statement.setInt(2, schedule.onMinute());
+            statement.setInt(3, schedule.offMinute());
+            statement.executeUpdate();
+        }
+    }
     private static final Path CONFIG_PATH = Path.of(System.getProperty("user.home"), ".smartstock", "company_customization.properties");
     private static final Path LOGO_DIRECTORY = CONFIG_PATH.getParent();
     private static final String COMPANY_LOGO_BUCKET = getConfig("COMPANY_LOGO_BUCKET", "Product Images");

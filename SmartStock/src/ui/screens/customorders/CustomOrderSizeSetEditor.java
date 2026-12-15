@@ -53,18 +53,20 @@ final class CustomOrderSizeSetEditor extends JPanel {
         String nextColour = selected == null ? null : selected.effectiveColor();
         if (!Objects.equals(itemId, nextId) || !Objects.equals(colour, nextColour)) reset();
         itemId = nextId; colour = nextColour; choices = eligible(item, variants, selected); price = unitPrice;
-        button.setEnabled(choices.size() > 1); refresh();
+        refresh();
     }
     void configureCustomer(String color, Function<VariantOption, BigDecimal> unitPrice) {
         if (!customerMode || !Objects.equals(colour, color)) reset();
         customerMode = true; itemId = null; colour = color; price = unitPrice;
-        button.setEnabled(true); refresh();
+        refresh();
     }
     List<SizeQuantity> selections() { return sizes; }
     void restore(List<SizeQuantity> selected) { sizes = List.copyOf(selected); refresh(); changed.run(); }
     void reset() { sizes = List.of(); refresh(); changed.run(); }
     private void refresh() {
-        String hint = customerMode ? "Enter sizes and quantities for customer items." : choices.size() > 1 ? "Choose quantities for each size."
+        boolean canChooseSizes = choices.size() > 1 || (!choices.isEmpty() && !sizes.isEmpty());
+        button.setEnabled(customerMode || canChooseSizes);
+        String hint = customerMode ? "Enter sizes and quantities for customer items." : canChooseSizes ? "Choose quantities for each size."
             : "Needs two sizes in the selected colour.";
         summary.setText(sizes.isEmpty() ? hint : breakdown(sizes));
         button.setToolTipText(hint);
@@ -73,8 +75,8 @@ final class CustomOrderSizeSetEditor extends JPanel {
         return String.join(", ", rows.stream().map(r -> r.variant().effectiveSize() + " × " + r.quantity()).toList());
     }
     static int quantity(Object value) {
-        try { int n = new BigDecimal(value.toString().trim()).intValueExact(); if (n < 0 || n > 5000) throw new ArithmeticException(); return n; }
-        catch (Exception e) { throw new IllegalArgumentException("Enter whole quantities from 0 to 5,000; 0 omits a size."); }
+        try { int n = new BigDecimal(value.toString().trim()).intValueExact(); if (n < 0) throw new ArithmeticException(); return n; }
+        catch (Exception e) { throw new IllegalArgumentException("Enter a non-negative whole quantity. Enter 0 to omit a size."); }
     }
     record Content(JTable table, DefaultTableModel model, JPanel panel) {}
     Content content() {
@@ -111,16 +113,26 @@ final class CustomOrderSizeSetEditor extends JPanel {
         while (JOptionPane.showConfirmDialog(this, panel, "Sizes and quantities", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
             if (table.isEditing() && !table.getCellEditor().stopCellEditing()) continue;
             try {
-                List<SizeQuantity> result = new ArrayList<>(); int total = 0;
+                List<SizeQuantity> result = new ArrayList<>();
                 java.util.Set<String> seen = new java.util.HashSet<>();
+                long nextCustomerSizeId = customerMode
+                    ? sizes.stream().mapToLong(s -> s.variant().variantId()).min().orElse(0L) - 1 : -1L;
                 for (int row=0;row<model.getRowCount();row++) {
-                    int n=quantity(model.getValueAt(row,1)); total+=n; if(n==0)continue;
+                    int n=quantity(model.getValueAt(row,1)); if(n==0)continue;
                     String size=String.valueOf(model.getValueAt(row,0)).trim();
                     if(customerMode && (size.isBlank() || !seen.add(size.toLowerCase(java.util.Locale.ROOT)))) throw new IllegalArgumentException("Enter a distinct size for each quantity.");
-                    var variant=customerMode?new VariantOption(-(long)(row+1),size,size,colour,size,colour,null,BigDecimal.ZERO):choices.get(row);
+                    VariantOption variant;
+                    if (customerMode) {
+                        var previous = sizes.stream().map(SizeQuantity::variant)
+                            .filter(v -> size.equalsIgnoreCase(v.effectiveSize())).findFirst().orElse(null);
+                        long id = previous == null ? nextCustomerSizeId-- : previous.variantId();
+                        variant = new VariantOption(id,size,size,colour,size,colour,null,BigDecimal.ZERO);
+                    } else {
+                        variant = choices.get(row);
+                    }
                     result.add(new SizeQuantity(variant,n));
                 }
-                if (total == 0 || total > 5000) throw new IllegalArgumentException("Select between 1 and 5,000 shirts in the set.");
+                if (result.isEmpty()) throw new IllegalArgumentException("Select at least one shirt in the set.");
                 restore(result); return;
             } catch (IllegalArgumentException ex) { JOptionPane.showMessageDialog(this, ex.getMessage()); }
         }

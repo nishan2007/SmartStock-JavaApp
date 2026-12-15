@@ -7,6 +7,21 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 class StudioTemplateStoreTest {
  @TempDir Path folder;
+ @Test void savesOversizeCroppedArtworkAndRejectsCropOutsideSource()throws Exception{
+  var store=new StudioTemplateStore(folder);
+  var request=save(UUID.randomUUID().toString(),"Oversize artwork","");
+  var content=JsonParser.parseString(request.get("content").getAsString()).getAsJsonObject();
+  var layer=new JsonObject();
+  layer.addProperty("type","IMAGE");layer.addProperty("x",-20);layer.addProperty("y",0);
+  layer.addProperty("width",120);layer.addProperty("height",60);
+  layer.addProperty("cropX",.25);layer.addProperty("cropWidth",.75);
+  content.getAsJsonArray("elements").add(layer);
+  request.addProperty("content",content.toString());
+  assertNotNull(store.execute(1,request).get("sha256"));
+  layer.addProperty("cropWidth",.9);
+  request.addProperty("content",content.toString());
+  assertThrows(IllegalArgumentException.class,()->store.execute(1,request));
+ }
  @Test void backPageUsesTheSameServerValidationAndRoundTrips()throws Exception{
   var store=new StudioTemplateStore(folder);var request=save(UUID.randomUUID().toString(),"Two sides","");
   var content=JsonParser.parseString(request.get("content").getAsString()).getAsJsonObject();

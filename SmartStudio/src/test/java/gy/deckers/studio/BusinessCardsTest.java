@@ -92,6 +92,23 @@ class BusinessCardsTest {
         assertThrows(IllegalArgumentException.class,()->BusinessCardSeries.values("1","1",10001,0));
         assertThrows(IllegalArgumentException.class,()->BusinessCardSeries.values("1e9999","1",1,0));
     }
+    @Test void numberSeriesFormatsLiteralTextAroundPaddedNumbers(){
+        var format=new BusinessCardSeries.Format(true,4,"Receipt number: ","-2027");
+        assertEquals(List.of("Receipt number: 0001-2027","Receipt number: 0002-2027"),
+                format.values("1","1",2));
+        assertEquals("Receipt number: 0001-2027  …  Receipt number: 0002-2027",
+                format.preview("1","1",2));
+        assertEquals("Receipt number: 0001-2027",format.preview("1","1",1));
+
+        var yearOnly=new BusinessCardSeries.Format(false,4,"","-2027");
+        assertEquals(List.of("-1.5-2027","-2-2027"),yearOnly.values("-1.5","-0.5",2));
+        var prefixOnly=new BusinessCardSeries.Format(true,0,"R-","");
+        assertEquals(List.of("R-09","R-10"),prefixOnly.values("9","1",2));
+        var plain=new BusinessCardSeries.Format(true,3,"","");
+        assertEquals(List.of("009","010"),plain.values("9","1",2));
+        assertEquals("0009",BusinessCardSeries.startingNumber("0009"));
+        assertEquals("1",BusinessCardSeries.startingNumber("Receipt number: 0001-2027"));
+    }
     @Test void renderTabAtDesktopSize()throws Exception{
         javax.swing.SwingUtilities.invokeAndWait(()->{
             BusinessCardsPanel panel=new BusinessCardsPanel();

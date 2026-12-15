@@ -47,6 +47,61 @@ class StudioSubmissionQueueDatabaseTest {
     private JsonObject staff(int actor,JsonObject body)throws Exception{return StudioSubmissionQueue.staff(c,17,actor,head,body);}
     private long count(String table)throws Exception{try(var p=c.prepareStatement("SELECT count(*) FROM "+table);var r=p.executeQuery()){r.next();return r.getLong(1);}}
 
+    @Test void recordReadsAcrossTemplatesRequireTheDedicatedGrantOrAnActiveAdmin() throws Exception {
+        String migration = "database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql";
+        SqlScriptRunner.runResource(c, migration);
+        SqlScriptRunner.runResource(c, migration);
+        try (var statement = c.createStatement()) {
+            try (var rows = statement.executeQuery("""
+                    SELECT count(*) FROM permissions WHERE permission_group = 'SmartStudio'
+                    """)) {
+                assertTrue(rows.next());
+                assertEquals(3, rows.getInt(1));
+            }
+            assertEquals(1, statement.executeUpdate("""
+                    INSERT INTO role_permissions
+                    SELECT 2, permission_id, now() FROM permissions WHERE permission_key = 'REPRINT_STUDIO_RECORDS'
+                    """));
+        }
+        UUID recordId = UUID.randomUUID();
+        UUID secondTemplate = UUID.randomUUID();
+        UUID secondRecord = UUID.randomUUID();
+        var secondHead = StudioSubmissionQueue.object("id", secondTemplate.toString());
+        var saved = StudioSubmissionQueue.object("values", StudioSubmissionQueue.object("name", "Sample badge record"),
+                "photos", new JsonObject());
+        try (var insert = c.prepareStatement("""
+                INSERT INTO studio_badge_print_records(record_id, location_id, template_id, created_by, payload)
+                VALUES (?, 17, ?, 1, ?::jsonb)
+                """)) {
+            insert.setObject(1, recordId);
+            insert.setObject(2, template);
+            insert.setString(3, saved.toString());
+            insert.executeUpdate();
+            insert.setObject(1, secondRecord);
+            insert.setObject(2, secondTemplate);
+            insert.executeUpdate();
+        }
+        var list = StudioSubmissionQueue.object("action", "RECORD_LIST");
+        var get = StudioSubmissionQueue.object("action", "RECORD_GET", "recordId", recordId.toString());
+        var getSecond = StudioSubmissionQueue.object("action", "RECORD_GET", "recordId", secondRecord.toString());
+
+        assertEquals(1, StudioBadgeRecords.execute(c, 17, 2, head, list).getAsJsonArray("records").size());
+        assertEquals(1, StudioBadgeRecords.execute(c, 17, 2, secondHead, list).getAsJsonArray("records").size());
+        assertEquals(saved, StudioBadgeRecords.execute(c, 17, 2, head, get));
+        assertEquals(saved, StudioBadgeRecords.execute(c, 17, 2, secondHead, getSecond));
+        assertEquals(saved, StudioBadgeRecords.execute(c, 17, 1, head, get));
+        assertEquals(0, StudioBadgeRecords.execute(c, 18, 2, head, list).getAsJsonArray("records").size());
+        assertThrows(IllegalArgumentException.class, () -> StudioBadgeRecords.execute(c, 18, 2, head, get));
+        assertThrows(IllegalArgumentException.class, () -> StudioBadgeRecords.execute(c, 17, 2, secondHead, get));
+        for (var request : List.of(list, get)) {
+            assertThrows(SecurityException.class, () -> StudioBadgeRecords.execute(c, 17, 3, head, request));
+        }
+        try (var statement = c.createStatement()) {
+            statement.executeUpdate("UPDATE users SET is_active = false WHERE user_id = 2");
+        }
+        assertThrows(SecurityException.class, () -> StudioBadgeRecords.execute(c, 17, 2, head, get));
+    }
+
     @Test void firstUseIsAtomicAndConcurrentVisitorsCannotReplaceTheCode()throws Exception{
         var pool=Executors.newFixedThreadPool(2);var start=new CountDownLatch(1);
         try {
@@ -56,6 +111,47 @@ class StudioSubmissionQueueDatabaseTest {
             assertEquals(1,count("studio_template_submission_sessions"));
             try(var p=c.prepareStatement("SELECT code_hash,salt FROM studio_template_submission_links");var r=p.executeQuery()){r.next();assertNotEquals("first-company-code",r.getString(1));assertTrue(Base64.getDecoder().decode(r.getString(2)).length>=16);}
         }finally{pool.shutdownNow();}
+    }
+
+    @Test void badgeCorrectionsUpdateOnlyTheSelectedRecordAndRejectStaleEdits()throws Exception{
+        var id=UUID.randomUUID().toString();
+        var saved=payload();
+        var original=saved.getAsJsonObject("values");
+        StudioBadgeRecords.execute(c,17,1,head,StudioSubmissionQueue.object(
+                "action","RECORD_SAVE","recordId",id,"payload",saved));
+        var get=StudioSubmissionQueue.object("action","RECORD_GET","recordId",id,"includeEditAccess",true);
+        assertTrue(StudioBadgeRecords.execute(c,17,1,head,get).get("canEdit").getAsBoolean());
+        SqlScriptRunner.runResource(c,"database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql");
+        try(var statement=c.createStatement()){
+            statement.executeUpdate("INSERT INTO role_permissions SELECT 2,permission_id,now() FROM permissions WHERE permission_key='REPRINT_STUDIO_RECORDS'");
+        }
+        assertFalse(StudioBadgeRecords.execute(c,17,2,head,get).get("canEdit").getAsBoolean());
+
+        var update=StudioSubmissionQueue.object("action","RECORD_UPDATE","recordId",id,
+                "expectedValues",original,"changes",StudioSubmissionQueue.object("fullName","Corrected name"));
+        assertThrows(SecurityException.class,()->StudioBadgeRecords.execute(c,17,2,head,update));
+        assertThrows(StudioBadgeRecords.RecordConflict.class,()->StudioBadgeRecords.execute(c,18,1,head,update));
+        var updated=StudioBadgeRecords.execute(c,17,1,head,update).getAsJsonObject("values");
+        assertEquals("Corrected name",updated.get("fullName").getAsString());
+        assertEquals(original.get("idNumber"),updated.get("idNumber"));
+        assertThrows(StudioBadgeRecords.RecordConflict.class,()->StudioBadgeRecords.execute(c,17,1,head,update));
+        var corrected=StudioBadgeRecords.execute(c,17,1,head,get);
+        assertEquals(updated,corrected.getAsJsonObject("values"));
+        assertEquals(saved.get("photos"),corrected.get("photos"));
+        assertEquals(1,count("studio_badge_print_records"));
+
+        var permitValues=StudioSubmissionQueue.object("permitNumber","OSV-0001","name","Synthetic rider");
+        try(var statement=c.prepareStatement("UPDATE studio_badge_print_records SET payload=jsonb_set(payload,'{values}',?::jsonb)")){
+            statement.setString(1,permitValues.toString());
+            statement.executeUpdate();
+        }
+        update.add("expectedValues",permitValues);
+        update.add("changes",StudioSubmissionQueue.object("permitNumber","OSV-0002"));
+        assertThrows(IllegalArgumentException.class,()->StudioBadgeRecords.execute(c,17,1,head,update));
+        update.add("changes",StudioSubmissionQueue.object("name","Corrected rider"));
+        var correctedPermit=StudioBadgeRecords.execute(c,17,1,head,update).getAsJsonObject("values");
+        assertEquals("OSV-0001",correctedPermit.get("permitNumber").getAsString());
+        assertEquals("Corrected rider",correctedPermit.get("name").getAsString());
     }
     @Test void codeResetRequiresSpecificPermissionInvalidatesSessionsAndKeepsEntries()throws Exception{
         var session=setup();submit(session,UUID.randomUUID(),payload());

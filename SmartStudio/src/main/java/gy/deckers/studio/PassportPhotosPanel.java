@@ -36,6 +36,7 @@ final class PassportPhotosPanel extends JPanel {
         ribbon.add("Home","Framing",StudioRibbon.button("Frame photo…",this::framePhoto));
         ribbon.add("Layout","Photo format",StudioRibbon.field("Template",template,200));
         ribbon.add("Print Setup","Page",bleed);
+        ribbon.add("Print Setup","Output",StudioRibbon.button("Check output",this::checkOutput));
         ribbon.add("Print Setup","Output",print);ribbon.add("Print Setup","Output",markPrinted);
         JPanel primary=new JPanel(new FlowLayout(FlowLayout.RIGHT,8,0));
         for(JButton command:new JButton[]{choose,print,markPrinted}){
@@ -92,9 +93,17 @@ final class PassportPhotosPanel extends JPanel {
         }
         sendPrint();
     }
+    private void checkOutput(){
+        var template=selected();var image=photo;double extra=bleed.isSelected()?PassportPhotos.BLEED:0;
+        PrintCheck.review(this,null,()->PrintCheck.passport(template,image,extra));
+    }
     private void sendPrint(){
         String printingId=queuePhotoId;
-        try{StudioPrinting.printPassport(this,PassportPhotos.printable(selected(),photo,bleed.isSelected()?PassportPhotos.BLEED:0),status::setText,()->{if(printingId!=null&&printingId.equals(queuePhotoId)&&isShowing())markPrinted(printingId);});}
+        var template=selected();var image=photo;double extra=bleed.isSelected()?PassportPhotos.BLEED:0;
+        if(!PrintCheck.review(this,"Continue to print setup…",()->PrintCheck.passport(template,image,extra)))return;
+        if(deleteAfter>0&&System.currentTimeMillis()>=deleteAfter){reset();status.setText("This queued photo expired. Choose the next photo.");return;}
+        try{StudioPrinting.printPassport(this,PassportPhotos.printable(template,image,extra),status::setText,()->{if(printingId!=null&&printingId.equals(queuePhotoId)&&isShowing())markPrinted(printingId);},
+                page->PassportPhotos.placement(template,extra,page));}
         catch(Exception ex){error(ex);}
     }
     private void markPrinted(String id){

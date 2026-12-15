@@ -43,11 +43,14 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.EventObject;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 
 public class MakeASale extends JFrame {
+    private static final String CUSTOMER_SEARCH_PROMPT = "Search name, account or phone";
     private static final int CART_COL_ID = 0;
     private static final int CART_COL_NAME = 1;
     private static final int CART_COL_SIZE = 2;
@@ -108,6 +111,9 @@ public class MakeASale extends JFrame {
     private JButton removeCartItemBtn;
     private JPanel itemTypeLauncher;
     private JLabel overrideStatusLabel;
+    private JButton remoteOverrideButton;
+    private UUID overrideDraft = UUID.randomUUID();
+    private LanApiClient.TransactionOverride transactionOverride;
     private JLabel selectedStoreLabel;
     private JLabel currentUserLabel;
     private JLabel companyNameLabel;
@@ -373,12 +379,14 @@ public class MakeASale extends JFrame {
 
        customerAccountBox = new JComboBox<>();
        customerAccountBox.setEditable(true);
-       customerAccountBox.setEditor(new PromptComboBoxEditor("Enter customer name"));
+       customerAccountBox.setEditor(new PromptComboBoxEditor(CUSTOMER_SEARCH_PROMPT));
        customerAccountBox.setBorder(BorderFactory.createLineBorder(DeckersPalette.border()));
        customerAccountBox.setBackground(DeckersPalette.fieldBackground());
        customerAccountBox.setForeground(DeckersPalette.text());
        customerAccountBox.setFont(new Font("SansSerif", Font.PLAIN, 14));
-       customerAccountBox.setPrototypeDisplayValue(new CustomerAccountOption(0, "0000000000", "Enter customer name", BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "",false,false,BigDecimal.ZERO));
+       customerAccountBox.setPrototypeDisplayValue(new CustomerAccountOption(0, null, "0000000000",
+               CUSTOMER_SEARCH_PROMPT, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "", false, false,
+               BigDecimal.ZERO, List.of()));
        setFixedControlHeight(customerAccountBox, 360);
        customerAccountBox.setRenderer(new CustomerAccountRenderer());
        addCustomerAccountButton = createUtilityButton("New Customer", DeckersPalette.MAGENTA);
@@ -457,6 +465,17 @@ public class MakeASale extends JFrame {
        overrideStatusLabel = new JLabel("No active override approvals");
        overrideStatusLabel.setForeground(DeckersPalette.muted());
        overrideStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
+       remoteOverrideButton = createActionUtilityButton("Enter Override Code");
+       remoteOverrideButton.addActionListener(e -> editRemoteOverride());
+       JPanel approvalsPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+       approvalsPanel.setOpaque(false);
+       approvalsPanel.add(remoteOverrideButton);
+       approvalsPanel.add(overrideStatusLabel);
+       addWindowListener(new java.awt.event.WindowAdapter() {
+           @Override public void windowClosed(java.awt.event.WindowEvent event) {
+               leaveOverrideCart();
+           }
+       });
 
        JPanel bottomTopPanel = new JPanel(new BorderLayout(8, 4));
        bottomTopPanel.setOpaque(false);
@@ -464,7 +483,7 @@ public class MakeASale extends JFrame {
        bottomTopPanel.add(totalsPanel, BorderLayout.EAST);
        JPanel footerPanel = new JPanel(new BorderLayout(8, 6));
        footerPanel.setOpaque(false);
-       footerPanel.add(overrideStatusLabel, BorderLayout.WEST);
+       footerPanel.add(approvalsPanel, BorderLayout.WEST);
        footerPanel.add(actionPanel, BorderLayout.EAST);
        bottomPanel.add(bottomTopPanel, BorderLayout.CENTER);
        bottomPanel.add(footerPanel, BorderLayout.SOUTH);
@@ -727,7 +746,9 @@ public class MakeASale extends JFrame {
         if (accounts.expenseAccount() != null) {
             customerAccountOptions.add(new CustomerAccountOption(accounts.expenseAccount()));
         }
-        for (LanApiClient.CustomerAccount account : accounts.customers()) customerAccountOptions.add(new CustomerAccountOption(account.customerId(), account.accountNumber(),account.customerName(), account.creditLimit(), account.currentBalance(),account.availableCredit(), account.customerTypeName(),account.requireChargeAuthorization(),account.salesDiscountEnabled(),account.salesDiscountPercent()));
+        for (LanApiClient.CustomerAccount account : accounts.customers()) {
+            customerAccountOptions.add(new CustomerAccountOption(account));
+        }
         applyCustomerAccountFilter("", false);
         if (selectedBeforeReload != null) selectCustomerById(selectedBeforeReload.customerId);
     }
@@ -1827,6 +1848,10 @@ public class MakeASale extends JFrame {
 
     private ManagerApprovalService.ApprovalResult requestManagerApproval(
             String permission, String action, String prompt) {
+        if (transactionOverride != null && transactionOverride.permissions().contains(permission)) {
+            return new ManagerApprovalService.ApprovalResult(0, transactionOverride.issuerName(),
+                    transactionOverride.reason(), "REMOTE_OVERRIDE");
+        }
         try {
             return ManagerApprovalService.requestApproval(this, permission, action, prompt);
         } catch (RuntimeException ex) {
@@ -1834,6 +1859,108 @@ public class MakeASale extends JFrame {
                     "Manager Approval", JOptionPane.ERROR_MESSAGE);
             return null;
         }
+    }
+
+    private void editRemoteOverride() {
+        if (transactionOverride != null) {
+            UUID id = transactionOverride.id();
+            remoteOverrideButton.setEnabled(false);
+            UiTaskRunner.submit(this, "sale.override.end", () -> {
+                LanApiClient.endOverrideCode(id);
+                return id;
+            }, ended -> {
+                clearRemoteEdits();
+                resetOverrideCart();
+            }, this::overrideError);
+            return;
+        }
+        if (cartModel.getRowCount() == 0) {
+            showOverrideStatus("Add an item before entering a code.");
+            return;
+        }
+        String code = JOptionPane.showInputDialog(this, "Enter the code from Deckers.",
+                "Enter Override Code", JOptionPane.PLAIN_MESSAGE);
+        if (code == null || code.isBlank()) return;
+        UUID draft = overrideDraft;
+        remoteOverrideButton.setEnabled(false);
+        UiTaskRunner.submit(this, "sale.override.attach",
+                () -> LanApiClient.attachOverrideCode(code.trim(), "SALE", draft.toString()),
+                grant -> {
+                    if (!draft.equals(overrideDraft)) {
+                        endOverrideInBackground(grant.id());
+                        return;
+                    }
+                    transactionOverride = grant;
+                    remoteOverrideButton.setText("End Override");
+                    remoteOverrideButton.setEnabled(true);
+                    remoteOverrideButton.setToolTipText("Active until " + java.time.format.DateTimeFormatter
+                            .ofLocalizedTime(java.time.format.FormatStyle.SHORT)
+                            .withZone(ui.helpers.StoreTimeZoneHelper.getStoreZone())
+                            .format(Instant.parse(grant.activeUntil())));
+                    showOverrideStatus("Override active · " + grant.issuerName());
+                }, this::overrideError);
+    }
+
+    private void overrideError(Throwable failure) {
+        remoteOverrideButton.setEnabled(true);
+        JOptionPane.showMessageDialog(this, failure.getMessage(), "Override Code", JOptionPane.WARNING_MESSAGE);
+    }
+
+    private static boolean usesRemoteCode(ManagerApprovalService.ApprovalResult approval) {
+        return "REMOTE_OVERRIDE".equals(approval.lanApprovalToken());
+    }
+
+    private void clearRemoteEdits() {
+        updatingCart = true;
+        try {
+            for (int row = 0; row < cartModel.getRowCount(); row++) {
+                int id = parseIntOrDefault(cartModel.getValueAt(row, CART_COL_ID), -1);
+                var price = pendingPriceOverrideApprovals.get(id);
+                var discount = pendingItemDiscountApprovals.get(id);
+                if (price != null && usesRemoteCode(price.approval())) {
+                    cartModel.setValueAt(cartModel.getValueAt(row, CART_COL_ORIGINAL_PRICE), row, CART_COL_PRICE);
+                }
+                if (discount != null && usesRemoteCode(discount.approval())) {
+                    cartModel.setValueAt(BigDecimal.ZERO, row, CART_COL_ITEM_DISCOUNT);
+                }
+            }
+            pendingPriceOverrideApprovals.values().removeIf(price -> usesRemoteCode(price.approval()));
+            pendingItemDiscountApprovals.values().removeIf(discount -> usesRemoteCode(discount.approval()));
+            if (pendingSaleDiscountApproval != null && usesRemoteCode(pendingSaleDiscountApproval.approval())) {
+                pendingSaleDiscountApproval = null;
+                lastAcceptedSaleDiscountText = "0";
+                setDiscountFieldValue("0");
+            }
+        } finally {
+            updatingCart = false;
+        }
+        updateLineTotals();
+    }
+
+    private void resetOverrideCart() {
+        transactionOverride = null;
+        overrideDraft = UUID.randomUUID();
+        remoteOverrideButton.setText("Enter Override Code");
+        remoteOverrideButton.setEnabled(true);
+        remoteOverrideButton.setToolTipText(null);
+        showOverrideStatus("No active override approvals");
+    }
+
+    private void leaveOverrideCart() {
+        UUID grant = activeOverrideId();
+        resetOverrideCart();
+        if (grant != null) endOverrideInBackground(grant);
+    }
+
+    private static void endOverrideInBackground(UUID grant) {
+        UiTaskRunner.supplyAsync(() -> {
+            LanApiClient.endOverrideCode(grant);
+            return null;
+        });
+    }
+
+    private UUID activeOverrideId() {
+        return transactionOverride == null ? null : transactionOverride.id();
     }
 
     private void showOverrideStatus(String message) {
@@ -2824,6 +2951,10 @@ public class MakeASale extends JFrame {
             updatingCart = false;
         }
 
+        if (cartModel.getRowCount() == 0 && transactionOverride != null) {
+            clearRemoteEdits();
+            leaveOverrideCart();
+        }
         updateLineTotals();
         if (cartModel.getRowCount() > 0) {
             int nextModelRow = Math.min(selectedModelRows[0], cartModel.getRowCount() - 1);
@@ -3199,9 +3330,9 @@ public class MakeASale extends JFrame {
         editorField.setBackground(DeckersPalette.fieldBackground());
         setFixedControlHeight(editorField, 0);
         if (editorField instanceof PromptTextField promptTextField) {
-            promptTextField.setPrompt("Enter customer name");
+            promptTextField.setPrompt(CUSTOMER_SEARCH_PROMPT);
         }
-        editorField.putClientProperty("JTextField.placeholderText", "Enter customer name");
+        editorField.putClientProperty("JTextField.placeholderText", CUSTOMER_SEARCH_PROMPT);
         editorField.getDocument().addDocumentListener(new DocumentListener() {
             private void filter() {
                 if (updatingCustomerAccountFilter) {
@@ -3288,19 +3419,15 @@ public class MakeASale extends JFrame {
             return;
         }
 
-        String filter = text == null ? "" : text.trim();
+        String editorText = text == null ? "" : text;
         updatingCustomerAccountFilter = true;
         try {
             DefaultComboBoxModel<CustomerAccountOption> model = new DefaultComboBoxModel<>();
             model.addElement(null);
-            for (CustomerAccountOption option : customerAccountOptions) {
-                if (filter.isBlank() || option.matches(filter)) {
-                    model.addElement(option);
-                }
-            }
+            matchingCustomerAccounts(customerAccountOptions, editorText).forEach(model::addElement);
             customerAccountBox.setModel(model);
-            customerAccountBox.setSelectedItem(filter);
-            customerAccountBox.getEditor().setItem(filter);
+            customerAccountBox.setSelectedItem(editorText);
+            customerAccountBox.getEditor().setItem(editorText);
         } finally {
             updatingCustomerAccountFilter = false;
         }
@@ -3473,6 +3600,7 @@ public class MakeASale extends JFrame {
             var cart = buildCheckoutLines().stream().map(line ->
                     new LanApiClient.ExpenseCheckoutLine(line.productId(), line.quantity())).toList();
             if (cart.equals(pending.request().lines())) {
+                leaveOverrideCart();
                 cartModel.setRowCount(0);
                 clearPendingManagerApprovals();
                 setDiscountFieldValue("0");
@@ -3530,8 +3658,10 @@ public class MakeASale extends JFrame {
             if(points==0){loyaltyPoints=0;loyaltyPreviewTotal=null;loyaltyFingerprint=null;updateOverallTotal();return;}
             String fingerprint=loyaltyCartFingerprint();
             var request=new LanApiClient.CheckoutRequest("CARD","PREVIEW",customer.customerId,getDiscountPercent(),BigDecimal.ZERO,pendingSaleDiscountApproval==null?null:pendingSaleDiscountApproval.approval().lanApprovalToken(),pendingSaleDiscountApproval==null?null:pendingSaleDiscountApproval.approval().reason(),buildCheckoutLines(),null,applyCustomerDiscountBox!=null&&applyCustomerDiscountBox.isSelected(),points);
+            UUID grant = activeOverrideId();
+            String draft = overrideDraft.toString();
             new javax.swing.SwingWorker<com.google.gson.JsonObject,Void>(){
-                protected com.google.gson.JsonObject doInBackground()throws Exception{return LanApiClient.loyaltySalePreview(request);}
+                protected com.google.gson.JsonObject doInBackground()throws Exception{return LanApiClient.loyaltySalePreview(request,grant,draft);}
                 protected void done(){try{var result=get();if(!fingerprint.equals(loyaltyCartFingerprint()))return;loyaltyPoints=points;loyaltyFingerprint=fingerprint;loyaltyPreviewTotal=result.get("total").getAsBigDecimal();loyaltyPreviewDiscount=result.get("discount").getAsBigDecimal();updateOverallTotal();JOptionPane.showMessageDialog(MakeASale.this,points+" points = "+utils.CurrencyFormatter.format(loyaltyPreviewDiscount)+" off. New total: "+utils.CurrencyFormatter.format(loyaltyPreviewTotal));}catch(Exception e){ui.helpers.LoyaltyDialog.error(MakeASale.this,e);}}
             }.execute();
         });
@@ -3547,7 +3677,9 @@ public class MakeASale extends JFrame {
                 paymentMethod, paymentReference, customer == null ? null : customer.customerId,
                 saleDiscountPercent, cashCollected, saleApprovalToken, saleApprovalReason, lines,authorization,
                 applyCustomerDiscountBox!=null&&applyCustomerDiscountBox.isSelected(),loyaltyPoints);
-        String requestFingerprint = request.toString();
+        UUID grant = activeOverrideId();
+        String draft = overrideDraft.toString();
+        String requestFingerprint = request + "|" + grant;
         if (pendingCheckoutKey == null || !requestFingerprint.equals(pendingCheckoutFingerprint)) {
             pendingCheckoutKey = UUID.randomUUID().toString();
             pendingCheckoutFingerprint = requestFingerprint;
@@ -3560,7 +3692,7 @@ public class MakeASale extends JFrame {
             long checkoutStarted = System.nanoTime();
             LanApiClient.CheckoutResult result;
             try {
-                result = LanApiClient.checkout(request, checkoutKey);
+                result = LanApiClient.checkout(request, checkoutKey, grant, draft);
                 PerformanceDiagnostics.recordAlways("checkout", "server-commit", checkoutStarted,
                         true, lines.size());
             } catch (Exception ex) {
@@ -3638,6 +3770,7 @@ public class MakeASale extends JFrame {
                 message += "\n\nCash drawer did not open: " + snapshot.drawerError();
             }
             JOptionPane.showMessageDialog(this, message);
+            resetOverrideCart();
             cartModel.setRowCount(0);
             clearPendingManagerApprovals();
             setDiscountFieldValue("0");
@@ -3723,17 +3856,20 @@ public class MakeASale extends JFrame {
                 saleApproval == null ? null : saleApproval.lanApprovalToken(),
                 saleApproval == null ? null : saleApproval.reason(),
                 lines,applyCustomerDiscountBox!=null&&applyCustomerDiscountBox.isSelected());
-        String fingerprint = request.toString();
+        UUID grant = activeOverrideId();
+        String fingerprint = request + "|" + grant;
         if (pendingHoldKey == null || !fingerprint.equals(pendingHoldFingerprint)) {
             pendingHoldKey = UUID.randomUUID().toString();
             pendingHoldFingerprint = fingerprint;
         }
         try {
-            LanApiClient.HeldCartCreated result = LanApiClient.createHeldCart(request, pendingHoldKey);
+            LanApiClient.HeldCartCreated result = LanApiClient.createHeldCart(request, pendingHoldKey, grant,
+                    overrideDraft.toString());
             pendingHoldKey = null;
             pendingHoldFingerprint = null;
             JOptionPane.showMessageDialog(this,
                     "Cart held successfully. Hold ID: " + result.heldCartId());
+            resetOverrideCart();
             cartModel.setRowCount(0);
             clearPendingManagerApprovals();
             clearHeldCartSelection();
@@ -3811,6 +3947,7 @@ public class MakeASale extends JFrame {
     }
 
     private void loadHeldCartIntoCurrentCart(LanApiClient.HeldCartPayload held) {
+        leaveOverrideCart();
         clearPendingManagerApprovals();
         updatingCart = true;
         try {
@@ -4087,11 +4224,27 @@ public class MakeASale extends JFrame {
         }
     }
 
-    private static class CustomerAccountOption {
+    static List<CustomerAccountOption> matchingCustomerAccounts(List<CustomerAccountOption> options, String text) {
+        String filter = text.trim();
+        if (filter.isBlank()) return options;
+        String phoneDigits = phoneSearchDigits(filter);
+        return options.stream().filter(option -> option.matches(filter, phoneDigits)).toList();
+    }
+
+    private static String phoneSearchDigits(String text) {
+        if (text == null) return "";
+        String compact = text.replaceAll("[\\s\\p{Z}().-]", "");
+        if (!compact.matches("\\+?[0-9]+")) return "";
+        if (compact.startsWith("+")) return compact.substring(1);
+        return compact.startsWith("00") ? compact.substring(2) : compact;
+    }
+
+    static final class CustomerAccountOption {
         private final int customerId;
         private final Integer expenseStoreId;
         private final String accountNumber;
         private final String name;
+        private final List<String> phoneNumbers;
         private final BigDecimal creditLimit;
         private final BigDecimal currentBalance;
         private final BigDecimal availableCredit;
@@ -4100,23 +4253,31 @@ public class MakeASale extends JFrame {
         private final boolean requireChargeAuthorization;
         private final boolean salesDiscountEnabled;private final BigDecimal salesDiscountPercent;
 
-        private CustomerAccountOption(int customerId, String accountNumber, String name, BigDecimal creditLimit, BigDecimal currentBalance, BigDecimal availableCredit, String customerTypeName,boolean requireChargeAuthorization,boolean salesDiscountEnabled,BigDecimal salesDiscountPercent) {
-            this(customerId, null, accountNumber, name, creditLimit, currentBalance, availableCredit, customerTypeName,
-                    requireChargeAuthorization, salesDiscountEnabled, salesDiscountPercent);
+        CustomerAccountOption(LanApiClient.CustomerAccount account) {
+            this(account.customerId(), null, account.accountNumber(), account.customerName(), account.creditLimit(),
+                    account.currentBalance(), account.availableCredit(), account.customerTypeName(),
+                    account.requireChargeAuthorization(), account.salesDiscountEnabled(), account.salesDiscountPercent(),
+                    Stream.of(account.phone(), account.additionalPhone1(), account.additionalPhone2())
+                            .map(MakeASale::phoneSearchDigits)
+                            .filter(digits -> !digits.isEmpty())
+                            .map(digits -> digits.length() == 7 ? "592" + digits : digits)
+                            .toList());
         }
 
-        private CustomerAccountOption(LanApiClient.StoreExpenseAccount expense) {
-            this(0, expense.storeId(), "", expense.name(), null, null, null, "", true, false, null);
+        CustomerAccountOption(LanApiClient.StoreExpenseAccount expense) {
+            this(0, expense.storeId(), "", expense.name(), null, null, null, "", true, false, null, List.of());
         }
 
         private CustomerAccountOption(int customerId, Integer expenseStoreId, String accountNumber, String name,
                                       BigDecimal creditLimit, BigDecimal currentBalance, BigDecimal availableCredit,
                                       String customerTypeName, boolean requireChargeAuthorization,
-                                      boolean salesDiscountEnabled, BigDecimal salesDiscountPercent) {
+                                      boolean salesDiscountEnabled, BigDecimal salesDiscountPercent,
+                                      List<String> phoneNumbers) {
             this.customerId = customerId;
             this.expenseStoreId = expenseStoreId;
             this.accountNumber = accountNumber == null ? "" : accountNumber;
             this.name = name == null ? "" : name;
+            this.phoneNumbers = phoneNumbers;
             this.creditLimit = creditLimit == null ? BigDecimal.ZERO : creditLimit;
             this.currentBalance = currentBalance == null ? BigDecimal.ZERO : currentBalance;
             this.availableCredit = availableCredit == null ? BigDecimal.ZERO : availableCredit;
@@ -4135,14 +4296,13 @@ public class MakeASale extends JFrame {
             return accountLabel + name + " [" + typeLabel + customerTypeLabel + "] (Available: $" + availableCredit + ")";
         }
 
-        private boolean matches(String filter) {
-            String normalized = filter == null ? "" : filter.trim().toLowerCase();
-            if (normalized.isBlank()) {
-                return true;
-            }
+        private boolean matches(String filter, String phoneDigits) {
+            String normalized = filter.toLowerCase();
             return accountNumber.toLowerCase().contains(normalized)
                     || name.toLowerCase().contains(normalized)
-                    || toString().toLowerCase().contains(normalized);
+                    || (expenseStoreId != null && "deckers expense".contains(normalized))
+                    || toString().toLowerCase().contains(normalized)
+                    || (!phoneDigits.isEmpty() && phoneNumbers.stream().anyMatch(phone -> phone.contains(phoneDigits)));
         }
 
         private boolean matchesExact(String value) {

@@ -11,7 +11,7 @@ test('forwards cookies and csrf only through approved ingress without caching',a
 test('customer history, receipts and adjustments use the approved gateway',async()=>{
  const previous=globalThis.fetch;
  try{
-  for(const action of ['history','transaction','order-file','payment-options','record-adjustment']){
+  for(const action of ['history','transaction','files','order-file','payment-options','record-adjustment']){
    const path='/employees/api/v1/customers/'+action;
    assert.equal((await worker.fetch(new Request(origin+path),env)).status,405);
    assert.equal((await worker.fetch(new Request(origin+path,{method:'POST',headers:{Origin:'https://evil.example'}}),env)).status,403);

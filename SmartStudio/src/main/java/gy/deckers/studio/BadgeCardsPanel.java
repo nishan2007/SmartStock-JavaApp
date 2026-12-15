@@ -42,8 +42,16 @@ final class BadgeCardsPanel extends JPanel {
     private final Map<String,BufferedImage> personalPhotos=new LinkedHashMap<>();
     private final Map<String,PhotoFraming> photoFrames=new LinkedHashMap<>();
     private final JComboBox<String> badgePage=new JComboBox<>(new String[]{"Front","Back"});
-    private final JComboBox<String> printSide=new JComboBox<>(new String[]{"Front","Back"});
-    private final JCheckBox manualDuplex=new JCheckBox("Magicard 300: front + back (manual flip)");
+    private enum PrintSides {
+        FRONT("Front only"), BACK("Back only"), SEPARATE("Front + back (separate jobs)"),
+        MANUAL_FLIP("Front + back (Magicard manual flip)");
+
+        private final String label;
+        PrintSides(String label) { this.label = label; }
+        @Override public String toString() { return label; }
+        boolean includesBoth() { return this == SEPARATE || this == MANUAL_FLIP; }
+    }
+    private final JComboBox<PrintSides> printSide = new JComboBox<>(PrintSides.values());
     private final Timer refresh;
     private JDialog layersWindow;
     private StudioLayersPanel floatingLayers;
@@ -123,10 +131,7 @@ final class BadgeCardsPanel extends JPanel {
         addButton(outputTools,"Export PNG",() -> export(false));
         addButton(outputTools,"Export PDF",() -> export(true));
         addButton(outputTools,"Print (Ctrl+P)",this::printCard);
-        manualDuplex.setOpaque(false);manualDuplex.setForeground(DeckersPalette.text());
-        JPanel printTools=DeckersSwing.panel();printTools.setLayout(new FlowLayout(FlowLayout.LEFT,8,4));
-        printTools.add(new JLabel("Print side"));printTools.add(printSide);printTools.add(manualDuplex);
-        toolbar.setLayout(new GridLayout(4,1));toolbar.add(printTools);
+        toolbar.setLayout(new GridLayout(3,1));
         content.add(toolbar,BorderLayout.NORTH);
 
         details.setLayout(new GridLayout(0,2,8,8));
@@ -213,8 +218,10 @@ final class BadgeCardsPanel extends JPanel {
         shell.ribbon().add(StudioCommand.CHANGE_TEMPLATE,this::chooseTemplate);
         shell.addPrimaryAction("New template",this::newTemplate);
         shell.addTools(StudioWorkspaceShell.button("Save",()->{try{save(false);}catch(Exception ex){error(ex);}}));
-        StudioWorkspaceShell.stack(outputTools);StudioWorkspaceShell.stack(printTools);
-        JPanel outputActions=DeckersSwing.panel();outputActions.setLayout(new BoxLayout(outputActions,BoxLayout.Y_AXIS));outputActions.add(outputTools);outputActions.add(printTools);
+        StudioWorkspaceShell.stack(outputTools);
+        JPanel outputActions=DeckersSwing.panel();outputActions.setLayout(new BoxLayout(outputActions,BoxLayout.Y_AXIS));outputActions.add(outputTools);
+        var outputPrintSide = new JComboBox<>(printSide.getModel());
+        outputActions.add(StudioRibbon.field("Print sides", outputPrintSide, 310));
         shell.addTools(StudioWorkspaceShell.menu("Output",outputActions));
         badgePage.getAccessibleContext().setAccessibleName("Badge page");
         badgePage.addActionListener(e->{if(template==null)return;try{commitCell();template.editingBack=badgePage.getSelectedIndex()==1;table.clearSelection();preview.select(-1);layers.fireTableDataChanged();rebuildFields(true);preview.repaint();}catch(Exception ex){error(ex);}});
@@ -228,6 +235,8 @@ final class BadgeCardsPanel extends JPanel {
         shell.ribbon().add(StudioCommand.UNDO,undoButton);shell.ribbon().add(StudioCommand.REDO,redoButton);
         textFormatting=new TextFormattingToolbar(this::selectedTextStyle,this::applyTextStyle,()->template.defaultTextAlignment(selectedText()));
         ImageFormattingToolbar imageFormatting=new ImageFormattingToolbar(this::selectedPicture,this::applyPictureSize,this::recolourPicture);imageFormatting.setTransparencyEditor(this::applyPictureTransparency);imageFormatting.setRotationEditor(this::applyPictureRotation);
+        imageFormatting.setMaximumSizeMm(BadgeTemplate.MAX_PICTURE_MM);
+        imageFormatting.setCropEditor(this::cropPicture);
         preview.setAspectRatioPolicy(i->Set.of("IMAGE","PHOTO").contains(template.pageElements().get(i).type)?imageFormatting.locked.isSelected():null);
         CardLayout contextLayout=new CardLayout();JPanel contextTools=new JPanel(contextLayout);contextTools.setOpaque(false);
         contextTools.add(textFormatting,"text");contextTools.add(imageFormatting,"image");shell.addTextTools(contextTools,this::changeLayerOrder);
@@ -244,13 +253,19 @@ final class BadgeCardsPanel extends JPanel {
         layout.add(StudioRibbon.field("Width",layoutWidth,86));layout.add(StudioRibbon.field("Height",layoutHeight,86));layout.add(StudioRibbon.field("Units",layoutUnits,70));layout.add(scaleLayout);
         layout.add(StudioRibbon.button("Apply size",()->{try{layoutWidth.commitEdit();layoutHeight.commitEdit();double factor=layoutUnits.getSelectedIndex()==0?25.4:1;resizeTemplate(((Number)layoutWidth.getValue()).doubleValue()*factor,((Number)layoutHeight.getValue()).doubleValue()*factor,scaleLayout.isSelected());}catch(Exception ex){error(ex);}}));
         shell.ribbon().inlineSettings("Layout",layout);
-        JPanel print=new JPanel();print.setOpaque(false);for(Component control:printTools.getComponents())print.add(control);
-        print.add(StudioRibbon.button("Save template setup",()->{try{save(false);}catch(Exception ex){error(ex);}}));shell.ribbon().inlineSettings("Print Setup",print);
+        JPanel print = new JPanel();
+        print.setOpaque(false);
+        print.add(StudioRibbon.field("Print sides", printSide, 310));
+        print.add(StudioRibbon.button("Check output", this::checkBadgeOutput));
+        print.add(StudioRibbon.button("Print…", this::printCard));
+        print.add(StudioRibbon.button("Save template setup",()->{try{save(false);}catch(Exception ex){error(ex);}}));
+        shell.ribbon().inlineSettings("Print Setup", print);
         shell.ribbon().add(StudioCommand.BROWSE_RECORDS,commandButton("Browse records",this::openPrintRecords));
         shell.ribbon().task("Data","Records","Edit records",detailsScroll);
         shell.addZoom(()->preview.zoomBy(1/1.15),()->{preview.setZoom(1);previewScroll.getViewport().setViewPosition(new Point());},()->preview.zoomBy(1.15));
         shell.addSection("Properties",StudioWorkspaceShell.properties(table));
-        shell.addArrangement(this::changeLayerOrder,()->arrangeSelection(false),()->arrangeSelection(true));
+        shell.addArrangement(table,()->table.getRowCount()>1&&table.getSelectedRowCount()>0,
+                table::getSelectedRowCount,this::changeLayerOrder,this::arrangeLayers);
         shell.ribbon().retain(editor);
 
         shell.ribbon().add(StudioCommand.LAYERS,this::showLayers);
@@ -276,6 +291,43 @@ final class BadgeCardsPanel extends JPanel {
     }
     private void changedTemplate(){template.editingBack=false;badgePage.setSelectedIndex(0);restoringHistory=true;try{name.setText(template.name);name.setCaretPosition(0);rebuildFields(false);layers.fireTableDataChanged();}finally{restoringHistory=false;}undoHistory.clear();redoHistory.clear();historyState=historyJson.toJson(template);savedState=historyState;updateHistoryButtons();dirty=false;refresh.restart();}
     private ImageFormattingToolbar.Picture selectedPicture(){if(table.getSelectedRowCount()!=1)return null;int row=table.getSelectedRow();if(row<0||row>=template.pageElements().size())return null;var e=template.pageElements().get(row);return Set.of("IMAGE","PHOTO").contains(e.type)?new ImageFormattingToolbar.Picture(e,e.width,e.height,e.transparency,e.rotation):null;}
+    private void cropPicture() {
+        try {
+            commitCell();
+            if (selectedPicture() == null) return;
+            var element = template.pageElements().get(table.getSelectedRow());
+            if ("PHOTO".equals(element.type)) {
+                frameSelectedPhoto();
+                return;
+            }
+            var crop = PictureCropDialog.choose(this, element.artwork(), element.crop());
+            if (crop != null && !crop.equals(element.crop())) applyPictureCrop(crop);
+        } catch (Exception ex) { error(ex); }
+    }
+
+    void applyPictureCrop(PictureCrop crop) throws IOException {
+        commitCell();
+        if (selectedPicture() == null || !crop.valid()) throw new IllegalArgumentException("Select a picture and a valid crop.");
+        int row = table.getSelectedRow();
+        var element = template.pageElements().get(row);
+        if (!"IMAGE".equals(element.type)) throw new IllegalArgumentException("Select a template artwork image.");
+        var prior = element.crop();
+        var original = new java.awt.geom.Rectangle2D.Double(element.x, element.y, element.width, element.height);
+        setPictureCrop(element, crop, crop.boundsAfterCrop(original, element.rotation, prior));
+        try { template.validate(); }
+        catch (RuntimeException ex) { setPictureCrop(element, prior, original); throw ex; }
+        recordHistory();
+        layers.fireTableDataChanged();
+        table.setRowSelectionInterval(row, row);
+        dirty = true;
+        preview.repaint();
+        refresh.restart();
+    }
+
+    private static void setPictureCrop(BadgeTemplate.Element element, PictureCrop crop, java.awt.geom.Rectangle2D bounds) {
+        element.x = bounds.getX(); element.y = bounds.getY(); element.width = bounds.getWidth(); element.height = bounds.getHeight();
+        element.cropX = crop.x(); element.cropY = crop.y(); element.cropWidth = crop.width(); element.cropHeight = crop.height();
+    }
     private void recolourPicture(){try{
         commitCell();if(selectedPicture()==null)return;int row=table.getSelectedRow();var element=template.pageElements().get(row);
         if(!element.type.equals("IMAGE"))throw new IOException("Select a template artwork image to recolour. Personal photo fields keep their original photo colours.");
@@ -303,16 +355,6 @@ final class BadgeCardsPanel extends JPanel {
     }
 
     private BadgeTemplate.Element selectedText(){if(table.getSelectedRowCount()!=1)return null;int row=table.getSelectedRow();return row>=0&&row<template.pageElements().size()&&template.pageElements().get(row).type.equals("TEXT")?template.pageElements().get(row):null;}
-    private void arrangeSelection(boolean distribute){
-        try{
-            commitCell();int[] selected=table.getSelectedRows();
-            if(selected.length<(distribute?3:2))throw new IllegalArgumentException(distribute?"Select at least three objects to distribute.":"Select at least two objects to align.");
-            String[] labels=distribute?new String[]{"Horizontal gaps","Vertical gaps"}:new String[]{"Left","Centre","Right","Top","Middle","Bottom"};
-            String choice=(String)JOptionPane.showInputDialog(this,distribute?"Equal spacing between selected objects":"Align selected objects to their combined bounds",distribute?"Distribute":"Align",JOptionPane.PLAIN_MESSAGE,null,labels,labels[0]);
-            if(choice!=null)arrangeLayers(StudioArrange.Operation.values()[java.util.Arrays.asList(labels).indexOf(choice)+(distribute?6:0)]);
-        }catch(Exception ex){error(ex);}
-    }
-
     void arrangeLayers(StudioArrange.Operation operation){
         try{
             commitCell();int[] selected=table.getSelectedRows();
@@ -429,7 +471,7 @@ final class BadgeCardsPanel extends JPanel {
             keep.addActionListener(e->{template.savePrintRecords=keep.isSelected();dirty=true;recordHistory();});details.add(keep);
             addButton(details,"Enter card details…",this::editRecordDetails);
         }
-        addButton(details,permit?"Permit records (admin)…":"Print records (admin)…",this::openPrintRecords);
+        addButton(details,permit?"Permit records…":"Print records…",this::openPrintRecords);
         if(template.savePrintRecords){
             addButton(details,permit?"Create / rotate website invitation…":"Create / rotate organization link…",submissions::link);
             addButton(details,permit?"Copy website invitation…":"Copy organization link…",submissions::copyLink);
@@ -699,18 +741,22 @@ final class BadgeCardsPanel extends JPanel {
         commitCell();
         var design=template.snapshot();
         var columns=new LinkedHashMap<String,String>();
-        if(OreallaRidersPermit.enabled(template)){
+        boolean permit=OreallaRidersPermit.enabled(template);
+        if(permit){
             columns.put(OreallaRidersPermit.NUMBER,"Permit number");
             for(String key:java.util.List.of("name","village","issueDate","expiryDate"))
                 if(recordFields.containsKey(key))columns.put(key,recordFieldLabel(key));
         }
         recordFields.keySet().forEach(key->columns.put(key,recordFieldLabel(key)));
+        var fieldKeys=Set.copyOf(recordFields.keySet());
         columns.put("_savedAt","Saved at");
         var browser=new StudioRecordBrowser<String>(design.name,columns,row->{
             var body=new com.google.gson.JsonObject();
             body.addProperty("recordId",row.id());
+            body.addProperty("includeEditAccess",true);
             var previewDesign=design.snapshot();
-            var record=readPrintRecord(active.record(target,identity,"RECORD_GET",body),previewDesign);
+            var payload=active.record(target,identity,"RECORD_GET",body);
+            var record=readPrintRecord(payload,previewDesign);
             BufferedImage image=null;
             try{
                 for(var element:previewDesign.allElements()){
@@ -722,10 +768,27 @@ final class BadgeCardsPanel extends JPanel {
                 }
                 image=previewDesign.renderSide(false,record.values(),null,150);
             }catch(IOException ignored){/* The record itself can still be loaded. */}
+            StudioRecordBrowser.RecordEdit editor=null;
+            if(payload.has("canEdit")&&payload.get("canEdit").getAsBoolean()){
+                var editable=new LinkedHashMap<String,String>();
+                columns.keySet().stream().filter(fieldKeys::contains)
+                        .forEach(key->editable.put(key,record.values().getOrDefault(key,"")));
+                record.values().forEach(editable::putIfAbsent);
+                editable.remove(OreallaRidersPermit.NUMBER);
+                if(!editable.isEmpty())editor=new StudioRecordBrowser.RecordEdit(editable,permit?fieldKeys:Set.of(),changes->{
+                    var update=new com.google.gson.JsonObject();
+                    update.addProperty("recordId",row.id());
+                    var fields=new com.google.gson.JsonObject();
+                    changes.forEach(fields::addProperty);
+                    update.add("expectedValues",payload.getAsJsonObject("values"));
+                    update.add("changes",fields);
+                    return readRecordValues(active.record(target,identity,"RECORD_UPDATE",update));
+                });
+            }
             return new StudioRecordBrowser.Details(image,()->{
                 shell.closeRecords();
                 if(session==generation&&active==shared&&java.util.Objects.equals(target,currentFile))applyPrintRecord(record);
-            });
+            },editor);
         },shell::closeRecords);
         shell.showRecords(browser,()->active.printRecords(target,identity));
     }
@@ -733,14 +796,17 @@ final class BadgeCardsPanel extends JPanel {
         applyPrintRecord(readPrintRecord(payload,template));
     }
     private record PrintRecord(Map<String,String> values,Map<String,PhotoFraming> photos){}
-    private static PrintRecord readPrintRecord(com.google.gson.JsonObject payload,BadgeTemplate design)throws IOException{
+    private static Map<String,String> readRecordValues(com.google.gson.JsonObject payload){
         var values=new LinkedHashMap<String,String>();
         payload.getAsJsonObject("values").entrySet().forEach(entry->values.put(entry.getKey(),entry.getValue().getAsString()));
+        return values;
+    }
+    private static PrintRecord readPrintRecord(com.google.gson.JsonObject payload,BadgeTemplate design)throws IOException{
         var frames=new LinkedHashMap<String,PhotoFraming>();
         var photos=payload.getAsJsonObject("photos");
         for(var element:design.allElements())if("PHOTO".equals(element.type)&&photos.has(element.photoId))
             frames.put(element.photoId,decodeRecordPhoto(photos.getAsJsonObject(element.photoId)));
-        return new PrintRecord(values,frames);
+        return new PrintRecord(readRecordValues(payload),frames);
     }
     private void applyPrintRecord(PrintRecord record){
         resetFields();
@@ -994,13 +1060,44 @@ final class BadgeCardsPanel extends JPanel {
         template.pageElements().get(row).image=java.util.Base64.getEncoder().encodeToString(StudioImageFile.load(chooser.getSelectedFile().toPath()).bytes());dirty=true;refresh.restart();
         recordHistory();
     }
+    private void checkBadgeOutput() {
+        try {
+            commitCell();template.name=name.getText().trim();template.validate();requireSavedPermit();
+            PrintSides sides=(PrintSides)printSide.getSelectedItem();
+            prepareBadgeOutput(sides==PrintSides.BACK,sides.includesBoth(),null);
+        } catch (Exception ex) { error(ex); }
+    }
+
+    private record BadgeOutput(BufferedImage face, BufferedImage back) {}
+
+    private BadgeOutput prepareBadgeOutput(boolean firstBack, boolean both, String action) {
+        var job=template.snapshot();
+        var source=template.allElements();var target=job.allElements();
+        for (int i=0;i<source.size();i++) {
+            target.get(i).personalPhoto=source.get(i).personalPhoto;
+            target.get(i).photoFraming=source.get(i).photoFraming;
+        }
+        var fields=values();var image=photo;
+        var prepared=new java.util.concurrent.atomic.AtomicReference<BadgeOutput>();
+        boolean accepted=PrintCheck.review(this,action,()->{
+            var report=PrintCheck.badge(job,image,firstBack,both);
+            prepared.set(new BadgeOutput(job.renderSide(firstBack,fields,image,300),
+                    both?job.renderSide(true,fields,image,300):null));
+            return report;
+        });
+        return accepted?prepared.get():null;
+    }
+
     void printCard() {
         try {
             commitCell();template.name=name.getText().trim();template.validate();
             requireSavedPermit();
-            BufferedImage back=null;
-            if(manualDuplex.isSelected()) {
-                back=template.renderSide(true,values(),photo,300);
+            PrintSides sides = (PrintSides) printSide.getSelectedItem();
+            boolean manualFlip = sides == PrintSides.MANUAL_FLIP;
+            var output=prepareBadgeOutput(sides==PrintSides.BACK,sides.includesBoth(),"Continue to print setup…");
+            if(output==null)return;
+            BufferedImage back=output.back();
+            if(manualFlip) {
                 JLabel backPreview=new JLabel(new ImageIcon(back.getScaledInstance(428,270,Image.SCALE_SMOOTH)));
                 JPanel confirmation=new JPanel(new BorderLayout(8,8));
                 confirmation.add(new JLabel("One card: Front then Back. Check back details below."),BorderLayout.NORTH);
@@ -1011,7 +1108,7 @@ final class BadgeCardsPanel extends JPanel {
             var record=template.savePrintRecords&&!OreallaRidersPermit.enabled(template)?recordPayload():null;Path recordTemplate=currentFile;
             if(record!=null&&shared==null)throw new IOException("Connect to the shared server library before printing with record saving enabled.");
             var hooks=submissions.printing(recordTemplate,record);
-            StudioPrinting.print(this,template.renderSide(!manualDuplex.isSelected()&&printSide.getSelectedIndex()==1,values(),photo,300),back,template.name,
+            StudioPrinting.print(this,output.face(),back,manualFlip,template.name,
                     template.widthMm*72/25.4,template.heightMm*72/25.4,message::setText,()->{
                         if(hooks!=null){hooks.before().run();return;}
                         if(record==null)return;var body=new com.google.gson.JsonObject();body.addProperty("recordId",java.util.UUID.randomUUID().toString());body.add("payload",record);
@@ -1029,17 +1126,19 @@ final class BadgeCardsPanel extends JPanel {
     }
 
     private void export(boolean pdf)throws Exception{
-        commitCell();template.name=name.getText().trim();template.validate();requireSavedPermit();String ext=pdf?"pdf":"png";JFileChooser chooser=chooser(pdf?"PDF badge":"PNG badge",ext);
+        commitCell();template.name=name.getText().trim();template.validate();requireSavedPermit();
+        var output=prepareBadgeOutput(!pdf&&template.editingBack,pdf,"Continue to export…");
+        if(output==null)return;
+        String ext=pdf?"pdf":"png";JFileChooser chooser=chooser(pdf?"PDF badge":"PNG badge",ext);
         Path outputs=Path.of(System.getProperty("smartstudio.register.home",System.getProperty("user.home")),"Documents","SmartStudio","Badge Output");Files.createDirectories(outputs);chooser.setCurrentDirectory(outputs.toFile());
         chooser.setSelectedFile(new java.io.File("badge."+ext));if(chooser.showSaveDialog(this)!=JFileChooser.APPROVE_OPTION)return;Path target=extension(chooser.getSelectedFile().toPath(),ext);if(!replace(target))return;
         if(pdf){try(PDDocument document=new PDDocument()){
-            for(boolean back:new boolean[]{false,true}){
-                BufferedImage result=template.renderSide(back,values(),photo,300);
+            for(BufferedImage result:java.util.List.of(output.face(),output.back())){
                 PDPage page=new PDPage(new PDRectangle((float)(template.widthMm*72/25.4),(float)(template.heightMm*72/25.4)));document.addPage(page);
                 try(PDPageContentStream content=new PDPageContentStream(document,page)){content.drawImage(LosslessFactory.createFromImage(document,result),0,0,page.getMediaBox().getWidth(),page.getMediaBox().getHeight());}
             }
             document.save(target.toFile());
-        }}else ImageIO.write(template.render(values(),photo,300),"png",target.toFile());
+        }}else ImageIO.write(output.face(),"png",target.toFile());
         message.setText(pdf?"Exported Front and Back as a two-page PDF at 300 DPI.":"Exported "+badgePage.getSelectedItem()+" at 300 DPI.");
     }
 

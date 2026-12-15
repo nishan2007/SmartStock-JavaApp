@@ -1,0 +1,2 @@
+3D Product proof renders the design inside Smart Studio on Windows.
+Fixes the failed browser launch and starts wrapped proofs facing the print area.

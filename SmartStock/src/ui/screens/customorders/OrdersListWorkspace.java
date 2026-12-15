@@ -37,7 +37,7 @@ final class OrdersListWorkspace extends JPanel {
   private final JComboBox<String> payment =
       new JComboBox<>(
           new String[] {
-            "All payment", "Unpaid", "Part paid", "Paid", "Price pending", "Billed on invoice"
+            "All payment", "Unpaid", "Part paid", "Paid", "Refund due", "Price pending", "Billed on invoice"
           });
   private final JComboBox<String> delivery =
       new JComboBox<>(
@@ -326,6 +326,7 @@ final class OrdersListWorkspace extends JPanel {
       if (!switch (selected) {
         case "Price pending" -> pending;
         case "Billed on invoice" -> billed;
+        case "Refund due" -> !pending && !billed && balance.signum() < 0;
         case "Paid" -> !pending && !billed && balance.signum() == 0;
         case "Part paid" -> !pending && !billed && paid.signum() > 0 && balance.signum() > 0;
         default -> !pending && !billed && paid.signum() == 0 && balance.signum() > 0;
@@ -340,8 +341,10 @@ final class OrdersListWorkspace extends JPanel {
     if (!"DELIVERED".equals(value(row,"Status"))) return true;
     String balance=value(row,"Balance");
     if ("Price pending".equals(value(row,"Total")) || balance.isBlank()) return true;
-    if ("ACCOUNT".equals(value(row,"Payment").split(" / ", 2)[0].trim())) return false;
-    try { return new java.math.BigDecimal(balance.replace(",", "")).signum()>0; }
+    try {
+      int sign = new java.math.BigDecimal(balance.replace(",", "")).signum();
+      return sign<0 || (sign>0 && !"ACCOUNT".equals(value(row,"Payment").split(" / ", 2)[0].trim()));
+    }
     catch(NumberFormatException unknownBalance) { return true; }
   }
 

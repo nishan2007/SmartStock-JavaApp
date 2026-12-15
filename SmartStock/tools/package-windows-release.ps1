@@ -1,7 +1,7 @@
-param([string]$OutputDirectory, [switch]$RegisterOnly, [switch]$Publish, [switch]$UpdateOnly)
+param([string]$OutputDirectory, [switch]$RegisterOnly, [switch]$Publish, [switch]$UpdateOnly, [string]$BuildDirectory)
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$Target = Join-Path $Root "target"
+$Target = if ($BuildDirectory) { [System.IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Root "target" }
 $Release = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { Join-Path $Target "release-windows" } else { [System.IO.Path]::GetFullPath($OutputDirectory) }
 $Work = Join-Path $env:TEMP ("smartstock-windows-" + [guid]::NewGuid())
 $IconSource = Join-Path $Root "src\Images\AppIconLight.png"
@@ -62,13 +62,15 @@ foreach ($Command in $RequiredCommands) {
     }
 }
 
+$PreviousBuildDirectory = $env:SMARTSTOCK_RELEASE_BUILD_DIRECTORY
+Push-Location $Root
 try {
-    Set-Location $Root
+    $env:SMARTSTOCK_RELEASE_BUILD_DIRECTORY = $Target
     New-Item -ItemType Directory -Force -Path $Work | Out-Null
     # The previous signed/setup artifact may be held open by Explorer or the
     # installer while preparing an in-place upgrade. Maven package recompiles
     # changed sources without requiring deletion of that unrelated artifact.
-    & mvn -q package
+    & mvn -q "-Dsmartstock.build.directory=$Target" package
     if ($LASTEXITCODE -ne 0) { throw "The SmartStock Maven build failed." }
 
     $Jar = Get-ChildItem $Target -Filter "inventory-management-*.jar" |
@@ -125,6 +127,9 @@ try {
     $UpdateServiceScripts = Join-Path $AppImage 'update-service'
     New-Item -ItemType Directory -Force -Path $UpdateServiceScripts | Out-Null
     Copy-Item -LiteralPath (Join-Path $Root 'installer\windows\install-display-update-service.ps1'), (Join-Path $Root 'installer\windows\run-display-update-service.ps1') -Destination $UpdateServiceScripts
+    Copy-Item -LiteralPath (Join-Path $Root 'installer\windows\install-device-auto-launch.ps1') -Destination $UpdateServiceScripts
+    Copy-Item -LiteralPath (Join-Path $Root 'installer\windows\install-managed-lan-support.ps1'), (Join-Path $Root 'src\server-network\install-lan-support.ps1') -Destination $UpdateServiceScripts
+    Copy-Item -LiteralPath (Join-Path $Root 'tools\connect-lan-support.ps1') -Destination $UpdateServiceScripts
     if (-not (Test-Path (Join-Path $AppImage "runtime"))) {
         throw "The Windows package was created without its bundled Java runtime."
     }
@@ -275,10 +280,14 @@ Name: "{autodesktop}\SmartStock"; Filename: "{app}\SmartStock.exe"; Tasks: deskt
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-display-update-service.ps1"" -AppDirectory ""{app}"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-device-auto-launch.ps1"" -AppDirectory ""{app}"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-managed-lan-support.ps1"" -TrustFile ""{param:LanSupportEnrollment|none}"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{app}\SmartStock.exe"; Description: "Launch SmartStock"; Flags: nowait skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-display-update-service.ps1"" -AppDirectory ""{app}"" -Remove"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-device-auto-launch.ps1"" -AppDirectory ""{app}"" -Remove"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\update-service\install-managed-lan-support.ps1"" -Remove"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -338,6 +347,8 @@ end;
     }
 
 } finally {
+    $env:SMARTSTOCK_RELEASE_BUILD_DIRECTORY = $PreviousBuildDirectory
+    Pop-Location
     $ResolvedWork = [System.IO.Path]::GetFullPath($Work)
     $TempRoot = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
     if (-not $ResolvedWork.StartsWith($TempRoot, [StringComparison]::OrdinalIgnoreCase) -or

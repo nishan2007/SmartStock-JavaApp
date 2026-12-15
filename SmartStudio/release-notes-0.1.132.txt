@@ -1,0 +1,3 @@
+Adds Print Check and image generation in Studio, with image generation subject to store permissions.
+Includes updates to badges, business cards, passport photos, PDF editing, and print workflows.
+Update the SmartStock server first for features that require the paired store.

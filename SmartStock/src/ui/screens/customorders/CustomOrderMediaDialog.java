@@ -48,16 +48,33 @@ final class CustomOrderMediaDialog extends JDialog {
     private record LinkRow(UUID id,String created){public String toString(){return "Issued "+created;}}
     private record UploadPlan(Path path,String approvalToken,String reason){}
 
-    static void show(Component parent,long orderId){Window window=SwingUtilities.getWindowAncestor(parent);CustomOrderMediaDialog dialog=new CustomOrderMediaDialog(window,orderId);dialog.setLocationRelativeTo(parent);dialog.setVisible(true);}
-    private CustomOrderMediaDialog(Window owner,long orderId){super(owner,"Custom Order Files and Design Approval",ModalityType.APPLICATION_MODAL);this.orderId=orderId;setMinimumSize(new Dimension(760,560));setSize(920,680);setLayout(new BorderLayout(10,10));getRootPane().setBorder(new EmptyBorder(14,14,14,14));
+    private final ManagerApprovalService.OverrideContext remoteOverride;
+    static void show(Component parent,long orderId){show(parent,orderId,null);}
+    static void show(Component parent,long orderId,ManagerApprovalService.OverrideContext remoteOverride){
+        Window window=SwingUtilities.getWindowAncestor(parent);
+        CustomOrderMediaDialog dialog=new CustomOrderMediaDialog(window,orderId,remoteOverride);
+        dialog.setLocationRelativeTo(parent);dialog.setVisible(true);
+    }
+    private CustomOrderMediaDialog(Window owner,long orderId,ManagerApprovalService.OverrideContext remoteOverride){super(owner,"Custom Order Files and Design Approval",ModalityType.APPLICATION_MODAL);this.orderId=orderId;this.remoteOverride=remoteOverride;setMinimumSize(new Dimension(760,560));setSize(920,680);setLayout(new BorderLayout(10,10));getRootPane().setBorder(new EmptyBorder(14,14,14,14));
         JPanel head=new JPanel(new BorderLayout(8,8));head.add(new JLabel("Order line:"),BorderLayout.WEST);head.add(lines,BorderLayout.CENTER);add(head,BorderLayout.NORTH);
         JTabbedPane tabs=new JTabbedPane();JPanel attachments = section(fileList,buttons(button("Add Files",this::addFiles),button("Paste",()->((CustomOrderFileDropHandler)fileList.getTransferHandler()).paste(fileList)),button("View",this::viewFile),button("Copy file",this::copyFile),button("Remove",this::removeFile)));
         fileList.getInputMap().put(KeyStroke.getKeyStroke("control C"),"copyAttachment");fileList.getActionMap().put("copyAttachment",new AbstractAction(){public void actionPerformed(java.awt.event.ActionEvent e){copyFile();}});
         attachments.add(new JLabel("Select an order line, then drop files, paste photos or files (Ctrl+V), or click Add Files."), BorderLayout.NORTH);
         CustomOrderFileDropHandler.install(attachments, new CustomOrderFileDropHandler(this::addFiles,
                 text -> error(new IllegalArgumentException(text))));
-        CustomOrderFileDropHandler.installPaste(attachments,(CustomOrderFileDropHandler)fileList.getTransferHandler());CustomOrderFileDropHandler.installPaste(fileList,(CustomOrderFileDropHandler)fileList.getTransferHandler());tabs.addTab("Attachments",attachments);tabs.addTab("Design Approval",section(proofList,buttons(button("Open Design Workspace",this::openDesigner),button("Publishing Workspace",()->{Line line=(Line)lines.getSelectedItem();ui.screens.PublishingWorkspace.openOrder(this,orderId,line==null?null:line.id());}),button("Submit Preview File",this::submitProof),button("View Preview",this::viewProof),button("Print Approved Design",this::printApproved),button("Revoke Link",this::revokeProof))));tabs.addTab("Customer Link",section(linkList,buttons(button("Create and Copy Link",this::issueLink),button("Revoke Link",this::revokeLink))));add(tabs,BorderLayout.CENTER);
+        CustomOrderFileDropHandler.installPaste(attachments,(CustomOrderFileDropHandler)fileList.getTransferHandler());CustomOrderFileDropHandler.installPaste(fileList,(CustomOrderFileDropHandler)fileList.getTransferHandler());tabs.addTab("Attachments",attachments);tabs.addTab("Design Approval",section(proofList,designActions()));tabs.addTab("Customer Link",section(linkList,buttons(button("Create and Copy Link",this::issueLink),button("Revoke Link",this::revokeLink))));add(tabs,BorderLayout.CENTER);
         JPanel foot=new JPanel(new BorderLayout(8,8));foot.add(status,BorderLayout.NORTH);foot.add(progress,BorderLayout.CENTER);JButton close=button("Close",this::dispose);foot.add(close,BorderLayout.EAST);add(foot,BorderLayout.SOUTH);lines.addActionListener(e->filter());refresh();}
+    private JPanel designActions() {
+        var actions = new JPanel(new GridLayout(0, 1));
+        actions.add(buttons(button("Open Design Workspace", this::openDesigner), button("Publishing Workspace", () -> {
+            Line line = (Line) lines.getSelectedItem();
+            ui.screens.PublishingWorkspace.openOrder(this, orderId, line == null ? null : line.id());
+        }), button("Link Studio design…", this::linkStudioDesign), button("3D product preview", this::showProductMockup)));
+        actions.add(buttons(button("Submit Preview File", this::submitProof), button("View Preview", this::viewProof),
+                button("Print Approved Design", this::printApproved), button("Revoke Link", this::revokeProof)));
+        return actions;
+    }
+
     private static JPanel section(JList<?> list,JPanel actions){JPanel p=new JPanel(new BorderLayout(8,8));p.add(new JScrollPane(list),BorderLayout.CENTER);p.add(actions,BorderLayout.SOUTH);return p;}
     private static JPanel buttons(JButton...buttons){JPanel p=new JPanel(new FlowLayout(FlowLayout.LEFT,8,4));for(var b:buttons)p.add(b);return p;}
     private static JButton button(String name,Runnable action){JButton b=new JButton(name);b.addActionListener(e->action.run());return b;}
@@ -82,7 +99,7 @@ final class CustomOrderMediaDialog extends JDialog {
     private void filter(){Line line=(Line)lines.getSelectedItem();files.clear();proofs.clear();if(line==null)return;for(FileRow row:allFiles)if(line.id()==0||row.lineId()==line.id())files.addElement(row);for(ProofRow row:allProofs)if(line.id()==0||row.lineId()==line.id())proofs.addElement(row);}
     private boolean matchesSelectedLine(long lineId){Line line=(Line)lines.getSelectedItem();return line!=null&&(line.id()==0||line.id()==lineId);}
     private List<Path> pick(boolean preview){JFileChooser chooser=new JFileChooser();chooser.setMultiSelectionEnabled(!preview);if(!preview)CustomOrderFileDropHandler.installPicker(chooser,text->error(new IllegalArgumentException(text)));int choice=chooser.showOpenDialog(this);if(choice!=JFileChooser.APPROVE_OPTION)return List.of();List<Path> result=new ArrayList<>();for(var file:preview?new java.io.File[]{chooser.getSelectedFile()}:chooser.getSelectedFiles())result.add(file.toPath());return result;}
-    private List<UploadPlan> plans(List<Path> paths){List<UploadPlan> result=new ArrayList<>();for(Path path:paths){try{String token=null,reason=null;if(Files.size(path)>limitBytes){if(PermissionManager.hasPermission("CUSTOM_ORDER_FILE_SIZE_OVERRIDE")){reason=JOptionPane.showInputDialog(this,"Reason for uploading a file above the company limit:");if(reason==null||reason.isBlank())return List.of();}else{var approval=ManagerApprovalService.requestApproval(this,"CUSTOM_ORDER_FILE_SIZE_OVERRIDE","Custom Order File Size Override","Reason for this oversized file:");if(approval==null)return List.of();token=approval.lanApprovalToken();reason=approval.reason();}}result.add(new UploadPlan(path,token,reason));}catch(Exception e){error(e);return List.of();}}return result;}
+    private List<UploadPlan> plans(List<Path> paths){List<UploadPlan> result=new ArrayList<>();for(Path path:paths){try{String token=null,reason=null;if(Files.size(path)>limitBytes){if(PermissionManager.hasPermission("CUSTOM_ORDER_FILE_SIZE_OVERRIDE")){reason=JOptionPane.showInputDialog(this,"Reason for uploading a file above the company limit:");if(reason==null||reason.isBlank())return List.of();}else{var approval=ManagerApprovalService.requestApproval(this,remoteOverride,"CUSTOM_ORDER_FILE_SIZE_OVERRIDE","Custom Order File Size Override","Reason for this oversized file:");if(approval==null)return List.of();token=approval.lanApprovalToken();reason=approval.reason();}}result.add(new UploadPlan(path,token,reason));}catch(Exception e){error(e);return List.of();}}return result;}
     private void addFiles(){if(delivered){error(new IllegalArgumentException("Delivered orders are read only."));return;}Line line;try{line=selectedLine();}catch(Exception e){error(e);return;}addFiles(pick(false));}
     private void addFiles(List<Path> chosen){if(delivered){error(new IllegalArgumentException("Delivered orders are read only."));return;}Line line;try{line=selectedLine();}catch(Exception e){error(e);return;}if(chosen.isEmpty())return;List<UploadPlan> uploads=plans(chosen);if(uploads.isEmpty())return;runAsync("Uploading files…",()->{for(var plan:uploads){uploadOne(orderId,line.id(),"ATTACHMENT",plan.path(),plan.approvalToken(),plan.reason(),n->SwingUtilities.invokeLater(()->{progress.setMaximum(100);progress.setValue(n);}));}},this::refresh);}
     private void submitProof(){if(delivered){error(new IllegalArgumentException("Delivered orders are read only."));return;}Line line;try{line=selectedLine();}catch(Exception e){error(e);return;}List<Path> chosen=pick(true);if(chosen.isEmpty())return;List<UploadPlan> uploads=plans(chosen);if(uploads.isEmpty())return;runAsync("Submitting design preview…",()->{JsonObject result=uploadOne(orderId,line.id(),"PROOF",uploads.get(0).path(),uploads.get(0).approvalToken(),uploads.get(0).reason(),n->SwingUtilities.invokeLater(()->{progress.setMaximum(100);progress.setValue(n);}));String url=result.has("approvalUrl")?result.get("approvalUrl").getAsString():"";SwingUtilities.invokeLater(()->{if(!url.isBlank()){Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(url),null);JOptionPane.showMessageDialog(this,"Approval link copied. If the customer has an email on file, a message was queued.\n\n"+url);}});},this::refresh);}
@@ -98,9 +115,57 @@ final class CustomOrderMediaDialog extends JDialog {
     private void copyFile(){FileRow file=fileList.getSelectedValue();if(file==null||!matchesSelectedLine(file.lineId()))return;JsonObject data=new JsonObject();data.addProperty("file_id",file.id().toString());data.addProperty("filename",file.name());CustomOrderAttachmentClipboard.copy(this,orderId,List.of(data));}
     private void viewFile(){FileRow file=fileList.getSelectedValue();if(file==null||!matchesSelectedLine(file.lineId()))return;runAsync("Opening attachment…",()->{Path copy=download(orderId,file.id(),false,file.name());java.awt.Desktop.getDesktop().open(copy.toFile());},null);}
     private void viewProof(){ProofRow proof=proofList.getSelectedValue();if(proof==null||!matchesSelectedLine(proof.lineId()))return;runAsync("Opening preview…",()->{Path copy=download(orderId,proof.id(),true,proof.name());java.awt.Desktop.getDesktop().open(copy.toFile());},null);}
+    private void linkStudioDesign() {
+        Line line;
+        try { line = selectedLine(); }
+        catch (IllegalArgumentException failure) { error(failure); return; }
+        SublimationOrderPreview.link(this, orderId, line.id());
+    }
+
+    private void showProductMockup() {
+        Line line;
+        try { line = selectedLine(); }
+        catch (IllegalArgumentException failure) { error(failure); return; }
+        SublimationOrderPreview.show(this, orderId, line.id(), line.label());
+    }
+
     private void printApproved(){Line line;try{line=selectedLine();}catch(Exception e){error(e);return;}runAsync("Printing approved preview…",()->{JsonObject q=request("APPROVED",orderId);q.addProperty("lineId",line.id());JsonObject media=LanApiClient.customOrderMediaRead(q);Path copy=download(orderId,UUID.fromString(media.get("id").getAsString()),true,media.get("filename").getAsString());try{printFile(copy,media.get("contentType").getAsString());}finally{Files.deleteIfExists(copy);}},null);}
     private static void printFile(Path path,String mime)throws Exception{java.awt.print.PrinterJob job=java.awt.print.PrinterJob.getPrinterJob();if("application/pdf".equals(mime)){try(var doc=org.apache.pdfbox.pdmodel.PDDocument.load(path.toFile())){job.setPageable(new org.apache.pdfbox.printing.PDFPageable(doc));if(job.printDialog())job.print();}}else{BufferedImage image=ImageIO.read(path.toFile());if(image==null)throw new IOException("Preview image could not be read.");job.setPrintable((g,format,page)->{if(page>0)return java.awt.print.Printable.NO_SUCH_PAGE;double scale=Math.min(format.getImageableWidth()/image.getWidth(),format.getImageableHeight()/image.getHeight());g.drawImage(image,(int)format.getImageableX(),(int)format.getImageableY(),(int)(image.getWidth()*scale),(int)(image.getHeight()*scale),null);return java.awt.print.Printable.PAGE_EXISTS;});if(job.printDialog())job.print();}}
-    static Path download(long orderId,UUID id,boolean proof,String filename)throws Exception{Path directory=Files.createTempDirectory("smartstock-custom-order-");directory.toFile().deleteOnExit();Path copy=directory.resolve(CustomOrderAttachmentClipboard.safeFilename(filename));copy.toFile().deleteOnExit();try(OutputStream out=Files.newOutputStream(copy)){long offset=0,total=-1;while(total<0||offset<total){JsonObject q=request("CHUNK",orderId);q.addProperty("fileId",id.toString());q.addProperty("proof",proof);q.addProperty("offset",offset);JsonObject part=LanApiClient.customOrderMediaRead(q);byte[] data=Base64.getDecoder().decode(part.get("bytesBase64").getAsString());total=part.get("totalBytes").getAsLong();if(total<0||offset+data.length>total||(data.length==0&&offset<total))throw new IOException("Incomplete attachment download.");out.write(data);offset+=data.length;}}return copy;}
+    static Path download(long orderId,UUID id,boolean proof,String filename)throws Exception {
+        return download(filename,offset->{
+            JsonObject request=request("CHUNK",orderId);
+            request.addProperty("fileId",id.toString());
+            request.addProperty("proof",proof);
+            request.addProperty("offset",offset);
+            return LanApiClient.customOrderMediaRead(request);
+        });
+    }
+
+    @FunctionalInterface interface ChunkReader { JsonObject read(long offset)throws Exception; }
+
+    static Path download(String filename,ChunkReader reader)throws Exception {
+        Path directory=Files.createTempDirectory("smartstock-custom-order-");
+        directory.toFile().deleteOnExit();
+        Path copy=directory.resolve(CustomOrderAttachmentClipboard.safeFilename(filename));
+        copy.toFile().deleteOnExit();
+        try(OutputStream out=Files.newOutputStream(copy)){
+            long offset=0,total=-1;
+            while(total<0||offset<total){
+                JsonObject part=reader.read(offset);
+                byte[] data=Base64.getDecoder().decode(part.get("bytesBase64").getAsString());
+                long reported=part.get("totalBytes").getAsLong();
+                if(reported<=0||(total>=0&&reported!=total)||data.length==0||data.length>reported-offset)
+                    throw new IOException("Incomplete attachment download.");
+                total=reported;
+                out.write(data);
+                offset+=data.length;
+            }
+        }catch(Exception failure){
+            Files.deleteIfExists(copy);
+            throw failure;
+        }
+        return copy;
+    }
     private static JsonObject reliableMutation(JsonObject request)throws Exception{
         String key=UUID.randomUUID().toString();
         try{return LanApiClient.customOrderMediaMutation(request,key);}

@@ -22,8 +22,15 @@ public final class StorefrontWebServer implements AutoCloseable {
         var pool=new ThreadPoolExecutor(8,8,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(64),r->{var t=new Thread(r,"storefront-http");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
         try {server.setHttpsConfigurator(new HttpsConfigurator(LanTlsIdentity.loadOrCreate().sslContext()));server.setExecutor(pool);var app=new StorefrontWebServer(server,pool,config);String installerKey=InstallerDownloadAuthService.originKey(config.edgeKey());
             server.createContext("/v1/installer/authenticate",x->{try{InstallerDownloadAuthService.handle(x,installerKey,LanApiServer::verifyInstallerPassword);}finally{WebRuntimeMetrics.record("website",x);}});
-            server.createContext("/",x->{try{app.handle(x);}finally{WebRuntimeMetrics.record("website",x);}});
-            server.start();WebRuntimeMetrics.started("website");return app;}
+            server.createContext("/",x->{
+                try{app.handle(x);}
+                finally{
+                    WebRuntimeMetrics.record("website",x);
+                    if("/shop/internal/studio-photo-queue".equals(x.getRequestURI().getPath()))
+                        WebRuntimeMetrics.record("picsUploads",x);
+                }
+            });
+            server.start();WebRuntimeMetrics.started("website");WebRuntimeMetrics.started("picsUploads");return app;}
         catch(Exception e){pool.shutdownNow();server.stop(0);throw e;}
     }
     private synchronized boolean allow(String key){long now=System.currentTimeMillis();attempts.entrySet().removeIf(e->e.getValue()[0]<now);if(attempts.size()>4096)return false;long[] a=attempts.computeIfAbsent(key,k->new long[]{now+600000,0});return ++a[1]<=40;}

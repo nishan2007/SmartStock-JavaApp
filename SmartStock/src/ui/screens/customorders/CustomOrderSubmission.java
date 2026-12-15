@@ -10,7 +10,9 @@ final class CustomOrderSubmission<T> {
     private static final Set<String> REJECTED_CODES=Set.of("VALIDATION_ERROR",
             "CUSTOM_ORDER_CASH_DRAWER_REQUIRED","CUSTOM_ORDER_DEVICE_NOT_ALLOWED",
             "APPROVAL_REQUIRED","APPROVAL_INVALID","PERMISSION_DENIED",
-            "CUSTOMER_PHONE_IN_USE","CUSTOMER_NOT_FOUND","CUSTOM_ORDER_REJECTED");
+            "CUSTOMER_PHONE_IN_USE","CUSTOMER_NOT_FOUND","CUSTOM_ORDER_REJECTED",
+            "CREDIT_ON_HOLD","CUSTOM_ORDER_DEPOSIT_REQUIRED",
+            "CUSTOM_ORDER_QUICK_PICK_CHANGED","CUSTOM_ORDER_QUICK_PICK_STOCK");
     private boolean busy;
     private Callable<T> pending;
     private String key;

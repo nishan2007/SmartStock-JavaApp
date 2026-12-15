@@ -18,8 +18,22 @@ intended for the overseas site.
 
 Open **Orders > Overseas Orders** on a store register. Activated employee browsers
 also show Overseas Orders after sign-in when the user has an overseas permission.
-Choose an assigned store when using the phone app. The gateway continues to use
-the local store database; cloud services are not the register-facing authority.
+Choose the store in the web app before starting a quote. The employee gateway
+forwards requests for another assigned store through that store's managed HTTPS
+tunnel and waits for its response. The selected store checks employee access and
+applies the change to its own database. An unavailable destination displays an
+error and never falls back to the gateway's database. The **Find orders previously
+saved on this gateway** action opens a read-only view of older misplaced records.
+
+Install the routing update on both servers and deploy the updated web assets.
+The destination needs its [managed web tunnel](automatic-store-network-provisioning.md)
+and Employee Web App running. Employees need linked accounts with the appropriate
+store assignments and permissions. For each permitted direction, configure a
+unique shared secret of at least 32 characters in the server processes. From
+Skeldon to Rosehall set `SMARTSTOCK_OVERSEAS_STORE_2_KEY` on Skeldon and
+`SMARTSTOCK_OVERSEAS_PEER_1_KEY` on Rosehall to the same value. Keep these secrets
+on the servers. The entry gateway must require employee MFA when the destination
+requires it. Restart the SmartStock background service after configuration.
 
 ## Quoting
 
@@ -48,6 +62,18 @@ from printed item lines; slips state that item prices include shipping.
 Back and Edit buttons retain entries. Save the draft or issue the quote from
 the final review; issued orders open in a compact tracking overview.
 
+In the web quote editor, paste an HTTPS retail link into **Product link** and
+choose **Import product details**. Amazon, eBay, Walmart, Temu and SHEIN links
+can fill blank item fields from the retailer's public product metadata. The
+editor attaches a photo when the retailer supplies a supported image. It shows
+published variant choices separately so the employee can confirm the requested
+size and colour. Review the imported information and enter the GYD selling
+price. Manual entry and screenshot upload are available when a retailer omits
+details or blocks the request.
+SHEIN mobile links and share links that resolve to a product page can also be
+used. If SHEIN asks for browser verification, open the listing in your browser
+and enter the item details or attach a screenshot manually.
+
 On the phone, select or paste PNG/JPEG screenshots under 2 MB while adding items.
 They stay in the browser until saving; saving uploads and attaches them before
 issuing. Failed uploads retain the selected screenshot for a save retry. On
@@ -58,8 +84,8 @@ Issuing creates a permanent `OS-store-number` quote and requires no payment.
 
 ## Payments and collection
 
-Each order belongs to its selected store. On the phone, choose the assigned store
-before starting a quote; the customer step and final cart confirm it. Desktop
+Each order belongs to its selected store. The customer step and final cart
+confirm it. Desktop
 orders use the register's active store. Tracking and slips show the configured
 store name (for example Skeldon or Rosehall). Existing orders cannot silently move
 between stores; store ownership is enforced by the server.
@@ -152,7 +178,7 @@ Playwright must be available through normal Node resolution or `NODE_PATH`.
 
 Before live use, verify authenticated remote-phone access, installed desktop
 navigation, screenshot backup/recovery, each physical printer destination and
-cash-drawer operation. No WhatsApp integration, scraping, purchasing automation
+cash-drawer operation. No WhatsApp integration, purchasing automation
 or customer self-service is included.
 # Separate overseas cash
 

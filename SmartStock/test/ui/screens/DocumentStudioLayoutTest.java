@@ -11,6 +11,36 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DocumentStudioLayoutTest {
+    @Test void selectedQuotationStatusControlsIssueAndAcceptance() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var model = Quotations.readOnlyModel("ID", "Quotation #", "Customer", "Status");
+            model.addRow(new Object[]{1L, "Q-1", "Harbour", "DRAFT"});
+            model.addRow(new Object[]{2L, "Q-2", "Harbour", "ISSUED"});
+            model.addRow(new Object[]{3L, "Q-3", "Harbour", "ACCEPTED"});
+            JTable table = new JTable(model);
+            table.setAutoCreateRowSorter(true);
+            table.getRowSorter().toggleSortOrder(3);
+            JButton issue = new JButton();
+            JButton accept = new JButton();
+            Quotations.updateQuotationActions(table, issue, accept);
+
+            assertFalse(issue.isEnabled());
+            assertFalse(accept.isEnabled());
+            int draft = table.convertRowIndexToView(0);
+            table.setRowSelectionInterval(draft, draft);
+            assertTrue(issue.isEnabled());
+            assertFalse(accept.isEnabled());
+            int issued = table.convertRowIndexToView(1);
+            table.setRowSelectionInterval(issued, issued);
+            assertFalse(issue.isEnabled());
+            assertTrue(accept.isEnabled());
+            int accepted = table.convertRowIndexToView(2);
+            table.setRowSelectionInterval(accepted, accepted);
+            assertFalse(issue.isEnabled());
+            assertFalse(accept.isEnabled());
+        });
+    }
+
     @Test void statusLabelsHaveVisibleBoundsInTheDocumentList() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             JTable table = new JTable(Quotations.readOnlyModel("Document", "Status"));
@@ -19,6 +49,37 @@ class DocumentStudioLayoutTest {
             Component rendered = table.prepareRenderer(table.getCellRenderer(0, 1), 0, 1);
             JLabel status = find((Container)rendered, JLabel.class, label -> label.getText().equals("Accepted"));
             assertNotNull(status); assertTrue(status.getWidth() > 0); assertTrue(status.getHeight() > 0);
+        });
+    }
+
+    @Test void quotationAndInvoiceStatusesHaveDistinctColorsAndReadableLabels() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            List<String> values = List.of("Draft", "Issued", "Accepted", "Expired", "Cancelled", "Superseded",
+                    "Open", "Partially delivered", "Delivered", "Unpaid", "Partial", "Paid");
+            var colors = new java.util.HashSet<Color>();
+            for (String value : values) {
+                JLabel badge = DocumentStudio.statusBadge(value.toUpperCase(java.util.Locale.ROOT).replace(' ', '_'), true);
+                assertEquals(value, badge.getText());
+                assertTrue(colors.add(badge.getBackground()), value);
+            }
+        });
+    }
+
+    @Test void quotationFiltersReflowWithoutLosingTheirValues() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JTextField customer = new JTextField("Harbour");
+            JTextField quotation = new JTextField("000014");
+            JPanel filters = SalesDocumentWorkspace.quotationFilters(customer, quotation);
+            filters.setSize(500, 90);
+            for (var listener : filters.getComponentListeners()) listener.componentResized(null);
+            filters.doLayout();
+            assertEquals(filters.getComponent(0).getY(), filters.getComponent(1).getY());
+            filters.setSize(360, 120);
+            for (var listener : filters.getComponentListeners()) listener.componentResized(null);
+            filters.doLayout();
+            assertTrue(filters.getComponent(1).getY() > filters.getComponent(0).getY());
+            assertEquals("Harbour", customer.getText());
+            assertEquals("000014", quotation.getText());
         });
     }
     private static <T extends Component> T find(Container root, Class<T> kind, java.util.function.Predicate<T> test) {
@@ -75,9 +136,14 @@ class DocumentStudioLayoutTest {
             panel.applySnapshot(new InvoiceFulfillmentPanel.Snapshot(
                     new QuotationInvoiceViewService.InvoiceFinancials(42, "INV-42", BigDecimal.TEN, BigDecimal.ONE, new BigDecimal("9"), BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.TEN, 7, "Harbour", false),
                     List.of(new QuotationInvoiceViewService.PaymentSummary(1, 7, "INV-42", "Harbour", BigDecimal.ONE, "CASH", "", "", "2026-11-23"),
-                            new QuotationInvoiceViewService.PaymentSummary(2, 8, "INV-43", "Other", BigDecimal.TEN, "CARD", "", "", "2026-11-23")), List.of()));
-            JTable payments = find(panel, JTable.class, t -> t.getColumnCount() == 3);
-            assertNotNull(payments); assertEquals(1, payments.getRowCount()); assertEquals("CASH", payments.getValueAt(0, 1));
+                            new QuotationInvoiceViewService.PaymentSummary(2, 8, "INV-43", "Other", BigDecimal.TEN, "CARD", "", "", "2026-11-23"),
+                            new QuotationInvoiceViewService.PaymentSummary(3, 7, "INV-42", "Harbour", BigDecimal.TEN, "CASH", "", "", "2026-11-23", "CANCELLED")), List.of()));
+            JTable payments = find(panel, JTable.class, t -> "Date".equals(t.getColumnName(0)));
+            assertNotNull(payments); assertEquals(2, payments.getRowCount()); assertEquals("CASH", payments.getValueAt(0, 1));
+            assertEquals("Status", payments.getColumnName(3));
+            assertEquals("POSTED", payments.getValueAt(0, 3));
+            Component cancelled = payments.prepareRenderer(payments.getCellRenderer(1, 3), 1, 3);
+            assertNotNull(find((Container)cancelled, JLabel.class, label -> label.getText().equals("Cancelled")));
             JButton action = find(panel, JButton.class, b -> b.getText().equals("Record payment"));
             assertNotNull(action); action.doClick(); assertEquals(1, clicks.get());
             JButton back = find(panel, JButton.class, b -> b.getText().equals("Back to invoices"));

@@ -103,6 +103,14 @@ public final class CompanyCustomizationManager extends ServerCompanyCustomizatio
     public static void saveSchedulerLinkEmailSettings(SchedulerLinkEmailSettings settings) throws IOException, SQLException {
         save("SCHEDULER_LINK_EMAIL", settings);
     }
+
+    public static services.DisplayPowerSchedule loadDisplayPowerSchedule(int locationId) {
+        return read("DISPLAY_SCHEDULE", services.DisplayPowerSchedule.class, locationId);
+    }
+
+    public static void saveDisplayPowerSchedule(int locationId, services.DisplayPowerSchedule schedule) throws IOException, SQLException {
+        save("DISPLAY_SCHEDULE", schedule, locationId);
+    }
     public static ItemTypeQuickPickSettings loadItemTypeQuickPickSettings() {
         try {
             return GSON.fromJson(LanApiClient.companyCustomizationRead("ITEM_TYPE_QUICK_PICK", null).get("settings"), ItemTypeQuickPickSettings.class);
@@ -275,16 +283,24 @@ public final class CompanyCustomizationManager extends ServerCompanyCustomizatio
     }
 
     private static <T> T read(String action, Class<T> type) {
+        return read(action, type, null);
+    }
+
+    private static <T> T read(String action, Class<T> type, Integer locationId) {
         try {
-            return GSON.fromJson(LanApiClient.companyCustomizationRead(action, null).get("settings"), type);
+            return GSON.fromJson(LanApiClient.companyCustomizationRead(action, locationId).get("settings"), type);
         } catch (Exception ex) {
             throw unavailable(ex);
         }
     }
 
     private static void save(String action, Object settings) throws IOException, SQLException {
+        save(action, settings, null);
+    }
+
+    private static void save(String action, Object settings, Integer locationId) throws IOException, SQLException {
         try {
-            LanApiClient.companyCustomizationSave(action, GSON.toJsonTree(settings), null,
+            LanApiClient.companyCustomizationSave(action, GSON.toJsonTree(settings), locationId,
                     UUID.randomUUID().toString());
         } catch (Exception ex) {
             throw sql(ex);

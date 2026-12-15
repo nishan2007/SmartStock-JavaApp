@@ -1,20 +1,16 @@
 import { lstat, open, readdir } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { studioMetadata } from './studio-preview.js';
-import { readFileIdentity } from './file-identity.js';
+import { isStudioTemplateKind, readFileIdentity, studioTemplateFormats, validFileIdentity } from './file-identity.js';
 
-const kinds = new Set(['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS']);
 const keyOf = value => JSON.stringify([value.kind, value.storageStoreId, value.id]);
 const pathKey = (store, parts) => JSON.stringify([store, ...parts]);
-const validIdentity = value => value && typeof value.id === 'string' &&
-    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value.id) &&
-    typeof value.storageStoreId === 'string' && /^[1-9]\d{0,8}$/u.test(value.storageStoreId) && kinds.has(value.kind);
 
 export function templateIndex({ roots, legacy, accessible, locate, safeName }) {
     const legacyPaths = new Map([...legacy.values()].map(record => [pathKey(record.store, record.parts), record]));
     let scans = 0;
     return async (identity, kind) => {
-        if (!kinds.has(kind)) throw new Error('Invalid template category.');
+        if (!isStudioTemplateKind(kind)) throw new Error('Invalid template category.');
         if (scans >= 2) throw new Error('SmartDrive template indexing is busy.');
         scans++;
         try {
@@ -47,7 +43,7 @@ export function templateIndex({ roots, legacy, accessible, locate, safeName }) {
                 return;
             }
             const extension = extname(path).toLowerCase();
-            if (!info.isFile() || info.nlink !== 1 || extension !== (kind === 'BADGE' ? '.sstbadge' : '.sspub')) return;
+            if (!info.isFile() || info.nlink !== 1 || extension !== studioTemplateFormats[kind]) return;
             const original = legacyPaths.get(pathKey(store, parts));
             let metadata;
             let fileIdentity;
@@ -75,7 +71,7 @@ export function templateIndex({ roots, legacy, accessible, locate, safeName }) {
             } finally { await handle.close(); }
             budget();
             const reference = fileIdentity ?? metadata?.smartDrive ?? original?.legacy;
-            if (!validIdentity(reference) || reference.kind !== kind) return;
+            if (!validFileIdentity(reference) || reference.kind !== kind) return;
             const key = keyOf(reference);
             const binding = legacy.get(key);
             if (binding ? binding.store !== store : reference.storageStoreId !== store) return;

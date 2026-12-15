@@ -8,6 +8,7 @@ import services.CustomOrderDataService.VariantOption;
 import javax.swing.*;
 import ui.design.DeckersPalette;
 import ui.helpers.ThemeManager;
+import ui.helpers.StoreTimeZoneHelper;
 import javax.swing.border.EmptyBorder;
 import javax.swing.plaf.basic.BasicButtonUI;
 import javax.swing.plaf.basic.BasicComboBoxUI;
@@ -17,9 +18,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 class CustomOrdersNewOrderTabPanel extends JPanel {
+    private final JPanel entryCards=new JPanel(new CardLayout());
+    private final JLabel cartCount=new JLabel(),cartAmount=new JLabel();
+    private final JLabel cartBase=new JLabel(),cartPrint=new JLabel(),paymentBase=new JLabel(),paymentPrint=new JLabel();
+    private final JLabel paymentItemCount=new JLabel("Items"),adjustment=new JLabel();
+    private final JPanel adjustmentRow=paymentRow(new JLabel("Discounts & rounding"),adjustment);
+    private final JPanel cartTools=new JPanel(new FlowLayout(FlowLayout.TRAILING,5,0));
+    private final JPanel amountsFooter=new JPanel(new BorderLayout(14,0));
+    private OrderPieceTable pieces;
+    private OrderPrintPanel printing;
+    private OrderCartScan cartScan;
+    private boolean advanced;
     final DefaultListModel<String> quantitySummaryModel=new DefaultListModel<>();
     final JList<String> quantitySummaryList=new JList<>(quantitySummaryModel);
-    private final JToggleButton cartExpansionButton=new JToggleButton("Show cart lines and shirt sets ▸");
+    final JToggleButton cartExpansionButton=new JToggleButton("Show individual cart lines ▸");
     private final Color BG = DeckersPalette.background();
     private final Color PANEL = DeckersPalette.surface();
     private final Color PANEL_ALT = DeckersPalette.tableStripe();
@@ -35,6 +47,12 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     final JCheckBox pricePendingBox = new JCheckBox("Price pending — calculate after production");
     final CustomerInfoPanel customerInfoPanel;
+    final JCheckBox storeExpenseBox = new JCheckBox();
+    private final JPanel paymentFields = new JPanel(new GridBagLayout());
+    final JLabel paymentTotalLabel = new JLabel();
+    final JButton depositButton=new JButton("Deposit"), fullButton=new JButton("Full");
+    private final JLabel referenceLabel=new JLabel("Payment reference"),reasonLabel=new JLabel("Deposit override reason");
+    private final JButton previousButton=new JButton("Back"),nextButton=new JButton("Review order");
     final JCheckBox dueDateEnabledBox;
     final DatePickerField dueDateField;
     final JTextArea orderNotesArea;
@@ -42,6 +60,9 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     private CustomOrderItemSearch itemSearch;
     final JComboBox<CustomItemOption> orderItemBox;
     final JButton inventoryItemButton = new JButton("Add from Inventory...");
+    private List<JComponent> singleItemSelectors = List.of();
+    private boolean itemBatchActive;
+    private boolean customerBatchActive;
     final JButton customerItemButton = new JButton("Customer Item");
     final JButton editCustomerItemButton = new JButton("Edit Details");
     final JLabel customerItemSummary = new JLabel(" ");
@@ -54,10 +75,9 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     final JTextField printLineCountField;
     final JTextField printDescriptionField;
     final JTextField printColorField = new JTextField();
+    final CustomOrderPrintLines printLines = new CustomOrderPrintLines(this::styleInput);
     final JCheckBox individualPrintTextBox = new JCheckBox("Different names / text per shirt (optional)");
     final JLabel printAddonSummaryLabel;
-    final List<JComponent> printAddOnComponents = new ArrayList<>();
-    final List<JComponent> printLineComponents = new ArrayList<>();
     DefaultTableModel printAddonModel;
     JTable printAddonTable;
     final JTextField lineQuantityField;
@@ -84,7 +104,8 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     final JLabel reviewLineCountLabel;
     final JLabel reviewOrderTotalLabel;
     final JLabel reviewMinimumDepositLabel;
-    final DefaultListModel<String> reviewLineModel;
+    record ReviewRow(String item,String total,String details) {}
+    final DefaultListModel<ReviewRow> reviewLineModel;
     final JLabel customerSummaryLabel;
     final JLabel paymentMinimumDepositLabel;
     final JLabel depositOverrideNoticeLabel;
@@ -210,10 +231,15 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         balanceDueLabel = new JLabel("Balance Due: $0");
         styleFormControls();
 
-        stepCards.add(buildLinesStep(handler, itemLookupButton), "Lines");
+        JPanel details=buildLinesStep(handler,itemLookupButton);
+        entryCards.add(buildCart(handler),"Cart");
+        JPanel editor=new JPanel(new BorderLayout());
+        editor.add(shortcut("Back to order items",handler::closeEditor),BorderLayout.NORTH);
+        editor.add(details);
+        entryCards.add(editor,"Details");
+        stepCards.add(entryCards,"Lines");
         stepCards.add(buildReviewStep(), "Review");
-        stepCards.add(buildCustomerStep(), "Customer");
-        stepCards.add(buildPaymentStep(handler), "Payment");
+        stepCards.add(buildConfirmation(handler), "Confirm");
 
         add(buildStepper(handler), BorderLayout.NORTH);
         add(stepCards, BorderLayout.CENTER);
@@ -237,6 +263,9 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         GridBagConstraints gbc = formGbc();
         JButton addPlacementButton = new JButton("Add Placement");
         JButton printSheetButton = new JButton("Print Add-ons...");
+        JButton quickPickButton = new JButton("Quick Picks");
+        styleButton(quickPickButton, PANEL_ALT);
+        quickPickButton.addActionListener(e -> handler.quickPicks());
         JButton discountButton = new JButton("Discount...");
         JButton removeLineButton = new JButton("Delete Line");
         styleButton(itemLookupButton, ACCENT_DARK);
@@ -257,7 +286,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         JPanel topFields = new JPanel(new GridBagLayout());
         topFields.setOpaque(false);
         GridBagConstraints topGbc = formGbc();
-        addField(topFields, topGbc, 0, "Search / Scan:", buildLookupPanel(itemLookupButton));
+        addField(topFields, topGbc, 0, "Search / Scan:", buildLookupPanel(itemLookupButton,quickPickButton));
         JPanel itemSelection = new JPanel(new BorderLayout(8, 0));
         itemSelection.setOpaque(false);
         itemSelection.add(orderItemBox, BorderLayout.CENTER);
@@ -268,6 +297,8 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         JButton manual = new JButton("Manual Item...");
         styleButton(manual, ACCENT_DARK);
         manual.setVisible(managers.PermissionManager.hasPermission("MANUAL_CUSTOM_ORDER_ENTRY"));
+        singleItemSelectors = List.of(itemLookupField, itemLookupButton, quickPickButton, orderItemBox,
+                customerItemButton, manual, sizeSetEditor.button);
         manual.addActionListener(e -> handler.manualEntry(false));
         customerActions.add(manual);
         styleButton(inventoryItemButton, ACCENT_DARK);
@@ -318,6 +349,12 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         JButton editLineButton = new JButton("Edit Line");
         styleButton(editLineButton, PANEL_ALT);
         editLineButton.addActionListener(e -> handler.editOrderLine());
+        JButton editSetButton = new JButton("Edit Set");
+        styleButton(editSetButton, PANEL_ALT);
+        editSetButton.addActionListener(e -> handler.editOrderSet());
+        JButton removeSetButton = new JButton("Remove Set");
+        styleButton(removeSetButton, DANGER);
+        removeSetButton.addActionListener(e -> handler.removeOrderSet());
         styleButton(cancelLineEditButton, PANEL_ALT);
         cancelLineEditButton.setVisible(false);
         lineButtons.add(cancelLineEditButton);
@@ -385,6 +422,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         ));
         JPanel cartContents=new JPanel(new BorderLayout(4,4));
         JList<String> quantitySummary=quantitySummaryList;
+        quantitySummary.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         JScrollPane summaryScroll=new JScrollPane(quantitySummary);
         summaryScroll.setPreferredSize(new Dimension(0,150));
         JToggleButton expandCart=cartExpansionButton;
@@ -397,12 +435,27 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         cartActions.add(editLineButton);
         cartActions.add(editFilesButton);
         cartActions.add(removeLineButton);
-        cartActions.setVisible(false);
+        cartActions.add(editSetButton);
+        cartActions.add(removeSetButton);
+        Runnable updateCartActions = () -> {
+            boolean expanded = expandCart.isSelected();
+            boolean setSelected = handler.cartSetSelected();
+            editLineButton.setVisible(expanded && !setSelected);
+            removeLineButton.setVisible(expanded && !setSelected);
+            editFilesButton.setVisible(expanded);
+            editSetButton.setVisible(!expanded || setSelected);
+            removeSetButton.setVisible(!expanded || setSelected);
+            editSetButton.setEnabled(setSelected);
+            removeSetButton.setEnabled(setSelected);
+        };
+        quantitySummary.addListSelectionListener(e -> updateCartActions.run());
+        orderLineTable.getSelectionModel().addListSelectionListener(e -> updateCartActions.run());
         expandCart.addActionListener(e->{
             ((CardLayout)cartViews.getLayout()).show(cartViews,expandCart.isSelected()?"lines":"groups");
-            expandCart.setText(expandCart.isSelected()?"Hide cart lines and shirt sets ▾":"Show cart lines and shirt sets ▸");
-            cartActions.setVisible(expandCart.isSelected());
+            expandCart.setText(expandCart.isSelected()?"Hide individual cart lines ▾":"Show individual cart lines ▸");
+            updateCartActions.run();
         });
+        updateCartActions.run();
         cartPanel.add(cartActions, BorderLayout.SOUTH);
 
         panel.add(new JScrollPane(form), BorderLayout.CENTER);
@@ -417,115 +470,248 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         return panel;
     }
 
+    void showDetails(boolean show) {
+        advanced=show;
+        ((CardLayout)entryCards.getLayout()).show(entryCards,show?"Details":"Cart");
+    }
+
+    boolean inDetails(){return advanced;}
+    boolean hasUnappliedPrint(){return printing.unfinished();}
+
+    void cartCatalog(List<PrintMaterialOption> materials,List<String> placements) {
+        printing.catalog(materials,placements,managers.PermissionManager.hasPermission("MANUAL_CUSTOM_ORDER_ENTRY"));
+    }
+
+    void cartContents(List<CustomOrders.CartLine> lines,boolean pending,java.math.BigDecimal total) {
+        int n=lines.stream().mapToInt(OrderPieces::quantity).sum();
+        cartCount.setText(n+(n==1?" piece":" pieces"));
+        var fees=lines.stream().map(l->l.request().printCharge()).filter(java.util.Objects::nonNull)
+                .reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add);
+        var base=lines.stream().map(l->{
+            var r=l.request();
+            return java.util.Objects.requireNonNullElse(r.originalLineTotal(),r.unitPrice())
+                    .subtract(java.util.Objects.requireNonNullElse(r.printCharge(),java.math.BigDecimal.ZERO));
+        }).reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add);
+        cartAmount.setText(pending?"Pending":currency(total));
+        cartBase.setText(pending?"Pending":currency(base));
+        cartPrint.setText(pending?"Pending":currency(fees));
+        paymentItemCount.setText("Items · "+cartCount.getText());
+        paymentBase.setText(cartBase.getText());
+        paymentPrint.setText(cartPrint.getText());
+        var difference=total.subtract(base.add(fees));
+        adjustmentRow.setVisible(!pending&&difference.signum()!=0);
+        adjustment.setText((difference.signum()<0?"−":"+")+currency(difference.abs()));
+        if(stepButtons.size()>1)stepButtons.get(1).setText("Review ("+n+")");
+        printing.refresh(lines,pending);
+        pieces.refresh(lines,pending);
+    }
+
+    private JComponent buildCart(Handler handler) {
+        pieces=new OrderPieceTable(selection->printing.selected(selection),handler::resize);
+        printing=new OrderPrintPanel(handler::replaceCart,pieces::choose);
+        JPanel tools=new JPanel(new GridLayout(1,0,6,0));tools.setOpaque(false);
+        for(String text:List.of("Custom","Inventory","Manual","Customer","Quick Picks")){
+            if(text.equals("Manual")&&!managers.PermissionManager.hasPermission("MANUAL_CUSTOM_ORDER_ENTRY"))continue;
+            JButton b=shortcut(text,text.equals("Quick Picks")?handler::quickPicks:()->handler.chooseItems(text));
+            Color tint=switch(text){
+                case "Customer" -> ACCENT;
+                case "Manual" -> DeckersPalette.ORANGE;
+                case "Inventory" -> TEAL;
+                default -> DeckersPalette.PURPLE;
+            };
+            b.setIcon(OrdersIcons.icon("plus",tint,16));
+            b.setIconTextGap(3);
+            b.setMargin(new Insets(2,2,2,2));
+            b.setPreferredSize(new Dimension(115,38));
+            b.setForeground(TEXT);
+            b.setBorder(BorderFactory.createLineBorder(DeckersPalette.sectionBorder(tint)));
+            tools.add(b);
+        }
+        JPanel actions=new JPanel(new GridLayout(1,0,6,0));actions.setOpaque(false);
+        actions.add(shortcut("Item details",()->showDetails(true)));
+        actions.add(shortcut("Edit piece",()->handler.editPiece(pieces.highlighted())));
+        actions.add(shortcut("Files",()->handler.pieceFiles(pieces.highlighted())));
+        actions.add(shortcut("Remove checked",()->handler.deletePieces(pieces.checked())));
+        for(Component c:actions.getComponents())((JButton)c).setBorder(new EmptyBorder(7,2,7,2));
+        cartCount.setForeground(MUTED);
+        cartAmount.setFont(cartAmount.getFont().deriveFont(Font.BOLD,17f));
+        cartAmount.setForeground(DeckersPalette.dark()?TEXT:DeckersPalette.PURPLE);
+        JPanel left=OrderWorkspaceLayout.section("Order items",tools,OrderWorkspaceLayout.grow(pieces),actions);
+        var header=(JLabel)((BorderLayout)left.getLayout()).getLayoutComponent(BorderLayout.NORTH);
+        cartScan=new OrderCartScan(handler::lookupScan,handler::addScan);
+        JPanel title=new JPanel(new BorderLayout(14,0));
+        title.setOpaque(false);
+        title.add(header,BorderLayout.WEST);
+        title.add(cartScan);
+        title.add(cartCount,BorderLayout.EAST);
+        left.add(title,BorderLayout.NORTH);
+        return new OrderWorkspaceLayout(left,printing,.61,950).scrolling();
+    }
+
+    private static String currency(java.math.BigDecimal amount) {
+        return String.format(java.util.Locale.US,"G$%,.0f",amount);
+    }
+
     private JPanel buildReviewStep() {
         JPanel panel = new JPanel(new BorderLayout(12, 12));
         panel.setBackground(BG);
-        JPanel header = new JPanel(new GridLayout(1, 3, 10, 0));
+        JPanel header = new JPanel(new BorderLayout(10,0));
         header.setOpaque(false);
-        styleInfoLabel(reviewLineCountLabel, TEAL);
-        styleInfoLabel(reviewOrderTotalLabel, ACCENT);
-        styleInfoLabel(reviewMinimumDepositLabel, AMBER);
-        header.add(reviewLineCountLabel);
-        header.add(reviewOrderTotalLabel);
-        header.add(reviewMinimumDepositLabel);
+        reviewLineCountLabel.setFont(getFont().deriveFont(Font.BOLD,17f));
+        reviewLineCountLabel.setForeground(TEXT);
+        reviewMinimumDepositLabel.setForeground(MUTED);
+        header.setBorder(new EmptyBorder(8,8,0,8));
+        header.add(reviewLineCountLabel,BorderLayout.WEST);
+        header.add(reviewMinimumDepositLabel,BorderLayout.EAST);
         panel.add(header, BorderLayout.NORTH);
 
         JPanel body = new JPanel(new BorderLayout(10, 10));
         body.setBackground(PANEL);
         body.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER), new EmptyBorder(10, 10, 10, 10)));
-        JPanel notes = new JPanel(new BorderLayout(8, 8));
-        notes.setOpaque(false);
-        JLabel reviewHint = new JLabel("Customer details come next. Confirm the order details first.");
-        reviewHint.setForeground(MUTED);
-        notes.add(reviewHint, BorderLayout.NORTH);
-        JPanel dateLine = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        dateLine.setOpaque(false);
-        dateLine.add(dueDateEnabledBox);
-        dateLine.add(dueDateField);
-        notes.add(dateLine, BorderLayout.CENTER);
-        JPanel orderNotes = new JPanel(new BorderLayout());
-        orderNotes.setOpaque(false);
-        orderNotes.setBorder(BorderFactory.createTitledBorder(BorderFactory.createLineBorder(BORDER), "Order Notes", javax.swing.border.TitledBorder.LEFT, javax.swing.border.TitledBorder.TOP, getFont().deriveFont(Font.BOLD), TEXT));
-        orderNotes.add(new JScrollPane(orderNotesArea), BorderLayout.CENTER);
-        notes.add(orderNotes, BorderLayout.SOUTH);
-        body.add(notes, BorderLayout.NORTH);
-        JList<String> reviewList = new JList<>(reviewLineModel);
-        reviewList.setBackground(FIELD_BG);
-        reviewList.setForeground(TEXT);
-        reviewList.setSelectionBackground(ACCENT_DARK);
-        reviewList.setSelectionForeground(Color.WHITE);
-        reviewList.setFixedCellHeight(-1);
-        body.add(new JScrollPane(reviewList), BorderLayout.CENTER);
+        body.add(orderSummary(), BorderLayout.CENTER);
         panel.add(body, BorderLayout.CENTER);
         return panel;
     }
 
-    private JPanel buildCustomerStep() {
-        JPanel panel = new JPanel(new BorderLayout(12, 12));
-        panel.setBackground(BG);
-        JPanel text = new JPanel(new GridLayout(2, 1, 0, 4));
-        text.setBackground(PANEL);
-        text.setBorder(new EmptyBorder(10, 12, 10, 12));
-        JLabel attachLabel = new JLabel("Attach an existing customer or enter a new customer now.");
-        JLabel createLabel = new JLabel("New customer accounts are created automatically when the order is saved.");
-        attachLabel.setForeground(TEXT);
-        createLabel.setForeground(MUTED);
-        text.add(attachLabel);
-        text.add(createLabel);
-        panel.add(text, BorderLayout.NORTH);
-        JPanel framed = new JPanel(new BorderLayout());
-        framed.setBackground(PANEL);
-        framed.setBorder(BorderFactory.createTitledBorder(BorderFactory.createLineBorder(BORDER), "Customer", javax.swing.border.TitledBorder.LEFT, javax.swing.border.TitledBorder.TOP, getFont().deriveFont(Font.BOLD), TEXT));
-        framed.add(customerInfoPanel, BorderLayout.NORTH);
-        panel.add(framed, BorderLayout.CENTER);
-        return panel;
+    private JScrollPane orderSummary(){
+        JList<ReviewRow> reviewList = new JList<>(reviewLineModel);
+        reviewList.getAccessibleContext().setAccessibleName("Order items and print instructions");
+        reviewList.setBackground(PANEL);
+        reviewList.setForeground(TEXT);
+        reviewList.setCellRenderer((list,value,index,selected,focus) -> {
+            JTextArea row = new JTextArea(value.details());
+            row.setFont(list.getFont());
+            row.setLineWrap(true);
+            row.setWrapStyleWord(true);
+            row.setEditable(false);
+            row.setForeground(TEXT);
+            row.setOpaque(false);
+            row.setSize(Math.max(240,list.getWidth()-24),Short.MAX_VALUE);
+            JPanel entry=new JPanel(new BorderLayout(8,5)){
+                // CellRendererPane validates without a native peer during print/preview.
+                @Override public void validate(){
+                    super.validate();
+                    doLayout();
+                    getComponent(0).doLayout();
+                }
+            };
+            entry.setBackground(selected ? DeckersPalette.tileFill(DeckersPalette.PURPLE) : index%2==0 ? PANEL : PANEL_ALT);
+            entry.setBorder(new EmptyBorder(12,12,12,12));
+            JLabel name=new JLabel(value.item());
+            JLabel total=new JLabel(value.total());
+            name.setFont(list.getFont().deriveFont(Font.BOLD,15f));
+            name.setForeground(TEXT);total.setForeground(TEXT);
+            entry.add(paymentRow(name,total),BorderLayout.NORTH);
+            entry.add(row);
+            return entry;
+        });
+        reviewList.addComponentListener(new java.awt.event.ComponentAdapter(){
+            @Override public void componentResized(java.awt.event.ComponentEvent e){
+                reviewList.setFixedCellWidth(Math.max(1,reviewList.getWidth()));
+            }
+        });
+        return new JScrollPane(reviewList);
     }
 
-    private JPanel buildPaymentStep(Handler handler) {
-        JPanel panel = new JPanel(new BorderLayout(12, 12));
-        panel.setBackground(BG);
-        JPanel summary = new JPanel(new GridLayout(4, 1, 0, 6));
-        summary.setBackground(PANEL);
-        summary.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER), new EmptyBorder(10, 12, 10, 12)));
-        summary.add(customerSummaryLabel);
-        summary.add(paymentMinimumDepositLabel);
-        summary.add(depositOverrideNoticeLabel);
-        summary.add(balanceDueLabel);
+    private JButton shortcut(String text,Runnable run) {
+        JButton button = new JButton(text);
+        styleButton(button,PANEL_ALT);
+        button.addActionListener(e -> run.run());
+        return button;
+    }
 
-        JPanel payment = new JPanel(new GridBagLayout());
-        payment.setBackground(PANEL);
-        payment.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER), new EmptyBorder(10, 10, 10, 10)));
-        GridBagConstraints gbc = formGbc();
-        JPanel methods = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+    private void setDueIn(int days) {
+        dueDateEnabledBox.setSelected(days>0);
+        dueDateField.setEnabled(days>0);
+        if(days>0) dueDateField.setSelectedDate(java.time.LocalDate.now(StoreTimeZoneHelper.getStoreZone()).plusDays(days));
+        else dueDateField.clearDate();
+    }
+
+    private JComponent buildConfirmation(Handler handler) {
+        storeExpenseBox.setVisible(false);
+        JPanel customer=OrderWorkspaceLayout.section("Customer information",storeExpenseBox,customerInfoPanel);
+        JPanel dates=new JPanel(new FlowLayout(FlowLayout.LEADING,6,0));
+        dates.setOpaque(false);
+        dates.add(dueDateEnabledBox);
+        dates.add(dueDateField);
+        dates.add(shortcut("Tomorrow",()->setDueIn(1)));
+        dates.add(shortcut("In 7 days",()->setDueIn(7)));
+        dates.add(shortcut("Clear",()->setDueIn(0)));
+        orderNotesArea.setRows(3);
+        JPanel schedule=OrderWorkspaceLayout.section("Due date & notes",dates,new JLabel("Order notes"),
+                OrderWorkspaceLayout.grow(new JScrollPane(orderNotesArea)));
+
+        JPanel methods=new JPanel(new GridLayout(1,5,5,0));
         methods.setOpaque(false);
-        methods.add(cashPaymentButton);
-        methods.add(cardPaymentButton);
-        methods.add(chequePaymentButton);
-        methods.add(mmgPaymentButton);
-        methods.add(accountPaymentButton);
-        addField(payment, gbc, 0, "Payment Method:", methods);
-        addField(payment, gbc, 1, "Upfront Amount:", upfrontPaymentField);
-        addField(payment, gbc, 2, "Reference:", paymentReferenceField);
-        addField(payment, gbc, 3, "Deposit Override Reason:", depositOverrideReasonField);
-
-        JPanel center = new JPanel(new BorderLayout(12, 12));
-        center.setOpaque(false);
-        center.add(summary, BorderLayout.NORTH);
-        center.add(payment, BorderLayout.CENTER);
-        panel.add(center, BorderLayout.CENTER);
-
+        for (JToggleButton button : List.of(cashPaymentButton,cardPaymentButton,chequePaymentButton,mmgPaymentButton,accountPaymentButton))
+            methods.add(button);
+        JPanel amounts=new JPanel(new GridLayout(1,3,6,0));
+        amounts.setOpaque(false);
+        amounts.add(depositButton);
+        amounts.add(fullButton);
+        JButton custom=shortcut("Custom",()->{upfrontPaymentField.requestFocusInWindow();upfrontPaymentField.selectAll();});
+        amounts.add(custom);
+        for (JButton b:List.of(depositButton,fullButton))styleButton(b,PANEL_ALT);
+        depositButton.addActionListener(e -> handler.fillPayment(false));
+        fullButton.addActionListener(e -> handler.fillPayment(true));
+        paymentFields.setLayout(new BorderLayout());
+        paymentFields.setOpaque(false);
+        paymentFields.add(OrderWorkspaceLayout.stack(new JLabel("Payment method"),methods,amounts,
+                new JLabel("Upfront amount (G$)"),upfrontPaymentField,referenceLabel,paymentReferenceField,
+                depositOverrideNoticeLabel,reasonLabel,depositOverrideReasonField));
+        balanceDueLabel.setFont(balanceDueLabel.getFont().deriveFont(Font.BOLD,17f));
+        balanceDueLabel.setBorder(new EmptyBorder(10,10,10,10));
+        balanceDueLabel.setOpaque(true);
+        balanceDueLabel.setBackground(DeckersPalette.tileFill(DeckersPalette.PURPLE));
+        balanceDueLabel.setForeground(TEXT);
+        customerSummaryLabel.setVisible(false);
+        // Use surplus height for the review rows without pushing payment off smaller screens.
+        JScrollPane summary=orderSummary();
+        summary.setBorder(BorderFactory.createLineBorder(BORDER));
+        JPanel preview=new JPanel(new BorderLayout()){
+            @Override public Dimension getPreferredSize(){return new Dimension(0,0);}
+            @Override public void doLayout(){
+                summary.setVisible(getHeight()>=88);
+                super.doLayout();
+            }
+        };
+        preview.setOpaque(false);
+        preview.add(summary);
+        JPanel payment=OrderWorkspaceLayout.section("Payment",customerSummaryLabel,OrderWorkspaceLayout.grow(preview),
+                paymentRow(paymentItemCount,paymentBase),
+                paymentRow(new JLabel("Print add-ons"),paymentPrint),adjustmentRow,
+                paymentTotalLabel,paymentMinimumDepositLabel,paymentFields,balanceDueLabel);
         upfrontPaymentField.getDocument().addDocumentListener(simpleDocumentListener(handler.upfrontChanged()));
-        return panel;
+        customerInfoPanel.onCustomerChanged(handler::customerChanged);
+        return new OrderWorkspaceLayout(OrderWorkspaceLayout.stack(customer,OrderWorkspaceLayout.grow(schedule)),
+                payment,.53,970).scrolling();
+    }
+
+    void paymentOptions(boolean reference,boolean belowDeposit,boolean amountEnabled,boolean priced) {
+        referenceLabel.setVisible(reference);
+        paymentReferenceField.setVisible(reference);
+        reasonLabel.setVisible(belowDeposit);
+        depositOverrideReasonField.setVisible(belowDeposit);
+        upfrontPaymentField.setEnabled(amountEnabled);
+        depositButton.setEnabled(amountEnabled && priced);
+        fullButton.setEnabled(amountEnabled && priced);
+    }
+
+    void setStoreExpenseSelected(boolean selected) {
+        customerSummaryLabel.setVisible(selected);
+        customerInfoPanel.setVisible(!selected);
+        paymentFields.setVisible(!selected);
     }
 
     private JPanel buildStepper(Handler handler) {
-        JPanel panel = new JPanel(new GridLayout(1, 4, 8, 0));
+        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
         panel.setBackground(BG);
-        String[] names = {"Lines", "Review", "Customer", "Payment"};
+        String[] names = {"New order", "Review", "Confirm order"};
         ButtonGroup group = new ButtonGroup();
         for (int i = 0; i < names.length; i++) {
             int step = i;
-            JToggleButton button = new JToggleButton((i + 1) + ". " + names[i]);
+            JToggleButton button = new JToggleButton(names[i]);
+            button.setUI(new javax.swing.plaf.basic.BasicToggleButtonUI());
             button.setFocusPainted(false);
             button.setOpaque(true);
             button.setBorder(new EmptyBorder(8, 12, 8, 12));
@@ -534,14 +720,17 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
             stepButtons.add(button);
             panel.add(button);
         }
-        return panel;
+        JPanel top=new JPanel(new BorderLayout());
+        top.setOpaque(false);
+        cartTools.setOpaque(false);
+        top.add(panel);
+        top.add(cartTools,BorderLayout.EAST);
+        return top;
     }
 
     private JPanel buildNavigation(Handler handler) {
-        JButton previousButton = new JButton("Back");
-        JButton nextButton = new JButton("Next");
-        saveOrderButton = new JButton("Create Custom Order");
-        saveAndPrintOrderButton = new JButton("Create & Print Order Slip");
+        saveOrderButton = new JButton("Confirm order");
+        saveAndPrintOrderButton = new JButton("Confirm & print slip");
         JButton clearOrderButton = new JButton("Clear Order");
         JButton holdCartButton = new JButton("Hold Cart");
         JButton resumeCartButton = new JButton("Resume Held Cart");
@@ -550,9 +739,9 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         holdCartButton.addActionListener(e -> handler.holdCart());
         resumeCartButton.addActionListener(e -> handler.resumeCart());
         styleButton(previousButton, PANEL_ALT);
-        styleButton(nextButton, ACCENT_DARK);
-        styleButton(saveOrderButton, TEAL);
-        styleButton(saveAndPrintOrderButton, TEAL);
+        OrdersDesign.style(nextButton,true);
+        styleButton(saveOrderButton, DeckersPalette.PURPLE);
+        styleButton(saveAndPrintOrderButton, DeckersPalette.PURPLE);
         styleButton(clearOrderButton, PANEL_ALT);
         previousButton.addActionListener(e -> moveToStep(currentStep - 1, handler));
         nextButton.addActionListener(e -> moveToStep(currentStep + 1, handler));
@@ -563,16 +752,40 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         clearOrderButton.addActionListener(e -> handler.clearOrder());
 
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        panel.setBackground(BG);
-        panel.setBorder(new EmptyBorder(4, 0, 0, 0));
-        panel.add(clearOrderButton);
-        panel.add(holdCartButton);
-        panel.add(resumeCartButton);
+        panel.setBackground(PANEL);
+        cartTools.add(clearOrderButton);
+        cartTools.add(holdCartButton);
+        cartTools.add(resumeCartButton);
         panel.add(previousButton);
         panel.add(nextButton);
         panel.add(saveOrderButton);
         panel.add(saveAndPrintOrderButton);
-        return panel;
+        amountsFooter.setOpaque(false);
+        amountsFooter.setBorder(new EmptyBorder(0,14,0,14));
+        amountsFooter.add(metric("Items",cartBase),BorderLayout.WEST);
+        amountsFooter.add(metric("Printing",cartPrint),BorderLayout.CENTER);
+        amountsFooter.add(metric("Order total",cartAmount),BorderLayout.EAST);
+        JPanel footer=new JPanel(new BorderLayout());
+        footer.setBackground(PANEL);
+        footer.setBorder(new EmptyBorder(8,4,8,4));
+        footer.add(amountsFooter);
+        footer.add(panel,BorderLayout.EAST);
+        return footer;
+    }
+
+    private JPanel metric(String name,JLabel amount){
+        JPanel metric=new JPanel(new BorderLayout(0,2));metric.setOpaque(false);
+        JLabel label=new JLabel(name);label.setForeground(MUTED);
+        metric.add(label,BorderLayout.NORTH);
+        if(amount!=cartAmount)amount.setFont(amount.getFont().deriveFont(Font.BOLD,15f));
+        metric.add(amount);
+        return metric;
+    }
+
+    private static JPanel paymentRow(JLabel label,JLabel value) {
+        JPanel row=new JPanel(new BorderLayout(10,0));row.setOpaque(false);
+        row.add(label);row.add(value,BorderLayout.EAST);
+        return row;
     }
 
     private void wire(Handler handler, JButton itemLookupButton) {
@@ -594,7 +807,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     }
 
     private void moveToStep(int targetStep, Handler handler) {
-        if (targetStep < 0 || targetStep > 3 || targetStep == currentStep) {
+        if (targetStep < 0 || targetStep > 2 || targetStep == currentStep) {
             updateStepButtons();
             return;
         }
@@ -608,14 +821,59 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         currentStep = targetStep;
         stepLayout.show(stepCards, switch (currentStep) {
             case 1 -> "Review";
-            case 2 -> "Customer";
-            case 3 -> "Payment";
+            case 2 -> "Confirm";
             default -> "Lines";
         });
         updateStepButtons();
     }
 
+    private boolean amending;
+
+    void configureAmendment(String title, JLabel balance, Runnable details, Runnable save, Runnable close) {
+        amending = true;
+        showDetails(true);
+        var editor=(JPanel)entryCards.getComponent(1);
+        ((BorderLayout)editor.getLayout()).getLayoutComponent(BorderLayout.NORTH).setVisible(false);
+        BorderLayout layout = (BorderLayout)getLayout();
+        remove(layout.getLayoutComponent(BorderLayout.NORTH));
+        remove(layout.getLayoutComponent(BorderLayout.SOUTH));
+        pricePendingBox.setVisible(false);
+        storeExpenseBox.setVisible(false);
+        minimumDepositLabel.setVisible(false);
+        JLabel heading = new JLabel(title);
+        heading.setForeground(TEXT);
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD,18f));
+        add(heading,BorderLayout.NORTH);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        actions.setOpaque(false);
+        JButton cancel = new JButton("Close");
+        JButton editDetails = new JButton("Due Date & Notes");
+        JButton commit = new JButton("Save Changes");
+        styleButton(cancel,PANEL_ALT);
+        styleButton(editDetails,PANEL_ALT);
+        styleButton(commit,TEAL);
+        balance.setForeground(TEXT);
+        actions.add(balance);
+        actions.add(editDetails);
+        actions.add(cancel);
+        actions.add(commit);
+        cancel.addActionListener(e -> close.run());
+        editDetails.addActionListener(e -> details.run());
+        commit.addActionListener(e -> save.run());
+        add(actions,BorderLayout.SOUTH);
+        showCartLines();
+    }
+
+    void showCustomerConflict() {
+        moveToStep(2, null);
+        customerInfoPanel.refreshConflictingPhone();
+    }
+
+    boolean scanPending(){return cartScan.pending();}
+
     void showLinesStep() {
+        cartScan.reset();
+        showDetails(false);
         currentStep = 0;
         stepLayout.show(stepCards, "Lines");
         updateStepButtons();
@@ -626,18 +884,22 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
             JToggleButton button = stepButtons.get(i);
             boolean selected = i == currentStep;
             button.setSelected(selected);
-            button.setBackground(selected ? ACCENT : PANEL_ALT);
-            button.setForeground(selected ? Color.WHITE : MUTED);
+            button.setBackground(selected ? DeckersPalette.tileFill(DeckersPalette.PURPLE) : BG);
+            button.setForeground(selected && !DeckersPalette.dark() ? DeckersPalette.PURPLE : TEXT);
             button.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(selected ? new Color(147, 197, 253) : BORDER, selected ? 2 : 1),
-                    new EmptyBorder(selected ? 7 : 8, 12, selected ? 7 : 8, 12)
+                    BorderFactory.createMatteBorder(0,0,3,0,selected ? DeckersPalette.PURPLE : BG),
+                    new EmptyBorder(8, 12, 8, 12)
             ));
         }
         if (saveOrderButton != null) {
-            saveOrderButton.setVisible(currentStep == 3 && !alwaysPrintOrderSlip);
+            saveOrderButton.setVisible(currentStep == 2 && !alwaysPrintOrderSlip);
+            previousButton.setVisible(currentStep>0);
+            amountsFooter.setVisible(currentStep!=2);
+            nextButton.setText(currentStep==0?"Review order":"Continue to confirmation");
+            nextButton.setVisible(currentStep<2);
         }
         if (saveAndPrintOrderButton != null) {
-            saveAndPrintOrderButton.setVisible(currentStep == 3);
+            saveAndPrintOrderButton.setVisible(currentStep == 2);
         }
     }
 
@@ -649,11 +911,16 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     String printAddonDescription() {
         String description = printDescriptionField.getText().trim();
         String colour = printColorField.getText().trim();
-        return colour.isEmpty() ? description
+        String notes = colour.isEmpty() ? description
             : (description.isEmpty() ? "" : description + " | ") + "Colour: " + colour;
+        return printLines.describe(notes);
     }
 
     private void openPrintAddonSheet(Handler handler) {
+        if (handler.fixedQuickPick()) {
+            JOptionPane.showMessageDialog(this,printAddonSummaryLabel.getText(),"Included Print Add-ons",JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         Window owner = SwingUtilities.getWindowAncestor(this);
         JDialog dialog = owner instanceof Frame frame
                 ? new JDialog(frame, "Print Add-ons", true)
@@ -667,19 +934,22 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         form.setBorder(new EmptyBorder(10, 10, 10, 10));
         GridBagConstraints gbc = formGbc();
         JButton addPrintAddonButton = new JButton("Add Print Add-on");
+        JButton editPrintAddonButton = new JButton("Edit Selected...");
         JButton removePrintAddonButton = new JButton("Remove Selected");
         styleButton(addPrintAddonButton, TEAL);
+        styleButton(editPrintAddonButton, PANEL_ALT);
         styleButton(removePrintAddonButton, DANGER);
         addField(form, gbc, 0, "Material:", printMaterialBox);
-        addTrackedField(printAddOnComponents, form, gbc, 1, "Size Preset:", printSizePresetBox);
-        addTrackedField(printAddOnComponents, form, gbc, 2, "Price:", printChargeField);
-        addTrackedField(printLineComponents, form, gbc, 3, "Print Lines:", printLineCountField);
-        printAddOnComponents.addAll(printLineComponents);
-        addTrackedField(printAddOnComponents, form, gbc, 4, "Description:", printDescriptionField);
+        addField(form, gbc, 1, "Size Preset:", printSizePresetBox);
+        addField(form, gbc, 2, customerBatchActive ? "Price per piece:" : "Price:", printChargeField);
+        addField(form, gbc, 3, "Print Lines:", printLineCountField);
+        addField(form, gbc, 4, "", printLines);
+        addField(form, gbc, 5, "Description:", printDescriptionField);
         printColorField.setToolTipText("Print colour, for example White, Gold, or Red and Blue.");
-        addTrackedField(printAddOnComponents, form, gbc, 5, "Colour:", printColorField);
+        addField(form, gbc, 6, "Colour:", printColorField);
+        individualPrintTextBox.setText(itemBatchActive ? "Different names / text per piece (optional)" : "Different names / text per shirt (optional)");
         individualPrintTextBox.setOpaque(false);individualPrintTextBox.setForeground(TEXT);
-        addTrackedField(printAddOnComponents, form, gbc, 6, "Individual text:", individualPrintTextBox);
+        addField(form, gbc, 7, "Individual text:", individualPrintTextBox);
         JPanel buttons = new JPanel(new GridLayout(0, 2, 8, 4));
         buttons.setOpaque(false);
         JButton manual = new JButton("Manual Add-on...");
@@ -688,18 +958,18 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         manual.addActionListener(e -> handler.manualEntry(true));
         buttons.add(manual);
         buttons.add(addPrintAddonButton);
+        buttons.add(editPrintAddonButton);
         buttons.add(removePrintAddonButton);
-        JButton shirtText = new JButton("Names / per-shirt text…");
+        JButton shirtText = new JButton(itemBatchActive ? "Names / per-item text…" : "Names / per-shirt text…");
         styleButton(shirtText, PANEL_ALT);
-        shirtText.setToolTipText("Optional: select an add-on, then enter a name or different text for each shirt.");
+        shirtText.setToolTipText("Select an add-on to enter optional text for each "
+                + (itemBatchActive ? "piece." : "shirt."));
         shirtText.addActionListener(e -> handler.editPrintAddonText());
         buttons.add(shirtText);
         JPanel addOnsPanel = buildPrintAddonsPanel(buttons);
-        JLabel addOnsLabel = addField(form, gbc, 7, "Add-ons:", addOnsPanel);
-        printAddOnComponents.add(addOnsLabel);
-        printAddOnComponents.add(addOnsPanel);
+        addField(form, gbc, 8, "Add-ons:", addOnsPanel);
         gbc.gridx = 1;
-        gbc.gridy = 7;
+        gbc.gridy = 8;
         gbc.weightx = 1;
         gbc.weighty = 1;
         gbc.fill = GridBagConstraints.BOTH;
@@ -709,13 +979,28 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         styleButton(doneButton, ACCENT_DARK);
         doneButton.addActionListener(e -> dialog.dispose());
         addPrintAddonButton.addActionListener(e -> handler.addPrintAddon());
+        editPrintAddonButton.addActionListener(e -> handler.editPrintAddon());
         removePrintAddonButton.addActionListener(e -> handler.removePrintAddon());
+        Runnable updateSelection = () -> {
+            boolean selected = printAddonTable.getSelectedRow() >= 0;
+            editPrintAddonButton.setEnabled(selected);
+            removePrintAddonButton.setEnabled(selected);
+            shirtText.setEnabled(selected);
+        };
+        javax.swing.event.ListSelectionListener selection = e -> updateSelection.run();
+        updateSelection.run();
+        printAddonTable.getSelectionModel().addListSelectionListener(selection);
         dialog.add(form, BorderLayout.CENTER);
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
         footer.setBackground(BG);
         footer.add(doneButton);
         dialog.add(footer, BorderLayout.SOUTH);
-        dialog.setVisible(true);
+        try {
+            dialog.setVisible(true);
+        } finally {
+            printAddonTable.getSelectionModel().removeListSelectionListener(selection);
+            dialog.dispose();
+        }
     }
 
     private JLabel summaryTile(String title, String value, Color accent) {
@@ -738,6 +1023,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     private JToggleButton createPaymentMethodButton(String label, String method, Handler handler) {
         JToggleButton button = new JToggleButton(label);
+        button.setUI(new BasicButtonUI());
         button.setFocusPainted(false);
         button.setOpaque(true);
         button.setBackground(PANEL_ALT);
@@ -767,11 +1053,15 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         return panel;
     }
 
-    private JPanel buildLookupPanel(JButton lookupButton) {
+    private JPanel buildLookupPanel(JButton lookupButton,JButton quickPickButton) {
         JPanel panel = new JPanel(new BorderLayout(8, 0));
         panel.setOpaque(false);
         panel.add(itemLookupField, BorderLayout.CENTER);
-        panel.add(lookupButton, BorderLayout.EAST);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT,4,0));
+        buttons.setOpaque(false);
+        buttons.add(lookupButton);
+        buttons.add(quickPickButton);
+        panel.add(buttons, BorderLayout.EAST);
         return panel;
     }
 
@@ -881,7 +1171,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         balanceDueLabel.setForeground(TEXT);
     }
 
-    private void styleInput(JComponent component) {
+    void styleInput(JComponent component) {
         component.setBackground(FIELD_BG);
         component.setForeground(TEXT);
         component.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BORDER), new EmptyBorder(3, 6, 3, 6)));
@@ -996,17 +1286,59 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     void setEditingLine(boolean editing) {
         addLineButton.setText(editing ? "Update Line" : "Add Line");
+        cancelLineEditButton.setText("Cancel Edit");
         cancelLineEditButton.setVisible(editing);
-        lineQuantityField.setEnabled(!editing);
+        lineQuantityField.setEnabled(!editing || amending);
         lineQuantityField.setText("1");
     }
+
+    void setInventoryBatch(boolean active) {
+        setItemBatch(active, false);
+    }
+
+    void setItemBatch(boolean inventory, boolean customer) {
+        itemBatchActive = inventory || customer;
+        customerBatchActive = customer;
+        singleItemSelectors.forEach(component -> component.setEnabled(!itemBatchActive));
+        inventoryItemButton.setEnabled(!customer);
+        inventoryItemButton.setText(inventory ? "Edit Inventory Selection..." : "Add from Inventory...");
+        editCustomerItemButton.setText(customer ? "Edit Customer Items..." : "Edit Details");
+        if (itemBatchActive) {
+            addLineButton.setText("Add Items");
+            cancelLineEditButton.setText("Cancel Items");
+            cancelLineEditButton.setVisible(true);
+            lineQuantityField.setEnabled(false);
+        }
+    }
+
+    void setEditingSet() {
+        setEditingLine(true);
+        lineQuantityField.setEnabled(false);
+        addLineButton.setText("Update Set");
+    }
     interface Handler {
+        default void closeEditor(){}
+        default void chooseItems(String source){}
+        default OrderCartScan.Result lookupScan(String code)throws Exception{throw new UnsupportedOperationException();}
+        default void addScan(OrderCartScan.Match match){throw new UnsupportedOperationException();}
+        default void editPiece(List<CustomOrders.CartLine> lines){}
+        default void pieceFiles(List<CustomOrders.CartLine> lines){}
+        default void deletePieces(List<CustomOrders.CartLine> lines){}
+        default void replaceCart(List<CustomOrders.CartLine> lines){}
+        default void resize(List<CustomOrders.CartLine> lines,int count){}
+        default void fillPayment(boolean full) {}
+        default void customerChanged() {}
         default void editPrintAddonText() {}
         default void holdCart() {}
         default void resumeCart() {}
         default void pendingPricingChanged() {}
         default void editOrderLine() { }
+        default void editOrderSet() { }
+        default void removeOrderSet() { }
+        default boolean cartSetSelected() { return false; }
         default void cancelLineEdit() { }
+        default void quickPicks() { }
+        default boolean fixedQuickPick() { return false; }
         default void inventoryItem() { }
         default void customerItem() { }
         default void manualEntry(boolean addon) { }
@@ -1018,6 +1350,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         void printPresetChanged();
         Runnable printLineCountChanged();
         void addPrintAddon();
+        default void editPrintAddon() {}
         void removePrintAddon();
         Runnable areaChanged();
         void addPlacement();

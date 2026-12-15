@@ -80,15 +80,18 @@ class QuotationInvoiceDocumentLogoTest {
     void cashTotalRoundsWhileSubtotalKeepsCents() throws Exception {
         var method = ServerQuotationInvoiceDocumentBuilder.class.getDeclaredMethod("appendGridSignatureRows",
                 StringBuilder.class, int.class, String.class, BigDecimal.class,
-                boolean.class, boolean.class, boolean.class, String.class);
+                boolean.class, boolean.class, boolean.class, String.class, BigDecimal.class, BigDecimal.class,
+                BigDecimal.class);
         method.setAccessible(true);
         for (boolean signatures : new boolean[]{true, false}) {
             StringBuilder html = new StringBuilder();
-            method.invoke(null, html, 6, "GRAND TOTAL", new BigDecimal("279000.11"), signatures, false, false, null);
+            method.invoke(null, html, 6, "GRAND TOTAL", new BigDecimal("279000.11"), signatures, false, false,
+                    null, null, null, null);
             assertTrue(html.toString().contains("SUBTOTAL</td><td class='total-amount' colspan='2' style=' padding:6px 8px; border-top:2px solid #111; border-left:2px solid #111; font-size:12px; vertical-align:middle'>$279,000.11</td>"));
             assertTrue(html.toString().contains("GRAND TOTAL</td><td class='total-amount' colspan='2' style=' padding:6px 8px; border-top:2px solid #111; border-left:2px solid #111; font-size:12px; vertical-align:middle'>$279,000</td>"));
             html.setLength(0);
-            method.invoke(null, html, 6, "GRAND TOTAL", new BigDecimal("279000.50"), signatures, false, false, null);
+            method.invoke(null, html, 6, "GRAND TOTAL", new BigDecimal("279000.50"), signatures, false, false,
+                    null, null, null, null);
             assertTrue(html.toString().contains("$279,001</td>"));
         }
     }

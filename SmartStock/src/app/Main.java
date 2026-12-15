@@ -31,6 +31,7 @@ public class Main {
                 + " on " + System.getProperty("os.name", "unknown-os")
                 + " " + System.getProperty("os.version", "")
                 + " (" + System.getProperty("os.arch", "unknown-arch") + ")");
+        if (hasArg(args, "--device-auto-launch") && !DeviceAutoLaunch.shouldOpen()) return;
         if (hasArg(args, "--sync-service")) {
             applyModeArgument(new String[]{"--server"});
             SyncServiceMain.main(args);
@@ -116,6 +117,20 @@ public class Main {
         }, "smartstock-lan-credential-maintenance");
         maintenance.setDaemon(true);
         maintenance.start();
+        if (com.sun.jna.Platform.isWindows() && (mode == DatabaseMode.CLIENT || mode == DatabaseMode.SERVER)) {
+            var support = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task,"smartstock-lan-support");
+                thread.setDaemon(true);
+                return thread;
+            });
+            support.scheduleWithFixedDelay(() -> {
+                try {
+                    if (LanApiClient.isPaired()) services.LanSupportClient.sync();
+                } catch (Exception ignored) {
+                    // The Windows service independently closes access if store authorization is unavailable.
+                }
+            }, 5, 45, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     private static void installStartupDiagnostics() {
@@ -197,6 +212,8 @@ public class Main {
     }
 
     private static void ensureBackgroundSyncForServerMode() {
+        // WelcomeFrame owns Windows startup, including any administrator prompt.
+        if (PostgresRuntimeService.isWindowsRuntime()) return;
         DatabaseConfig config = DatabaseConfig.load();
         if (config.mode() != DatabaseMode.SERVER || config.locationId() == null) {
             return;

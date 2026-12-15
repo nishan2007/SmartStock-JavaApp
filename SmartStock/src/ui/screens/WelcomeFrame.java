@@ -732,7 +732,7 @@ public class WelcomeFrame extends JFrame {
                 }
                 String onlineStatus = checkOnlineDb(config);
                 boolean setupRequired = isInitialSetupRequired(config);
-                if (!setupRequired && config.mode() == DatabaseMode.SERVER) {
+                if (!setupRequired && localStatus.startsWith("Online") && config.mode() == DatabaseMode.SERVER) {
                     try {
                         ServerStoreSetupService.Store store =
                                 ServerStoreSetupService.find(String.valueOf(config.locationId()));
@@ -743,6 +743,7 @@ public class WelcomeFrame extends JFrame {
                     }
                 }
                 boolean firstLoginPending = !setupRequired
+                        && localStatus.startsWith("Online")
                         && config.mode() == DatabaseMode.SERVER
                         && ServerFirstAdministratorService.requiresFirstOnlineLogin();
                 boolean canLogin = !setupRequired
@@ -796,7 +797,9 @@ public class WelcomeFrame extends JFrame {
     }
 
     private void startServerProcesses() {
-        if (DatabaseConfig.load().mode() != DatabaseMode.SERVER) return;
+        DatabaseConfig config = DatabaseConfig.load();
+        if (config.mode() != DatabaseMode.SERVER || systemStatusRefreshInProgress) return;
+        systemStatusRefreshInProgress = true;
         startProcessesBtn.setEnabled(false);
         refreshStatusBtn.setEnabled(false);
         continueBtn.setEnabled(false);
@@ -805,11 +808,15 @@ public class WelcomeFrame extends JFrame {
         new SwingWorker<PostgresRuntimeService.CommandResult, Void>() {
             @Override
             protected PostgresRuntimeService.CommandResult doInBackground() throws Exception {
-                return PostgresRuntimeService.startServerProcesses();
+                PostgresRuntimeService.CommandResult result = PostgresRuntimeService.startServerProcesses();
+                if (!result.success()) return result;
+                String status = awaitServerHealth(config);
+                return new PostgresRuntimeService.CommandResult(status.startsWith("Online"), status);
             }
 
             @Override
             protected void done() {
+                systemStatusRefreshInProgress = false;
                 startProcessesBtn.setEnabled(true);
                 refreshStatusBtn.setEnabled(true);
                 try {
@@ -821,9 +828,7 @@ public class WelcomeFrame extends JFrame {
                         return;
                     }
                     statusLabel.setText("Status: Server processes started. Checking login service...");
-                    Timer verify = new Timer(2_000, e -> refreshSystemStatus());
-                    verify.setRepeats(false);
-                    verify.start();
+                    refreshSystemStatus();
                 } catch (Exception ex) {
                     statusLabel.setText("Status: Server processes could not be started.");
                     JOptionPane.showMessageDialog(WelcomeFrame.this,
@@ -870,31 +875,31 @@ public class WelcomeFrame extends JFrame {
 
     private String startServerDatabaseAndCheck(DatabaseConfig config) {
         String status = checkLocalDb(config);
-        if (status.startsWith("Online")) {
+        if (status.startsWith("Online") || isInitialSetupRequired(config)) {
             return status;
         }
         try {
-            PostgresRuntimeService.CommandResult database = PostgresRuntimeService.startPostgres();
-            if (!database.success()) {
-                return "Offline - " + database.output();
-            }
-            PostgresRuntimeService.startLanService();
-            for (int attempt = 0; attempt < 10; attempt++) {
-                try {
-                    Thread.sleep(1_000L);
-                    LanApiClient.checkHealth();
-                    return "Online";
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return "Offline - Database startup was interrupted";
-                } catch (Exception ignored) {
-                    // PostgreSQL and the LAN service can take a few seconds to accept requests.
-                }
-            }
-            return checkLocalDb(config);
+            PostgresRuntimeService.CommandResult result = PostgresRuntimeService.startConfiguredServer();
+            if (!result.success()) return "Offline - " + result.output();
+            return awaitServerHealth(config);
         } catch (Exception ex) {
             return "Offline - " + getRootCauseMessage(ex);
         }
+    }
+
+    private String awaitServerHealth(DatabaseConfig config) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        String status = checkLocalDb(config);
+        while (!status.startsWith("Online") && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(1_000L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return "Offline - Database startup was interrupted";
+            }
+            status = checkLocalDb(config);
+        }
+        return status;
     }
 
     private String checkOnlineDb(DatabaseConfig config) {

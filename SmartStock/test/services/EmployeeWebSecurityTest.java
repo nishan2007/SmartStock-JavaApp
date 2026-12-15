@@ -41,6 +41,24 @@ class EmployeeWebSecurityTest {
             assertDoesNotThrow(()->EmployeeWebServer.requireRouteAccess(route,Set.of("CUSTOMER_ACCOUNTS")));
         }
     }
+    @Test void overseasWebWritesRequireTheOwningStoreGateway() {
+        assertDoesNotThrow(() -> EmployeeWebServer.requireOverseasPeerDestination(2, 1, 2, 2, false));
+        assertThrows(EmployeeWebServer.WebError.class, () -> EmployeeWebServer.requireOverseasPeerDestination(1, 1, 2, 2, false));
+        assertThrows(EmployeeWebServer.WebError.class, () -> EmployeeWebServer.requireOverseasPeerDestination(2, 1, 2, 1, false));
+        assertThrows(EmployeeWebServer.WebError.class, () -> EmployeeWebServer.requireOverseasPeerDestination(2, 1, 2, 2, true));
+        assertThrows(EmployeeWebServer.WebError.class, () -> EmployeeWebServer.requireOverseasPeerDestination(2, 2, 2, 2, false));
+        assertThrows(EmployeeWebServer.WebError.class, () -> EmployeeWebServer.requireOverseasPeerDestination(null, 1, 2, 2, false));
+    }
+
+    @Test void overseasPeerSignatureBindsStoreTimeAndWorkflow() {
+        String secret = "overseas-test-secret-over-32-characters", body = "{\"target\":2}";
+        String signature = OverseasWebPeer.signature(secret, 1, "1000", body);
+        assertTrue(OverseasWebPeer.verify(secret, 1, "1000", signature, body, 1001));
+        assertFalse(OverseasWebPeer.verify(secret, 3, "1000", signature, body, 1001));
+        assertFalse(OverseasWebPeer.verify(secret, 1, "1000", signature, body, 1121));
+        assertFalse(OverseasWebPeer.verify(secret, 1, "1000", signature, "{\"target\":3}", 1001));
+        assertFalse(OverseasWebPeer.verify(null, 1, "1000", signature, body, 1001));
+    }
     @Test void sessionAndCsrfBoundaries()throws Exception {
         Instant now=Instant.parse("2026-10-20T12:00:00Z");
         assertTrue(EmployeeWebServer.sessionAlive(now.plusSeconds(1),now.plusSeconds(2),now));

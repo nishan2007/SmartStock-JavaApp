@@ -1,6 +1,6 @@
 {
-  // Deployment target only. Fill ORIGINS_JSON with verified registered store
-  // instances and configure ORIGIN_KEYS_JSON as a Worker secret before deploy.
+  // Deployment target only. Explicit ORIGINS_JSON and ORIGIN_KEYS_JSON are for
+  // legacy stores. Managed enrollment uses the private directory binding.
   // Never use the synthetic preview on port 5180 as an origin.
   "name": "smartstock-storefront",
   "account_id": "5a56ab6770eaa3b32509b0594417e9dc",
@@ -10,6 +10,7 @@
   "preview_urls": false,
   "routes": [{"pattern": "www.deckers.gy", "custom_domain": true}, {"pattern": "deckers.gy", "custom_domain": true}, {"pattern":"pic.deckers.gy","custom_domain":true}],
   "durable_objects": {"bindings": [{"name":"STORES","class_name":"StoreCoordinator"},{"name":"CAPTURES","class_name":"StudioCapture"}]},
+  "services": [{"binding":"STOREFRONT_DIRECTORY","service":"smartstock-network-provisioner","entrypoint":"StorefrontDirectory"}],
   "migrations": [{"tag":"v1","new_sqlite_classes":["StoreCoordinator"]},{"tag":"v2-studio-capture","new_sqlite_classes":["StudioCapture"]}],
-  "vars": {"ORIGINS_JSON":"[]", "CANONICAL_HOST":"www.deckers.gy", "REDIRECT_HOST":"deckers.gy", "BROWSE_ONLY":"true", "PHOTO_HOST":"pic.deckers.gy"}
+  "vars": {"ORIGINS_JSON":"[]", "MANAGED_STOREFRONT_ENROLLMENT":"false", "MANAGED_STOREFRONT_SYNC":"false", "CANONICAL_HOST":"www.deckers.gy", "REDIRECT_HOST":"deckers.gy", "BROWSE_ONLY":"true", "PHOTO_HOST":"pic.deckers.gy"}
 }

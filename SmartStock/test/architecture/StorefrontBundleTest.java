@@ -31,7 +31,9 @@ class StorefrontBundleTest {
         assertEquals(assets,manifest.getAsJsonObject("assets").keySet(),"Bundle asset list differs from its manifest.");
         verify(root,manifest.getAsJsonObject("inputs"),true);
         verify(output,manifest.getAsJsonObject("assets"),false);
-        Path packaged=Path.of("target/classes/storefront-web");
+        var packagedManifest=StorefrontBundleTest.class.getClassLoader().getResource("storefront-web/bundle-manifest.json");
+        assertNotNull(packagedManifest,"Packaged website manifest is missing.");
+        Path packaged=Path.of(packagedManifest.toURI()).getParent();
         assertEquals(files(output),files(packaged),"Packaged website contains missing or obsolete files.");
         verify(packaged,manifest.getAsJsonObject("assets"),false);
         assertTrue(assets.contains("index.html"));

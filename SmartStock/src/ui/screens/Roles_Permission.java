@@ -90,7 +90,7 @@ public class Roles_Permission extends JFrame {
     this.gateway = gateway;
     setTitle("Role & Permission Management");
     setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
-    if (navigation) setJMenuBar(AppMenuBar.create(this, "Roles_Permissions"));
+    if (navigation) setJMenuBar(AppMenuBar.create(this, "Roles_Permission"));
     JPanel root = DeckersSwing.panel();
     root.setLayout(new BorderLayout(14, 20));
     root.setBorder(new EmptyBorder(20, 20, 16, 20));
@@ -151,11 +151,7 @@ public class Roles_Permission extends JFrame {
     ThemeManager.applyToWindow(this);
     updateChanges();
     if (navigation) WindowHelper.configurePosWindow(this);
-    if (navigation) styleNavigation(getJMenuBar());
-    if (load) {
-      loadState(null);
-      loadBranding();
-    }
+    if (load) loadState(null);
     discard.setPreferredSize(new Dimension(175, 44));
     review.setPreferredSize(new Dimension(240, 44));
     duplicate.setPreferredSize(new Dimension(170, 40));
@@ -170,121 +166,10 @@ public class Roles_Permission extends JFrame {
                 .getParent()
                 .getParent()
                 .setPreferredSize(new Dimension(root.getWidth() < 1200 ? 170 : 225, 0));
-            resizeNavigation();
             workspace.revalidate();
             SwingUtilities.invokeLater(() -> renderPermissions());
           }
         });
-  }
-
-  private final JLabel companyName = label("Company", 26, true);
-
-  private void loadBranding() {
-    UiTaskRunner.submit(
-        this,
-        "roles.company-branding",
-        () -> {
-          var settings = managers.CompanyCustomizationManager.loadReceiptSettings();
-          return new Branding(
-              settings.companyName(),
-              managers.CompanyCustomizationManager.loadCompanyLogo(settings));
-        },
-        branding -> {
-          companyName.setText(branding.name());
-          companyName.setToolTipText(branding.name());
-          if (branding.logo() != null)
-            companyName.setIcon(
-                new ImageIcon(ui.design.DeckersLogoManager.scaleToFit(branding.logo(), 40, 36)));
-        },
-        ignored -> {});
-  }
-
-  private record Branding(String name, java.awt.image.BufferedImage logo) {}
-
-  void styleNavigation(JMenuBar bar) {
-    if (bar == null || Boolean.TRUE.equals(bar.getClientProperty("SmartStock.rolesNavigation")))
-      return;
-    bar.putClientProperty("SmartStock.rolesNavigation", true);
-    JMenu status = null;
-    for (Component c : bar.getComponents())
-      if (c instanceof JMenu m && "Status".equals(m.getText())) status = m;
-    if (status != null) {
-      for (Component c : bar.getComponents()) {
-        if (c instanceof JMenuItem item && !(item instanceof JMenu)) {
-          bar.remove(c);
-          status.add(item);
-        } else if (c instanceof LoadingStatePanel
-            || (c instanceof JLabel statusLabel
-                && !"DEVELOPER / TEST".equals(statusLabel.getText()))) {
-          bar.remove(c);
-          status.add(c);
-        } else if (c instanceof Box.Filler) bar.remove(c);
-      }
-    }
-    JPanel brand = surface(new BorderLayout(12, 0));
-    brand.setName("rolesCompanyBrand");
-    brand.setBorder(new EmptyBorder(8, 20, 8, 16));
-    brand.add(companyName, BorderLayout.CENTER);
-    brand.add(label("│  SmartStock", 24, false), BorderLayout.EAST);
-    brand.setMaximumSize(new Dimension(340, 56));
-    brand.setPreferredSize(new Dimension(340, 56));
-    bar.add(brand, 0);
-    bar.setUI(new javax.swing.plaf.basic.BasicMenuBarUI());
-    bar.setBackground(DeckersPalette.surface());
-    bar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, DeckersPalette.border()));
-    for (Component c : bar.getComponents())
-      if (c instanceof JMenu menu) {
-        menu.setFont(new Font("SansSerif", Font.PLAIN, 17));
-        menu.setUI(new javax.swing.plaf.basic.BasicMenuUI());
-        menu.setOpaque(true);
-        menu.setBackground(DeckersPalette.surface());
-        menu.setForeground(DeckersPalette.text());
-        menu.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(
-                    0,
-                    0,
-                    3,
-                    0,
-                    "Admin".equals(menu.getText())
-                        ? DeckersPalette.ORANGE
-                        : DeckersPalette.surface()),
-                new EmptyBorder(12, 12, 12, 12)));
-      }
-  }
-
-  private void resizeNavigation() {
-    JMenuBar bar = getJMenuBar();
-    if (bar == null) return;
-    boolean small = getRootPane().getWidth() < 1200;
-    long count = Arrays.stream(bar.getComponents()).filter(c -> c instanceof JMenu).count();
-    for (Component component : bar.getComponents()) {
-      if ("rolesCompanyBrand".equals(component.getName())) {
-        component.setPreferredSize(new Dimension(small ? 250 : count > 7 ? 330 : 400, 56));
-        component.setMaximumSize(new Dimension(small ? 250 : count > 7 ? 330 : 400, 56));
-      }
-      if (component instanceof JMenu menu) {
-        menu.setBorderPainted(true);
-        menu.setFont(
-            new Font(
-                "SansSerif",
-                "Admin".equals(menu.getText()) ? Font.BOLD : Font.PLAIN,
-                small ? 14 : count > 7 ? 18 : 20));
-        menu.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(
-                    0,
-                    0,
-                    3,
-                    0,
-                    "Admin".equals(menu.getText())
-                        ? DeckersPalette.ORANGE
-                        : DeckersPalette.surface()),
-                new EmptyBorder(
-                    12, small ? 8 : count > 7 ? 12 : 30, 12, small ? 8 : count > 7 ? 12 : 30)));
-      }
-    }
-    bar.revalidate();
   }
 
   private JPanel buildRoles() {
@@ -807,7 +692,6 @@ public class Roles_Permission extends JFrame {
           SessionDataCache.invalidate("roles.");
           if (role.name().equalsIgnoreCase(PermissionManager.getCurrentRole()))
             PermissionManager.refreshOpenWindows();
-          styleNavigation(getJMenuBar());
           loadingState.ready(java.time.Instant.now());
           updateChanges();
           renderPermissions();

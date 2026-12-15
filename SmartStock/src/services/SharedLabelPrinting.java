@@ -52,6 +52,8 @@ public final class SharedLabelPrinting {
     public static JsonObject request(String action) {
         JsonObject r = new JsonObject(); r.addProperty("action", action); return r;
     }
+    public static final int MAX_ROWS_PER_JOB = 100;
+
     public static boolean usesSharedPrinter() throws IOException { return HardwareSettingsManager.useSharedLabelPrinter(); }
     public static void submitOrder(BufferedImage image, int count) throws Exception {
         JsonObject payload = request("ORDER"); payload.addProperty("count", count);
@@ -90,7 +92,7 @@ public final class SharedLabelPrinting {
                 throw new IllegalArgumentException("Invalid CT221B label dimensions.");
         }
         JsonArray images = payload.getAsJsonArray("images");
-        if (images == null || images.isEmpty() || images.size() > 100 || ("ORDER".equals(kind) && images.size() != 1)
+        if (images == null || images.isEmpty() || images.size() > MAX_ROWS_PER_JOB || ("ORDER".equals(kind) && images.size() != 1)
                 || payload.toString().length() > 1500000) throw new IllegalArgumentException("Label job is too large. Print a smaller batch.");
         List<BufferedImage> decoded = new ArrayList<>(); long pixels = 0;
         for (JsonElement element : images) {

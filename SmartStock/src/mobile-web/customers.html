@@ -14,6 +14,50 @@
       <span id="accountStatus" class="account-status"></span>
     </div>
   </div>
+  <nav class="customer-tabs" aria-label="Customer account">
+    <button type="button" id="detailsTab" aria-controls="accountOverview" aria-pressed="true">Details</button>
+    <button type="button" id="filesTab" aria-controls="library" aria-pressed="false">Files</button>
+  </nav>
+  <section id="library" class="panel" aria-labelledby="filesTab" hidden>
+    <div class="photo-tools">
+      <button id="choosePortrait" type="button" class="primary">Add profile photo</button>
+      <input id="portraitInput" type="file" accept="image/jpeg,image/png" hidden>
+      <button id="adjustPortrait" type="button" hidden>Adjust framing</button>
+      <button type="button" id="clearPhoto" hidden>Remove photo</button>
+    </div>
+    <div id="fileDrop">
+      <label>Add originals or drop files here · 500 MB each
+        <input id="originals" type="file" multiple accept=".png,.jpg,.jpeg,.gif,.webp,.tif,.tiff,.pdf,.ai,.eps,.svg,.psd,.cdr,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
+      </label>
+      <small>To change the account photo, choose Set as photo on an image below.</small>
+    </div>
+
+    <label>Search files<input id="fileSearch" type="search" placeholder="Filename"></label>
+    <p id="fileStatus" role="status"></p>
+    <button id="retryFile" type="button" hidden>Retry upload</button>
+    <div id="originalList"></div>
+  </section>
+  <dialog id="portraitEditor" aria-labelledby="portraitTitle">
+    <h2 id="portraitTitle">Frame customer photo</h2>
+    <p>Drag each picture to position it. Use the sliders to zoom.</p>
+    <div class="frame-grid">
+      <section><h3>Profile circle</h3>
+        <canvas id="circleView" width="320" height="320" aria-label="Profile photo"></canvas>
+        <label>Zoom<input type="range" min="0.25" max="4" step="0.01" id="circleZoom"></label>
+        <button type="button" id="circleReset">Center profile</button>
+      </section>
+      <section><h3>Loyalty card</h3>
+        <canvas id="cardView" aria-label="Loyalty card photo"></canvas>
+        <label>Zoom<input type="range" min="0.25" max="4" step="0.01" id="cardZoom"></label>
+        <button type="button" id="cardReset">Center card</button>
+      </section>
+    </div>
+    <p id="frameMessage" role="status"></p>
+    <div class="photo-tools"><button id="cancelFrames" type="button">Cancel</button>
+    <button id="saveFrames" class="primary" type="button">Save both frames</button></div>
+  </dialog>
+  <dialog id="filePreview"><form method="dialog"><button>Close</button></form><img alt="File preview" id="previewImage"></dialog>
+  <div id="accountOverview">
   <dl class="customer-balances">
     <div><dt>Credit Limit</dt><dd id="accountLimit"></dd></div>
     <div><dt>Credit Balance</dt><dd id="accountBalance"></dd></div>
@@ -31,6 +75,7 @@
   <p id="historyNotice" role="status"></p>
   <ul id="historyRows" class="history-rows" aria-labelledby="historyHeading"></ul>
   <button id="historyMore" class="more" type="button" hidden>Load more results</button>
+  </div>
 </article></section></main>
 <dialog id="transactionSheet" class="transaction-sheet" aria-labelledby="transactionTitle">
   <div class="transaction-heading">

@@ -1,0 +1,2 @@
+Improves Image Gen availability and permission messages and refreshes the Generate button after requests.
+Pairs with SmartStock 1.1.186. Update the SmartStock server first.

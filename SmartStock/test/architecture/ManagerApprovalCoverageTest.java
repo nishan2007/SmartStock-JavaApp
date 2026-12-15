@@ -76,12 +76,14 @@ final class ManagerApprovalCoverageTest {
         String service = Files.readString(SOURCE.resolve("services/ServerQuotationInvoiceService.java"));
         String quotations = Files.readString(SOURCE.resolve("ui/screens/Quotations.java"));
         String invoices = Files.readString(SOURCE.resolve("ui/screens/Invoices.java"));
+        String quotationDetails = Files.readString(SOURCE.resolve("ui/screens/QuotationDetailPanel.java"));
 
         assertTrue(server.contains("\"SET_CREDIT_LIMIT\",\"Customer Credit Limit Override\""));
         assertTrue(service.contains("remainingAfterPayment"));
         assertTrue(service.contains("CREDIT_LIMIT_OVERRIDE"));
-        assertTrue(quotations.contains("creditOverride(this, financials, payment.amount())"));
-        assertTrue(invoices.contains("Quotations.creditOverride(this, financials, paymentAmount)"));
-        assertTrue(invoices.contains("Quotations.creditOverride(this, financials, payment.amount())"));
+        assertTrue(quotations.contains("creditOverride(owner, financials, payment.amount())"));
+        assertTrue(invoices.contains("Quotations.creditOverride(owner, financials, paymentAmount)"));
+        assertTrue(quotationDetails.contains("Invoices.recordPayment(owner, invoiceId)"));
+        assertTrue(invoices.contains("Quotations.acceptQuotation(this, quotationId, this::refreshAll)"));
     }
 }

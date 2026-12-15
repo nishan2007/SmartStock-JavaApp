@@ -2,15 +2,24 @@
 // Uses the employee gateway's existing authenticated, CSRF-protected transport.
 (() => {
   const host=document.getElementById('overseasOrders');
-  let current=null,permissions=new Set(),lines=[],stores=[],store=0,generation=0,sellers=[];
+  let current=null,permissions=new Set(),lines=[],stores=[],store=0,serverStore=0,generation=0,sellers=[],legacy=false,peerRouting=false;
   const n=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
   const val=(o,k)=>o?.[k]??'';
-  const allowed=p=>permissions.has('OVERSEAS_ORDERS_'+p);
+  const canWrite=()=>serverStore>0&&!legacy&&(store===serverStore||peerRouting);
+  const allowed=p=>canWrite()&&permissions.has('OVERSEAS_ORDERS_'+p);
   const input=(label,value='',type='text')=>{const wrap=n('label',label),field=n('input');field.type=type;field.value=value;wrap.append(field);return {wrap,field};};
   const button=(label,work)=>{const b=n('button',label);b.type='button';b.addEventListener('click',()=>busy(b,work));return b;};
+  function submitSearchOnEnter(field,submit){
+    field.enterKeyHint='search';
+    field.addEventListener('keydown',event=>{
+      if(event.key!=='Enter'||event.isComposing)return;
+      event.preventDefault();submit.click();
+    });
+  }
   async function send(action,body={}) {
-    const data=await api('overseas',{locationId:store,action,...body});
-    if(data.permissions)permissions=new Set(data.permissions);
+    const target=store,recovery=legacy;
+    const data=await api('overseas',{locationId:target,...(recovery?{legacyLocal:true}:{}),action,...body});
+    if(data.permissions&&target===store&&recovery===legacy)permissions=new Set(data.permissions);
     return data;
   }
   function identity(){return current?{id:current.overseas_order_id,revision:current.revision}:{};}
@@ -18,24 +27,56 @@
     const data=await send(action,{...identity(),requestId:crypto.randomUUID(),...body});
     if(data.order){current=data.order;lines=current.lines.map(l=>({...l}));renderEditor(data);}return data;
   }
-  function reset(){generation++;current=null;lines=[];permissions.clear();stores=[];store=0;host.replaceChildren();host.hidden=true;}
+  function reset(){generation++;current=null;lines=[];permissions.clear();stores=[];store=0;serverStore=0;sellers=[];legacy=false;peerRouting=false;host.replaceChildren();host.hidden=true;}
   window.addEventListener('employee-signed-out',reset);
   window.addEventListener('employee-ready',async event=>{
     reset();if(document.body.dataset.workspace!=='overseas'||!event.detail.canOverseas)return;host.hidden=false;stores=event.detail.overseasStores||[];
     if(!stores.length){host.append(n('p','No store is assigned to your account.'));return;}
-    store=Number(stores[0].id);renderShell();try{await list();}catch(e){notice(e.message);}
+    serverStore=Number(event.detail.overseasServerLocationId)||0;
+    peerRouting=event.detail.overseasPeerRouting===true;
+    store=stores.some(s=>Number(s.id)===serverStore)?serverStore:Number(stores[0].id);
+    renderShell();try{await list();}catch(e){notice(e.message);}
   });
   function renderShell(){
     host.replaceChildren();host.append(n('h2','Overseas Orders'),n('p','Prepare quotes here. Payments, printed receipts and customer collection are handled at the store register.'));
     const bar=n('div');bar.className='filters';bar.id='overseasLookup';const select=n('select');select.setAttribute('aria-label','Store');select.title='Choose the Deckers store this order is for';
     stores.forEach(s=>{const o=n('option',s.name);o.value=s.id;select.append(o);});select.value=store;
-    select.addEventListener('change',()=>{store=Number(select.value);current=null;lines=[];document.getElementById('overseasEditor').replaceChildren();list().catch(e=>notice(e.message));});bar.append(select);
-    const search=input('Search customer, phone or order');search.field.id='overseasSearch';bar.append(search.wrap);
+    bar.append(select);
+    const search=input('Search orders by customer, phone or order number');search.field.id='overseasSearch';search.field.maxLength=200;bar.append(search.wrap);
     const filter=n('select');filter.id='overseasFilter';filter.setAttribute('aria-label','Order status');for(const [value,label]of [['ACTIVE','Active orders'],['ALL','All orders'],['UNPAID','Unpaid quotes'],['ARRIVED','Arrived, awaiting collection'],['COMPLETED','Completed']]){const o=n('option',label);o.value=value;filter.append(o);}bar.append(filter);
-    bar.append(button('Search',list),button('New quote',async()=>{if(!allowed('QUOTE'))throw new Error('Quote permission is required.');current=null;lines=[];renderEditor();}));host.append(bar);
+    const create=button('New quote',async()=>{if(!allowed('QUOTE'))throw new Error('Quote permission is required.');current=null;lines=[];renderEditor();});
+    create.id='overseasCreate';create.hidden=true;
+    const storeStatus=n('p');storeStatus.id='overseasStoreStatus';storeStatus.setAttribute('role','status');
+    const recovery=button('Find orders previously saved on this gateway',async()=>{legacy=!legacy;await changeView();});
+    recovery.hidden=store===serverStore;
+    const searchOrders=button('Search',list);
+    submitSearchOnEnter(search.field,searchOrders);
+    bar.append(searchOrders,create,recovery,storeStatus);host.append(bar);
+    async function changeView(){
+      current=null;lines=[];sellers=[];permissions.clear();notice();create.hidden=true;
+      recovery.hidden=store===serverStore;recovery.textContent=legacy?'Return to store orders':'Find orders previously saved on this gateway';
+      document.getElementById('overseasEditor').replaceChildren();
+      document.getElementById('overseasResults').replaceChildren();
+      await list();
+    }
+    select.addEventListener('change',()=>{store=Number(select.value);legacy=false;changeView().catch(e=>notice(e.message));});
     const results=n('div');results.id='overseasResults';const editor=n('div');editor.id='overseasEditor';host.append(results,editor);
   }
-  async function list(){const version=++generation,data=await send('LIST',{search:document.getElementById('overseasSearch').value,filter:document.getElementById('overseasFilter').value});if(version!==generation)return;const results=document.getElementById('overseasResults');results.replaceChildren();if(!data.rows.length)results.append(n('p','No matching orders.'));for(const row of data.rows){const card=n('article');card.className='session';card.append(n('strong',`${row.number} · ${row.customerName}`),n('p',`${row.customerPhone} · ${trackingLabel(row.tracking,row.storeName)} · Total GYD ${row.total} · Paid ${row.paid} · Balance ${row.balance}`),button('Open order',async()=>{const d=await send('DETAIL',{id:row.id});current=d.order;lines=current.lines.map(l=>({...l}));renderEditor(d);}));results.append(card);}}
+  async function list(){
+    const version=++generation,status=document.getElementById('overseasStoreStatus'),create=document.getElementById('overseasCreate');
+    create.hidden=true;
+    if(!legacy&&!canWrite()){
+      status.textContent='This gateway needs an update before it can connect to the selected store.';return;
+    }
+    status.textContent=legacy?'Looking for orders previously saved on this gateway.':`Connecting to ${storeName()}…`;
+    let data;
+    try{data=await send('LIST',{search:document.getElementById('overseasSearch').value,filter:document.getElementById('overseasFilter').value});}
+    catch(e){if(version===generation){status.textContent=`Could not load orders for ${storeName()}.`;throw e;}return;}
+    if(version!==generation)return;
+    status.textContent=legacy?'Previously saved orders on this gateway · Read only':`Connected to ${storeName()}`;
+    create.hidden=!allowed('QUOTE');
+    const results=document.getElementById('overseasResults');results.replaceChildren();if(!data.rows.length)results.append(n('p','No matching orders.'));for(const row of data.rows){const card=n('article');card.className='session';card.append(n('strong',`${row.number} · ${row.customerName}`),n('p',`${row.customerPhone} · ${trackingLabel(row.tracking,row.storeName)} · Total GYD ${row.total} · Paid ${row.paid} · Balance ${row.balance}`),button('Open order',async()=>{const d=await send('DETAIL',{id:row.id});if(version!==generation)return;current=d.order;lines=current.lines.map(l=>({...l}));renderEditor(d);}));results.append(card);}
+  }
   function newLine(){return {digital:false,seller:'',description:'',product_url:'',options:'',quantity:1,unit_price:'0',usd_cost:'',exchange_rate:'',screenshot:'',purchased:0,shipped:0,arrived:0,collected:0};}
   function showWorkspace(open){
     document.getElementById('overseasLookup').hidden=open;
@@ -90,6 +131,7 @@
     if(current.expected_date)editor.append(n('p',`Expected arrival: ${current.expected_date}`));
     if(current.notes)editor.append(n('p',current.notes));
     const actions=n('div');actions.className='overseas-actions';
+    if(allowed('ISSUE')&&current.state==='DRAFT')actions.append(button('Issue saved quote',async()=>mutate('ISSUE',{})));
     if(allowed('QUOTE')&&current.state==='ISSUED')actions.append(button('Edit quote',async()=>renderEditor(detail,true)));
     if(allowed('SHIP')&&current.state==='ISSUED')actions.append(button('Update shipment quantities',async()=>shipment()));editor.append(actions);
     if(detail?.payments?.length){const history=n('details');history.append(n('summary','Payment history'));for(const p of detail.payments)history.append(n('p',`${p.created_at} · ${p.payment_action} GYD ${p.payment_amount} · ${p.payment_method} · ${p.taken_by_name}`));editor.append(history);}
@@ -97,7 +139,7 @@
   }
   function renderWizard(detail,startStep=0){
     const editor=document.getElementById('overseasEditor');editor.replaceChildren();
-    let step=startStep,activeItem=-1,customerId=current?.customer_id??null,dirty=false,saving=false,pendingReads=0;
+    let step=startStep,activeItem=-1,customerId=current?.customer_id??null,dirty=false,saving=false,pendingReads=0,pendingWrite=null;
     const fields={},panels=[],steps=['Customer','Items','Delivery','Review cart'];
     editor.append(button('Back to orders',async()=>{if(saving)return;if(!dirty||confirm('Leave this quote and discard unsaved changes?'))await closeEditor();}));
     editor.append(n('h3',current?.state==='ISSUED'?`Edit ${current.number}`:'Prepare overseas quote'));
@@ -131,11 +173,39 @@
       if(!result.validPhone){notice('Enter a complete Guyana or international phone number.');return false;}
       if(result.reserved&&!(result.customers||[]).some(c=>c.active&&c.customerId===customerId)){show(0);notice('Select the existing customer account for this phone number.');return false;}return true;
     }
-    const customerSearch=input('Find existing customer');panels[0].append(customerSearch.wrap,button('Find customer',async()=>{
-      const data=await send('CUSTOMERS',{search:customerSearch.field.value});const choices=n('div');
-      for(const c of data.customers)choices.append(button(`${c.name} · ${c.phone} · ${c.accountNumber}`,async()=>{selectCustomer(c);choices.remove();}));
-      if(!data.customers.length)choices.append(n('p','No match. A new customer account will be created when this quote is issued.'));panels[0].append(choices);
-    }));
+    const customerSearch=input('Find existing customer');
+    customerSearch.field.maxLength=200;
+    customerSearch.field.placeholder='Name, phone or account number';
+    const customerStatus=n('p');customerStatus.setAttribute('role','status');
+    const choices=n('div');
+    let customerSearchVersion=0;
+    const findCustomer=n('button','Find customer');findCustomer.type='button';
+    findCustomer.addEventListener('click',async()=>{
+      const search=customerSearch.field.value.trim(),version=++customerSearchVersion;
+      notice();
+      findCustomer.disabled=true;
+      choices.replaceChildren();
+      customerStatus.textContent='Searching for customers…';
+      try{
+        const data=await send('CUSTOMERS',{search});
+        if(!choices.isConnected||version!==customerSearchVersion)return;
+        customerStatus.textContent=data.customers.length?'':'No matching customers.';
+        for(const c of data.customers){
+          const label=[c.name,c.phone,c.accountNumber].filter(Boolean).join(' · ');
+          choices.append(button(label,async()=>{selectCustomer(c);choices.replaceChildren();}));
+        }
+      }catch(error){
+        if(choices.isConnected&&version===customerSearchVersion)customerStatus.textContent=error.message||'Could not search for customers. Try again.';
+      }finally{
+        if(version===customerSearchVersion)findCustomer.disabled=false;
+      }
+    });
+    customerSearch.field.addEventListener('input',event=>{
+      event.stopPropagation();
+      customerSearchVersion++;findCustomer.disabled=false;customerStatus.textContent='';choices.replaceChildren();
+    });
+    submitSearchOnEnter(customerSearch.field,findCustomer);
+    panels[0].append(customerSearch.wrap,findCustomer,customerStatus,choices);
     const itemList=n('div'),itemEditor=n('div');panels[1].append(itemList,itemEditor);
     panels[2].append(n('p','Item prices already include shipping. Add an extra shipping charge only if needed; otherwise leave it blank.'));
     const shipping=field('shipping','Extra shipping GYD (optional)','number',panels[2],Number(current?.shipping)?current.shipping:'');shipping.min='0';shipping.step='0.01';
@@ -172,7 +242,7 @@
       });next.hidden=step===1&&activeItem>=0;nav.append(next);}
       else {
         nav.append(button('Save draft',async()=>saveWorkflow(false)));
-        if(!current||current.state==='DRAFT')nav.append(button('Issue quote',async()=>saveWorkflow(true)));
+        if(allowed('ISSUE')&&(!current||current.state==='DRAFT'))nav.append(button('Issue quote',async()=>saveWorkflow(true)));
         else {nav.lastChild.textContent='Save changes';}
       }
     }
@@ -189,14 +259,44 @@
         itemList.append(n('p',`${lines.length} item${lines.length===1?'':'s'} · Items subtotal ${money(lines.reduce((sum,l)=>sum+itemTotal(l),0))}`));return;
       }
       const line=lines[activeItem];itemEditor.append(n('h4',`Item ${activeItem+1}`));
+      const productLink=input('Product link',line.product_url,'url');productLink.field.maxLength=3000;
+      productLink.field.addEventListener('input',()=>{line.product_url=productLink.field.value;});
+      const importStatus=n('p');importStatus.setAttribute('role','status');
+      const optionHint=n('p');optionHint.className='muted';
+      const itemFields={},imageSlot=n('div');
+      const importProduct=button('Import product details',async()=>{
+        const url=productLink.field.value.trim();
+        if(!url){productLink.field.focus();importStatus.textContent='Paste a product link first.';return;}
+        if(!productLink.field.reportValidity())return;
+        optionHint.textContent='';importStatus.textContent='Reading product details…';
+        try{
+          const data=await send('PRODUCT_PREVIEW',{url});
+          if(!productLink.field.isConnected||lines[activeItem]!==line||line.product_url.trim()!==url)return;
+          for(const key of ['description','seller','options']){
+            if(!line[key]?.trim()&&data[key])line[key]=itemFields[key].value=data[key];
+          }
+          if(!line._preview&&!line.screenshot&&data.imageBase64&&['image/jpeg','image/png'].includes(data.imageType)){
+            line._pendingScreenshot=data.imageBase64;line._preview=`data:${data.imageType};base64,${data.imageBase64}`;
+            imageSlot.replaceChildren(photo(line));
+          }
+          optionHint.textContent=data.availableOptions||'';
+          dirty=true;importStatus.textContent='Review the imported details and enter the selling price.';
+        }catch(error){
+          if(productLink.field.isConnected&&line.product_url.trim()===url)importStatus.textContent=error.message||'Could not import this product. You can enter the item manually.';
+        }
+      });
+      productLink.field.addEventListener('input',()=>{importStatus.textContent='';optionHint.textContent='';});
+      submitSearchOnEnter(productLink.field,importProduct);
+      itemEditor.append(productLink.wrap,importProduct,importStatus);
       const digital=input('Digital item (code; no physical delivery)','','checkbox');digital.field.checked=!!line.digital;digital.field.addEventListener('change',()=>{line.digital=digital.field.checked;});itemEditor.append(digital.wrap);
-      for(const [key,label,type]of [['description','Description','text'],['seller','Seller','text'],['product_url','Product link','url'],['options','Size / colour / options','text'],['quantity','Quantity','number'],['unit_price','Price each GYD (shipping included)','number']]){
+      for(const [key,label,type]of [['description','Description','text'],['seller','Seller','text'],['options','Size / colour / options','text'],['quantity','Quantity','number'],['unit_price','Price each GYD (shipping included)','number']]){
         const f=input(label,val(line,key),type);if(['description','quantity','unit_price'].includes(key))f.field.required=true;
         if(type==='number'){f.field.min=key==='quantity'?'1':'0';f.field.max=key==='quantity'?'100000':'';f.field.step=key==='quantity'?'1':'0.01';}
         if(key==='seller'){f.field.maxLength=200;f.field.setAttribute('list','overseasSellers');const choices=n('datalist');choices.id='overseasSellers';fillSellers(choices);itemEditor.append(choices);}
-        f.field.addEventListener('input',()=>{line[key]=f.field.value;dirty=true;});itemEditor.append(f.wrap);
+        itemFields[key]=f.field;
+        f.field.addEventListener('input',()=>{line[key]=f.field.value;dirty=true;});itemEditor.append(f.wrap);if(key==='options')itemEditor.append(optionHint);
       }
-      const image=photo(line);if(image)itemEditor.append(image);
+      const image=photo(line);if(image)imageSlot.append(image);itemEditor.append(imageSlot);
       const screenshot=input('Screenshot PNG / JPEG (under 2 MB)','','file');screenshot.field.accept='image/png,image/jpeg';screenshot.field.addEventListener('change',()=>readScreenshot(screenshot.field.files[0],line).catch(e=>notice(e.message)));itemEditor.append(screenshot.wrap);
       const paste=n('div','Paste a screenshot here (desktop browser)');paste.tabIndex=0;paste.className='empty';paste.addEventListener('paste',e=>{const file=Array.from(e.clipboardData?.items||[]).find(i=>i.type.startsWith('image/'))?.getAsFile();if(file){e.preventDefault();readScreenshot(file,line).catch(error=>notice(error.message));}});itemEditor.append(paste);
       const costs=n('details');costs.append(n('summary','Purchase cost reference (optional)'));
@@ -215,18 +315,46 @@
     }
     function cleanLine(line){const {_preview,_pendingScreenshot,...saved}=line;return saved;}
     function payload(){const order={customer_id:customerId,notes:notes.value,lines:lines.map(cleanLine)};for(const [key,f]of Object.entries(fields))order[key]=f.value;return order;}
+    async function confirmWrite(session){
+      const {action,body,apply}=pendingWrite;
+      try{
+        const result=await send(action,body);
+        if(viewer!==session)return null;
+        pendingWrite=null;apply(result);return result;
+      }catch(e){if(e.status>=400&&e.status<500)pendingWrite=null;throw e;}
+    }
+    function write(session,action,body,apply){
+      pendingWrite={action,body:{...identity(),requestId:crypto.randomUUID(),...body},apply};
+      return confirmWrite(session);
+    }
+    function showSaved(result,issued){
+      lines=current.lines.map(l=>({...l}));dirty=false;renderEditor(result,false,3);
+      if(current.state==='DRAFT')notice(`Draft saved at ${storeName()}. Issue the quote when it is ready for payment.`);
+      else notice(`${current.number} ${issued?'issued':'updated'} at ${storeName()}.${current.state==='ISSUED'?' The store can collect payment.':''}`);
+    }
     async function saveWorkflow(issue){
-      if(saving)return;if(pendingReads)throw new Error('Wait for the screenshot to finish loading.');if(!validateAll()||!await validCustomer())return;
+      if(saving)return;if(pendingReads)throw new Error('Wait for the screenshot to finish loading.');
+      if(pendingWrite?.action!=='ISSUE'&&!validateAll())return;
       saving=true;const session=viewer;const controls=Array.from(editor.querySelectorAll('button,input,textarea'));controls.forEach(c=>{c.disabled=true;});
       try{
-        let result=await send('SAVE',{...identity(),requestId:crypto.randomUUID(),order:payload(),reason:reason.field.value});
-        if(viewer!==session)return;current=result.order;
+        if(pendingWrite){
+          const action=pendingWrite.action,recovered=await confirmWrite(session);
+          if(!recovered)return;
+          if(action==='ISSUE'){showSaved(recovered,true);return;}
+        }
+        if(!await validCustomer()||viewer!==session)return;
+        const save=()=>write(session,'SAVE',{order:payload(),reason:reason.field.value},result=>{current=result.order;});
+        let result=await save();
+        if(!result)return;
         lines=lines.map((line,i)=>({...current.lines[i],...line,line_id:current.lines[i].line_id}));
         let uploaded=false;
-        for(const line of lines)if(line._pendingScreenshot){const result=await send('UPLOAD',{...identity(),requestId:crypto.randomUUID(),base64:line._pendingScreenshot});if(viewer!==session)return;line.screenshot=result.reference;delete line._pendingScreenshot;uploaded=true;}
-        if(uploaded){result=await send('SAVE',{...identity(),requestId:crypto.randomUUID(),order:payload(),reason:reason.field.value});if(viewer!==session)return;current=result.order;}
-        if(issue){result=await send('ISSUE',{...identity(),requestId:crypto.randomUUID()});if(viewer!==session)return;current=result.order;}
-        lines=current.lines.map(l=>({...l}));dirty=false;renderEditor(result,false,3);notice(issue?'Quote issued. The store can now collect payment.':'Quote saved.');
+        for(const line of lines)if(line._pendingScreenshot){
+          const uploadedResult=await write(session,'UPLOAD',{base64:line._pendingScreenshot},result=>{line.screenshot=result.reference;delete line._pendingScreenshot;});
+          if(!uploadedResult)return;uploaded=true;
+        }
+        if(uploaded){result=await save();if(!result)return;}
+        if(issue){result=await write(session,'ISSUE',{},result=>{current=result.order;});if(!result)return;}
+        showSaved(result,issue);
       }finally{saving=false;controls.forEach(c=>{c.disabled=false;});}
     }
     show(startStep);

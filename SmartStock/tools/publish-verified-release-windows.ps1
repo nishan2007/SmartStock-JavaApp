@@ -3,7 +3,10 @@ param(
     [Parameter(Mandatory=$true)][string]$Version,
     [Parameter(Mandatory=$true)][int]$BuildNumber,
     [Parameter(Mandatory=$true)][ValidateSet('update','studio')][string]$Kind,
-    [Parameter(Mandatory=$true)][string]$ReleaseNotes
+    [Parameter(Mandatory=$true)][string]$ReleaseNotes,
+    [string]$AcceptanceFixture,
+    [string]$AcceptanceDirectory,
+    [string]$BuildDirectory
 )
 $ErrorActionPreference='Stop'
 $profilePath=Join-Path $env:USERPROFILE '.smartstock\profiles\production'
@@ -17,7 +20,19 @@ try {
     $publisherBytes=[Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String((Get-Content -Raw -LiteralPath (Join-Path $profilePath 'installer-publish-key.dpapi')).Trim()),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     $env:SUPABASE_SECRET_KEY=[Text.Encoding]::UTF8.GetString($cloudBytes).Trim()
     $env:SMARTSTOCK_INSTALLER_PUBLISH_KEY=[Text.Encoding]::UTF8.GetString($publisherBytes).Trim()
-    & node (Join-Path $PSScriptRoot 'publish-verified-release.mjs') ([IO.Path]::GetFullPath($Artifact)) $Version $BuildNumber.ToString() $Kind ([IO.Path]::GetFullPath($ReleaseNotes))
+    $arguments = @((Join-Path $PSScriptRoot 'publish-verified-release.mjs'),[IO.Path]::GetFullPath($Artifact),
+        $Version,$BuildNumber.ToString(),$Kind,[IO.Path]::GetFullPath($ReleaseNotes))
+    if ($AcceptanceFixture -or $AcceptanceDirectory -or $BuildDirectory) {
+        $options = @{
+            fixture = $AcceptanceFixture
+            runDirectory = $AcceptanceDirectory
+            buildDirectory = $BuildDirectory
+        }
+        # Base64 keeps Windows PowerShell's native argument parser from altering JSON quotes.
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($options | ConvertTo-Json -Compress)))
+        $arguments += $encoded
+    }
+    & node @arguments
     if($LASTEXITCODE -ne 0){throw 'Verified release publishing failed.'}
 }finally{
     $env:SUPABASE_URL=$oldUrl;$env:SUPABASE_SECRET_KEY=$oldKey;$env:SMARTSTOCK_INSTALLER_PUBLISH_KEY=$oldPublisher

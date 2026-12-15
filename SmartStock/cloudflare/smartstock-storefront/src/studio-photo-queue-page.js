@@ -1,11 +1,11 @@
 export const queuePage=String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="manifest" href="/photo.webmanifest"><link rel="apple-touch-icon" href="/photo-icon-180.png"><meta name="theme-color" content="#7133a8"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PICS"><title>SmartStudio · Photo queue</title>
 <style>body{margin:0;background:#f4f3f8;color:#242035;font:17px system-ui}main{max-width:480px;margin:28px auto;padding:24px}h1{font-size:30px}p{line-height:1.5}section{background:white;border-radius:20px;padding:24px;box-shadow:0 8px 32px #24153612}button,.button{display:block;border:0;border-radius:12px;background:#7133a8;color:white;padding:15px;margin:14px 0;text-align:center;font:inherit;cursor:pointer}.secondary{background:#ece5f4;color:#53237e}button,input[type=text]{width:100%;box-sizing:border-box;font:inherit}input[type=text]{padding:12px;border:1px solid #cdc6d5;border-radius:10px;margin-top:8px}button:disabled{opacity:.5}img{width:100%;max-height:340px;object-fit:contain;border-radius:12px}[hidden]{display:none!important}small{color:#625b70}</style>
-<main><small>DECKERS · SMARTSTUDIO</small><h1>Photo queue</h1><section><p id="status" role="status" aria-live="polite">Take pictures for several people, one at a time. Each photo goes to your store's shared queue.</p><label id="storeChoice" hidden>Paired store<select id="stores"></select></label><button id="forget" class="secondary" hidden>Forget this phone pairing</button><div id="activation" hidden><p>Home-screen apps can keep pairing separate from your browser. In SmartStudio, open Photo Queue, choose Pair staff phone, and scan its QR code here or paste its private link.</p><button id="scan">Scan pairing QR code</button><div id="scanner" hidden><video id="scanVideo" autoplay muted playsinline style="width:100%;border-radius:12px"></video><button id="stopScan" class="secondary">Cancel scan</button></div><label for="pairLink">Staff phone pairing link</label><input id="pairLink" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"><button id="activate">Activate this app</button><small>Keep this upload-only pairing link private.</small></div><div id="controls"><label for="name">Name or reference <small>(optional)</small></label><input id="name" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Person 1"><img id="preview" alt="Selected photo" hidden><button id="openCamera">Take photo</button><div id="photoCamera" hidden><video id="photoVideo" autoplay muted playsinline style="width:100%;border-radius:12px"></video><button id="shutter">Capture photo</button><button id="closeCamera" class="secondary">Cancel camera</button></div><div id="lightControls" hidden><label for="photoLight">Photo brightness <output id="lightValue">0 EV</output></label><input id="photoLight" type="range" min="0" max="1.5" step="0.1" value="0" style="width:100%"><small>Adjust until the face looks natural. The saved photo uses this brightness too.</small></div><label class="button secondary">Use phone camera instead<input id="camera" type="file" accept="image/*" capture="environment" hidden></label><label class="button secondary">Choose from Photos<input id="library" type="file" accept="image/*" hidden></label><p><small>For best detail, use the rear camera at 1× in good light. You can also take the picture in the Camera app, then choose it from Photos.</small></p><label><input id="removeBackground" type="checkbox" checked> Remove background after upload</label><button id="send" disabled>Add to queue</button></div></section><p id="count">No photos sent yet.</p><small>No template needs to be open. Staff can select photos on any paired store computer. Photos are deleted 24 hours after upload, whether printed or not. <span id="accessNote">Private upload links last 12 hours. Paired staff phones stay connected until revoked in SmartStudio.</span></small></main>
+<main><small>DECKERS · SMARTSTUDIO</small><h1>Photo queue</h1><section><p id="status" role="status" aria-live="polite">Take a photo or select several from your library to send to your store's shared queue.</p><label id="storeChoice" hidden>Paired store<select id="stores"></select></label><button id="forget" class="secondary" hidden>Forget this phone pairing</button><div id="activation" hidden><p>Home-screen apps can keep pairing separate from your browser. In SmartStudio, open Photo Queue, choose Pair staff phone, and scan its QR code here or paste its private link.</p><button id="scan">Scan pairing QR code</button><div id="scanner" hidden><video id="scanVideo" autoplay muted playsinline style="width:100%;border-radius:12px"></video><button id="stopScan" class="secondary">Cancel scan</button></div><label for="pairLink">Staff phone pairing link</label><input id="pairLink" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"><button id="activate">Activate this app</button><small>Keep this upload-only pairing link private.</small></div><div id="controls"><label for="name">Name or reference <small id="nameHint">(optional)</small></label><input id="name" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Person 1"><img id="preview" alt="Selected photo" hidden><button id="openCamera">Take photo</button><div id="photoCamera" hidden><video id="photoVideo" autoplay muted playsinline style="width:100%;border-radius:12px"></video><button id="shutter">Capture photo</button><button id="closeCamera" class="secondary">Cancel camera</button></div><div id="lightControls" hidden><label for="photoLight">Photo brightness <output id="lightValue">0 EV</output></label><input id="photoLight" type="range" min="0" max="1.5" step="0.1" value="0" style="width:100%"><small>Adjust until the face looks natural. The saved photo uses this brightness too.</small></div><label class="button secondary">Use phone camera instead<input id="camera" type="file" accept="image/*" capture="environment" hidden></label><label class="button secondary">Choose from Photos<input id="library" type="file" accept="image/*" multiple hidden></label><p><small>For best detail, use the rear camera at 1× in good light. You can also take the picture in the Camera app, then choose it from Photos.</small></p><label><input id="removeBackground" type="checkbox" checked> Remove background after upload</label><button id="send" disabled>Add to queue</button></div></section><p id="count">No photos sent yet.</p><small>No template needs to be open. Staff can select photos on any paired store computer. Photos are deleted 24 hours after upload, whether printed or not. <span id="accessNote">Private upload links last 12 hours. Paired staff phones stay connected until revoked in SmartStudio.</span></small></main>
 <script src="/photo-qr.js"></script><script>
 const p=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);
 const $=id=>document.getElementById(id),storageKey='smartstudio.photoPhones.v1';let pairs=[];
 try{pairs=JSON.parse(localStorage.getItem(storageKey)||'[]');if(!Array.isArray(pairs))pairs=[];pairs=pairs.filter(x=>x&&/^[a-f0-9-]{36}$/.test(x.instance)&&/^[A-Za-z0-9_-]{43}$/.test(x.token));}catch{pairs=[];}
-let instance=p.get('instance'),token=p.get('token'),paired=p.get('paired')==='1',file,url,uploadId,uploaded=0,sending=false;
+let instance=p.get('instance'),token=p.get('token'),paired=p.get('paired')==='1',photos=[],previewUrl,uploaded=0,sending=false;
 function savePairs(){try{localStorage.setItem(storageKey,JSON.stringify(pairs));return true;}catch{return false;}}
 let storageFailed=false;
 if(paired&&/^[a-f0-9-]{36}$/.test(instance||'')&&/^[A-Za-z0-9_-]{43}$/.test(token||'')){
@@ -54,13 +54,28 @@ $('forget').hidden=!paired;
 $('forget').onclick=()=>{if(sending||!confirm('Forget this store pairing on this phone? Staff can also revoke it from SmartStudio.'))return;pairs=pairs.filter(x=>x.instance!==instance);savePairs();location.replace(location.pathname);};
 $('storeChoice').hidden=!paired||pairs.length<2;
 for(const pair of pairs){const option=document.createElement('option');option.value=pair.instance;option.textContent=pair.store;option.selected=pair.instance===instance;$('stores').append(option);}
-$('stores').onchange=()=>{if(file&&!confirm('Discard the unsent photo and switch stores?')){$('stores').value=instance;return;}const pair=pairs.find(x=>x.instance===$('stores').value);if(pair){pairs=pairs.filter(x=>x.instance!==pair.instance);pairs.push(pair);savePairs();location.reload();}};
-function choose(e){if(sending)return;file=e.target.files[0];if(!file)return;uploadId=crypto.randomUUID();if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(file);$('preview').src=url;$('preview').hidden=false;$('send').disabled=false;$('status').textContent='Review the photo and name, then add it to the queue.';}
+$('stores').onchange=()=>{if(sending||(photos.length&&!confirm('Discard the unsent selection and switch stores?'))){$('stores').value=instance;return;}const pair=pairs.find(x=>x.instance===$('stores').value);if(pair){pairs=pairs.filter(x=>x.instance!==pair.instance);pairs.push(pair);savePairs();location.reload();}};
+function showSelection(retry=false){
+ const single=photos.length===1;
+ if(previewUrl)URL.revokeObjectURL(previewUrl);
+ previewUrl=single?URL.createObjectURL(photos[0].file):null;
+ $('preview').src=previewUrl||'';
+ $('preview').hidden=!single;
+ $('lightControls').hidden=!single;
+ $('nameHint').textContent=photos.length>1?'(optional, applies to all selected photos)':'(optional)';
+ $('send').disabled=!photos.length;
+ $('send').textContent=retry?(single?'Retry photo':'Retry '+photos.length+' photos'):photos.length>1?'Add '+photos.length+' photos to queue':'Add to queue';
+}
+function choose(files){
+ photos=Array.from(files,file=>({file,uploadId:crypto.randomUUID()}));
+ showSelection();
+ $('status').textContent=photos.length===1?'Review the photo and name, then add it to the queue.':photos.length+' photos selected.';
+}
 // Keep the native picker as an explicit fallback; live capture avoids its dark still processing.
 let photoStream,photoGeneration=0,capturing=false,photoBrightness=0;
 function setPhotoBrightness(value){photoBrightness=Number(value)||0;$('photoLight').value=String(photoBrightness);$('lightValue').textContent=photoBrightness.toFixed(1)+' EV';const filter='brightness('+Math.pow(2,photoBrightness)+')';$('photoVideo').style.filter=filter;$('preview').style.filter=filter;}
 $('photoLight').oninput=e=>{if(!sending)setPhotoBrightness(e.target.value);};
-function stopPhotoCamera(){photoGeneration++;if(photoStream)photoStream.getTracks().forEach(t=>t.stop());photoStream=null;$('photoVideo').srcObject=null;$('photoCamera').hidden=true;$('openCamera').disabled=sending;$('shutter').disabled=false;}
+function stopPhotoCamera(){photoGeneration++;if(photoStream)photoStream.getTracks().forEach(t=>t.stop());photoStream=null;$('photoVideo').srcObject=null;$('photoCamera').hidden=true;$('openCamera').disabled=sending;$('shutter').disabled=false;$('lightControls').hidden=photos.length!==1;}
 $('closeCamera').onclick=stopPhotoCamera;
 window.addEventListener('pagehide',stopPhotoCamera);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopPhotoCamera();});
@@ -86,10 +101,13 @@ $('shutter').onclick=async()=>{
   canvas.width=video.videoWidth;canvas.height=video.videoHeight;const g=canvas.getContext('2d');if(!g)throw Error('Could not capture the photo. Use phone camera instead.');g.drawImage(video,0,0);
   const blob=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',.98));if(!blob)throw Error('Could not capture the photo. Try again.');
   if(generation!==photoGeneration)return;
-  choose({target:{files:[blob]}});stopPhotoCamera();$('status').textContent='Review the face and adjust brightness if needed, then add to the queue.';
+  choose([blob]);stopPhotoCamera();$('status').textContent='Review the face and adjust brightness if needed, then add to the queue.';
  }catch(e){if(generation===photoGeneration)$('status').textContent=e.message;}finally{canvas.width=canvas.height=1;capturing=false;$('shutter').disabled=false;}
 };
-function choosePicker(e){if(sending||capturing)return;stopPhotoCamera();setPhotoBrightness(0);choose(e);$('lightControls').hidden=!file;}
+function choosePicker(e){
+ if(sending||capturing||!e.target.files.length)return;
+ stopPhotoCamera();setPhotoBrightness(0);choose(e.target.files);e.target.value='';
+}
 $('camera').onchange=choosePicker;$('library').onchange=choosePicker;
 // Adapt native still images by dimensions across phone models.
 async function preparePhoto(source,sourceUrl,brightness=0){
@@ -116,9 +134,44 @@ async function preparePhoto(source,sourceUrl,brightness=0){
   }
  }finally{canvas.width=canvas.height=1;}
 }
-$('send').onclick=async()=>{if(!file||sending)return;sending=true;$('send').disabled=true;$('name').disabled=true;$('removeBackground').disabled=true;$('camera').disabled=true;$('library').disabled=true;$('status').textContent='Saving to the store queue…';try{
- stopPhotoCamera();$('photoLight').disabled=true;const blob=await preparePhoto(file,url,photoBrightness);
- const query=new URLSearchParams({instance,uploadId,name:$('name').value.trim(),removeBackground:String($('removeBackground').checked)});const response=await fetch('/shop/studio-photo-queue/upload?'+query,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:AbortSignal.timeout(35000)});const result=await response.json();if(!response.ok){if(response.status===403&&paired){pairs=pairs.filter(x=>x.instance!==instance);savePairs();throw Error('This phone pairing was revoked. Ask staff to pair this phone again in SmartStudio.');}throw Error(result.message||'Photo was not saved. Try again.');}
- uploaded++;$('count').textContent=uploaded+' photo'+(uploaded===1?'':'s')+' saved to the queue.';$('status').textContent=$('removeBackground').checked?'Saved. Background removal is queued at the store. Take the next person’s photo whenever you are ready.':'Saved. Original photo kept. Take the next person’s photo whenever you are ready.';file=null;uploadId=null;setPhotoBrightness(0);$('lightControls').hidden=true;$('name').value='';$('camera').value='';$('library').value='';$('preview').hidden=true;URL.revokeObjectURL(url);url=null;
-}catch(e){$('status').textContent=e.name==='TimeoutError'?'The connection timed out. Retry with this photo selected; it will not be added twice.':e.message;}finally{sending=false;$('photoLight').disabled=false;$('openCamera').disabled=false;$('send').disabled=!file;$('name').disabled=false;$('removeBackground').disabled=false;$('camera').disabled=false;$('library').disabled=false;}};
+async function uploadPhoto(photo,name,removeBackground,brightness){
+ const sourceUrl=URL.createObjectURL(photo.file);
+ let blob;
+ try{blob=await preparePhoto(photo.file,sourceUrl,brightness);}
+ finally{URL.revokeObjectURL(sourceUrl);}
+ const query=new URLSearchParams({instance,uploadId:photo.uploadId,name,removeBackground:String(removeBackground)});
+ const response=await fetch('/shop/studio-photo-queue/upload?'+query,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg'},body:blob,signal:AbortSignal.timeout(35000)});
+ if(response.status===403&&paired){
+  pairs=pairs.filter(x=>x.instance!==instance);savePairs();
+  throw Error('This phone pairing was revoked. Ask staff to pair this phone again in SmartStudio.');
+ }
+ const result=await response.json();
+ if(!response.ok)throw Error(result.message||'Photo was not saved. Try again.');
+}
+$('send').onclick=async()=>{
+ if(!photos.length||sending)return;
+ sending=true;stopPhotoCamera();
+ const controls=['name','removeBackground','camera','library','photoLight','stores','forget'];
+ for(const id of [...controls,'send'])$(id).disabled=true;
+ const total=photos.length,name=$('name').value.trim(),removeBackground=$('removeBackground').checked;
+ if(total>1)setPhotoBrightness(0);
+ let saved=0;
+ try{
+  while(photos.length){
+   $('status').textContent=total===1?'Saving to the store queue…':'Saving photo '+(saved+1)+' of '+total+'…';
+   await uploadPhoto(photos[0],name,removeBackground,photoBrightness);
+   photos.shift();saved++;uploaded++;
+   $('count').textContent=uploaded+' photo'+(uploaded===1?'':'s')+' saved to the queue.';
+  }
+  $('status').textContent=(total===1?'Photo saved.':total+' photos saved.')+(removeBackground?' Background removal is queued at the store.':' Original '+(total===1?'photo kept.':'photos kept.'));
+  setPhotoBrightness(0);$('name').value='';
+ }catch(e){
+  const message=e.name==='TimeoutError'?'The connection timed out. Retry to continue.':e.message;
+  $('status').textContent=total===1?message:saved+' of '+total+' photos saved. '+photos.length+' still selected. '+message;
+ }finally{
+  sending=false;
+  for(const id of [...controls,'openCamera'])$(id).disabled=false;
+  showSelection(photos.length>0);
+ }
+};
 </script></html>`;

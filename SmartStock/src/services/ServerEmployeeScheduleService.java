@@ -21,7 +21,7 @@ import java.util.UUID;
 import java.util.Set;
 
 public final class ServerEmployeeScheduleService {
-    public static final int LUNCH_DURATION_MINUTES = 45;
+    public static final int LUNCH_DURATION_MINUTES = EmployeeScheduleService.LUNCH_DURATION_MINUTES;
     private static final ThreadLocal<RequestContext> REQUEST_CONTEXT = new ThreadLocal<>();
     private static final Object SCHEMA_LOCK = new Object();
     private static volatile boolean schemaReady;
@@ -53,9 +53,10 @@ public final class ServerEmployeeScheduleService {
 
     public record Assignment(int userId, String displayName, String username, LocalDate workDate,
                              LocalTime lunchStartTime, UUID shiftId, String shiftName,
-                             LocalTime shiftStartTime, LocalTime shiftEndTime) {
+                             LocalTime shiftStartTime, LocalTime shiftEndTime, int lunchDurationMinutes,
+                             LocalTime dayFirstLunch, Integer dayMinimumWorking, String workingAtStore) {
         public LocalTime lunchEndTime() {
-            return lunchStartTime == null ? null : lunchStartTime.plusMinutes(LUNCH_DURATION_MINUTES);
+            return lunchStartTime == null ? null : lunchStartTime.plusMinutes(lunchDurationMinutes);
         }
     }
 
@@ -182,20 +183,31 @@ public final class ServerEmployeeScheduleService {
 
     public static Map<LocalDate, List<Assignment>> loadRange(int locationId, LocalDate periodStart,
                                                             LocalDate periodEnd) throws SQLException {
+        try (Connection conn = DB.getConnection()) {
+            return loadRange(conn, locationId, periodStart, periodEnd);
+        }
+    }
+
+    static Map<LocalDate, List<Assignment>> loadRange(Connection conn, int locationId, LocalDate periodStart,
+                                                       LocalDate periodEnd) throws SQLException {
         requireLocationAccess(locationId, false);
         if (periodStart == null || periodEnd == null || periodEnd.isBefore(periodStart)) {
             throw new SQLException("A valid schedule date range is required.");
         }
         String sql = """
-                SELECT s.user_id, s.work_date, s.lunch_start_time, s.shift_id,
+                SELECT s.user_id, s.work_date, s.lunch_start_time, s.lunch_duration_minutes, s.shift_id,
                        s.shift_name_snapshot, s.shift_start_time, s.shift_end_time,
+                       CASE WHEN s.location_id = ? THEN s.day_first_lunch END AS day_first_lunch,
+                       CASE WHEN s.location_id = ? THEN s.day_minimum_working END AS day_minimum_working,
                        COALESCE(NULLIF(TRIM(u.full_name), ''),
                                 NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
                                 u.username) AS display_name,
-                       u.username
+                       u.username,
+                       CASE WHEN s.location_id <> ? THEN work_store.name END AS working_at_store
                 FROM employee_schedule_assignments s
                 JOIN users u ON u.user_id = s.user_id
-                WHERE s.location_id = ? AND s.work_date BETWEEN ? AND ?
+                JOIN locations work_store ON work_store.location_id = s.location_id
+                WHERE (s.location_id = ? OR s.origin_location_id = ?) AND s.work_date BETWEEN ? AND ?
                 ORDER BY s.work_date, s.shift_start_time NULLS LAST,
                          LOWER(COALESCE(NULLIF(TRIM(u.full_name), ''),
                                         NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username))
@@ -204,22 +216,24 @@ public final class ServerEmployeeScheduleService {
         for (LocalDate date = periodStart; !date.isAfter(periodEnd); date = date.plusDays(1)) {
             assignments.put(date, new ArrayList<>());
         }
-        try (Connection conn = DB.getConnection()) {
-            ensureSchema(conn);
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setInt(1, locationId);
-                ps.setDate(2, Date.valueOf(periodStart));
-                ps.setDate(3, Date.valueOf(periodEnd));
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        LocalDate date = rs.getDate("work_date").toLocalDate();
-                        assignments.computeIfAbsent(date, ignored -> new ArrayList<>()).add(new Assignment(
-                                rs.getInt("user_id"), rs.getString("display_name"), rs.getString("username"), date,
-                                toLocalTime(rs, "lunch_start_time"),
-                                rs.getObject("shift_id", UUID.class), rs.getString("shift_name_snapshot"),
-                                toLocalTime(rs, "shift_start_time"), toLocalTime(rs, "shift_end_time")
-                        ));
-                    }
+        ensureSchema(conn);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int parameter = 1; parameter <= 5; parameter++) {
+                ps.setInt(parameter, locationId);
+            }
+            ps.setDate(6, Date.valueOf(periodStart));
+            ps.setDate(7, Date.valueOf(periodEnd));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    LocalDate date = rs.getDate("work_date").toLocalDate();
+                    assignments.get(date).add(new Assignment(
+                            rs.getInt("user_id"), rs.getString("display_name"), rs.getString("username"), date,
+                            toLocalTime(rs, "lunch_start_time"),
+                            rs.getObject("shift_id", UUID.class), rs.getString("shift_name_snapshot"),
+                            toLocalTime(rs, "shift_start_time"), toLocalTime(rs, "shift_end_time"), rs.getInt("lunch_duration_minutes"),
+                            toLocalTime(rs, "day_first_lunch"), rs.getObject("day_minimum_working", Integer.class),
+                            rs.getString("working_at_store")
+                    ));
                 }
             }
         }
@@ -352,7 +366,13 @@ public final class ServerEmployeeScheduleService {
 
     public static void addEmployees(Connection conn, int locationId, LocalDate workDate, List<Employee> employees,
                                     UUID shiftId, LocalTime lunchStartTime) throws SQLException {
+        addEmployees(conn, locationId, workDate, employees, shiftId, lunchStartTime, null);
+    }
+
+    public static void addEmployees(Connection conn, int locationId, LocalDate workDate, List<Employee> employees,
+                                    UUID shiftId, LocalTime lunchStartTime, Integer lunchDurationMinutes) throws SQLException {
         requireLocationAccess(locationId, true);
+        validateLunchDuration(lunchDurationMinutes);
         if (employees == null || employees.isEmpty()) {
             return;
         }
@@ -365,15 +385,18 @@ public final class ServerEmployeeScheduleService {
                     INSERT INTO employee_schedule_assignments (
                         location_id, user_id, work_date, lunch_start_time, shift_id,
                         shift_name_snapshot, shift_start_time, shift_end_time,
-                        created_by_user_id, created_by_name
+                        created_by_user_id, created_by_name, lunch_duration_minutes
                     )
-                    SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?, ?
+                    SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 45)
                     FROM users u
                     WHERE u.user_id = ? AND COALESCE(u.is_active, TRUE) = TRUE
                       AND (EXISTS (SELECT 1 FROM user_locations ul WHERE ul.user_id = u.user_id AND ul.location_id = ?)
                            OR NOT EXISTS (SELECT 1 FROM user_locations any_ul WHERE any_ul.user_id = u.user_id))
+                      AND NOT EXISTS (SELECT 1 FROM employee_schedule_assignments a WHERE a.user_id = u.user_id
+                          AND a.work_date = ? AND a.location_id <> ? AND a.origin_location_id IS NOT NULL)
                     ON CONFLICT (location_id, user_id, work_date)
                     DO UPDATE SET lunch_start_time = EXCLUDED.lunch_start_time,
+                                  lunch_duration_minutes = COALESCE(?, employee_schedule_assignments.lunch_duration_minutes),
                                   shift_id = EXCLUDED.shift_id,
                                   shift_name_snapshot = EXCLUDED.shift_name_snapshot,
                                   shift_start_time = EXCLUDED.shift_start_time,
@@ -391,8 +414,12 @@ public final class ServerEmployeeScheduleService {
                     ps.setTime(6, java.sql.Time.valueOf(shift.startTime()));
                     ps.setTime(7, java.sql.Time.valueOf(shift.endTime()));
                     setCurrentUser(ps, 8, 9);
-                    ps.setInt(10, employee.userId());
-                    ps.setInt(11, locationId);
+                    ps.setObject(10, lunchDurationMinutes, java.sql.Types.INTEGER);
+                    ps.setInt(11, employee.userId());
+                    ps.setInt(12, locationId);
+                    ps.setObject(13, workDate);
+                    ps.setInt(14, locationId);
+                    ps.setObject(15, lunchDurationMinutes, java.sql.Types.INTEGER);
                     ps.addBatch();
                 }
             ps.executeBatch();
@@ -408,7 +435,13 @@ public final class ServerEmployeeScheduleService {
 
     public static void updateAssignment(Connection conn, int locationId, int userId, LocalDate workDate,
                                         UUID shiftId, LocalTime lunchStartTime) throws SQLException {
+        updateAssignment(conn, locationId, userId, workDate, shiftId, lunchStartTime, null);
+    }
+
+    public static void updateAssignment(Connection conn, int locationId, int userId, LocalDate workDate,
+                                        UUID shiftId, LocalTime lunchStartTime, Integer lunchDurationMinutes) throws SQLException {
         requireLocationAccess(locationId, true);
+        validateLunchDuration(lunchDurationMinutes);
         if (lunchStartTime == null) {
             throw new SQLException("A lunch start time is required.");
         }
@@ -417,7 +450,7 @@ public final class ServerEmployeeScheduleService {
         try (PreparedStatement ps = conn.prepareStatement("""
                     UPDATE employee_schedule_assignments
                     SET lunch_start_time = ?, shift_id = ?, shift_name_snapshot = ?,
-                        shift_start_time = ?, shift_end_time = ?
+                        shift_start_time = ?, shift_end_time = ?, lunch_duration_minutes = COALESCE(?, lunch_duration_minutes)
                     WHERE location_id = ? AND user_id = ? AND work_date = ?
                     """)) {
                 ps.setTime(1, java.sql.Time.valueOf(lunchStartTime));
@@ -425,13 +458,30 @@ public final class ServerEmployeeScheduleService {
                 ps.setString(3, shift.name());
                 ps.setTime(4, java.sql.Time.valueOf(shift.startTime()));
                 ps.setTime(5, java.sql.Time.valueOf(shift.endTime()));
-                ps.setInt(6, locationId);
-                ps.setInt(7, userId);
-                ps.setDate(8, Date.valueOf(workDate));
+                ps.setObject(6, lunchDurationMinutes, java.sql.Types.INTEGER);
+                ps.setInt(7, locationId);
+                ps.setInt(8, userId);
+                ps.setDate(9, Date.valueOf(workDate));
                 if (ps.executeUpdate() == 0) {
                     throw new SQLException("This schedule assignment no longer exists.");
                 }
         }
+    }
+
+    static void validateLunchDuration(Integer minutes) throws SQLException {
+        if (minutes != null && minutes != LUNCH_DURATION_MINUTES && minutes != EmployeeScheduleService.SHORT_LUNCH_DURATION_MINUTES) {
+            throw new SQLException("Lunch duration must be 30 or 45 minutes.", "22023");
+        }
+    }
+
+    static Integer requestedLunchDuration(com.google.gson.JsonObject request) throws SQLException {
+        var value = request.get("lunchDurationMinutes");
+        if (value == null || value.isJsonNull()) return null;
+        if (value.isJsonPrimitive()) {
+            if ("30".equals(value.getAsString())) return EmployeeScheduleService.SHORT_LUNCH_DURATION_MINUTES;
+            if ("45".equals(value.getAsString())) return LUNCH_DURATION_MINUTES;
+        }
+        throw new SQLException("Lunch duration must be 30 or 45 minutes.", "22023");
     }
 
     public static Shift saveShift(int locationId, UUID shiftId, String name, LocalTime startTime,
@@ -577,13 +627,24 @@ public final class ServerEmployeeScheduleService {
 
     public static void removeEmployee(int locationId, int userId, LocalDate workDate) throws SQLException {
         try (Connection conn = DB.getConnection()) {
-            removeEmployee(conn, locationId, userId, workDate);
+            conn.setAutoCommit(false);
+            try {
+                removeEmployee(conn, locationId, userId, workDate);
+                conn.commit();
+            } catch (SQLException | RuntimeException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(true);
+            }
         }
     }
 
     public static void removeEmployee(Connection conn, int locationId, int userId, LocalDate workDate) throws SQLException {
         requireLocationAccess(locationId, true);
         ensureSchema(conn);
+        SchedulerWebRevision.lockForWrite(conn);
+        ServerEmployeeAutoScheduleService.replanLunchesAfterRemoval(conn, locationId, userId, workDate);
         ReferenceDataSyncService.recordTombstone(conn, "employee_schedule_assignments", Map.of(
                     "location_id", locationId,
                     "user_id", userId,
@@ -597,6 +658,71 @@ public final class ServerEmployeeScheduleService {
                 ps.setInt(2, userId);
                 ps.setDate(3, Date.valueOf(workDate));
             ps.executeUpdate();
+        }
+    }
+
+    static final class StoreAssignmentConflict extends SQLException {
+        StoreAssignmentConflict(String message) {
+            super(message);
+        }
+    }
+
+    static void assignToStore(Connection conn, int locationId, int destinationId, int userId, LocalDate date)
+            throws SQLException {
+        requireLocationAccess(locationId, true);
+        requireLocationAccess(destinationId, true);
+        requirePermission("SCHEDULE_OTHER_STORES", "schedule employees at another store");
+        if (locationId == destinationId) throw new StoreAssignmentConflict("Choose a different store.");
+        ensureSchema(conn);
+        SchedulerWebRevision.lockForWrite(conn);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM locations WHERE location_id = ?")) {
+            ps.setInt(1, destinationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new StoreAssignmentConflict("The selected store no longer exists.");
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT 1 FROM employee_schedule_assignments
+                WHERE user_id = ? AND work_date = ? AND location_id <> ?
+                """)) {
+            ps.setInt(1, userId);
+            ps.setObject(2, date);
+            ps.setInt(3, locationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) throw new StoreAssignmentConflict("This employee already has a shift at another store that day.");
+            }
+        }
+        try {
+            ServerEmployeeAutoScheduleService.replanLunchesAfterRemoval(conn, locationId, userId, date);
+        } catch (ServerEmployeeAutoScheduleService.LunchReplanConflict e) {
+            throw new ServerEmployeeAutoScheduleService.LunchReplanConflict("The current store", e);
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE employee_schedule_assignments a
+                SET location_id = ?,
+                    origin_location_id = NULLIF(COALESCE(a.origin_location_id, a.location_id), ?),
+                    shift_id = (SELECT s.shift_id FROM employee_schedule_shifts s
+                                WHERE s.location_id = ? AND s.is_active
+                                  AND s.start_time = a.shift_start_time AND s.end_time = a.shift_end_time
+                                ORDER BY (s.shift_name = a.shift_name_snapshot) DESC NULLS LAST,
+                                         s.display_order, s.shift_id LIMIT 1),
+                    day_first_lunch = NULL, day_minimum_working = NULL, lunch_start_time = NULL
+                WHERE a.location_id = ? AND a.user_id = ? AND a.work_date = ?
+                """)) {
+            ps.setInt(1, destinationId);
+            ps.setInt(2, destinationId);
+            ps.setInt(3, destinationId);
+            ps.setInt(4, locationId);
+            ps.setInt(5, userId);
+            ps.setObject(6, date);
+            if (ps.executeUpdate() != 1) throw new StoreAssignmentConflict("This schedule assignment no longer exists.");
+        }
+        ReferenceDataSyncService.recordTombstone(conn, "employee_schedule_assignments", Map.of(
+                "location_id", locationId, "user_id", userId, "work_date", date.toString()));
+        try {
+            ServerEmployeeAutoScheduleService.replanDayLunches(conn, destinationId, date, null);
+        } catch (ServerEmployeeAutoScheduleService.LunchReplanConflict e) {
+            throw new ServerEmployeeAutoScheduleService.LunchReplanConflict("The destination store", e);
         }
     }
 

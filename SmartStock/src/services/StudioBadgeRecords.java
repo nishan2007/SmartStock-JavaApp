@@ -4,15 +4,20 @@ import com.google.gson.*;
 import java.sql.*;
 import java.util.*;
 
-/** Private PostgreSQL history. Every read requires an active administrator. */
+/** Private PostgreSQL history for shared badge templates. */
 final class StudioBadgeRecords {
+    private static final String REPRINT_STUDIO_RECORDS = "REPRINT_STUDIO_RECORDS";
     private static final String PERMIT_NUMBER = "permitNumber";
     static final List<String> PERMIT_FIELDS = List.of("name","village","eyeColor","height","sex",
             "dateOfBirth","issueDate","expiryDate","classes","placeOfIssue");
 
     static void requireAdmin(Connection c,int actor)throws SQLException {
+        if(!isAdmin(c,actor))throw new SecurityException("Sign in as an administrator to open print records.");
+    }
+
+    private static boolean isAdmin(Connection c,int actor)throws SQLException {
         try(var p=c.prepareStatement("SELECT 1 FROM users u JOIN roles r ON r.role_id=u.role_id WHERE u.user_id=? AND u.is_active=TRUE AND UPPER(r.role_name)='ADMIN'")) {
-            p.setInt(1,actor);try(var r=p.executeQuery()){if(!r.next())throw new SecurityException("Sign in as an administrator to open print records.");}
+            p.setInt(1,actor);try(var r=p.executeQuery()){return r.next();}
         }
     }
     static JsonObject execute(Connection c,int store,int actor,JsonObject head,JsonObject request)throws Exception {
@@ -31,7 +36,14 @@ final class StudioBadgeRecords {
             }
             JsonObject result=new JsonObject();result.addProperty("saved",true);return result;
         }
-        requireAdmin(c,actor);
+        if(action.equals("RECORD_UPDATE")) {
+            if(!isAdmin(c,actor))throw new SecurityException("Sign in as an administrator to edit saved badge records.");
+            return update(c,store,template,JsonParser.parseString(head.get("content").getAsString()).getAsJsonObject(),request);
+        }
+        if (!action.equals("RECORD_LIST") && !action.equals("RECORD_GET")) {
+            throw new IllegalArgumentException("Unknown record operation.");
+        }
+        requireRecordRead(c, actor);
         JsonObject result=new JsonObject();
         if(action.equals("RECORD_LIST")) {
             int offset=request.has("offset")?request.get("offset").getAsInt():0;
@@ -42,10 +54,89 @@ final class StudioBadgeRecords {
             }
             result.add("records",rows);return result;
         }
-        if(!action.equals("RECORD_GET"))throw new IllegalArgumentException("Unknown record operation.");
+        boolean includeEditAccess=request.has("includeEditAccess")&&request.get("includeEditAccess").getAsBoolean();
+        boolean canEdit=includeEditAccess&&isAdmin(c,actor);
         try(var p=c.prepareStatement("SELECT payload FROM studio_badge_print_records WHERE location_id=? AND template_id=? AND record_id=?")) {
             p.setInt(1,store);p.setObject(2,template);p.setObject(3,UUID.fromString(request.get("recordId").getAsString()));
-            try(var r=p.executeQuery()){if(!r.next())throw new IllegalArgumentException("Record not found.");return JsonParser.parseString(r.getString(1)).getAsJsonObject();}
+            try(var r=p.executeQuery()){
+                if(!r.next())throw new IllegalArgumentException("Record not found.");
+                var payload=JsonParser.parseString(r.getString(1)).getAsJsonObject();
+                if(includeEditAccess)payload.addProperty("canEdit",canEdit);
+                return payload;
+            }
+        }
+    }
+
+    private static JsonObject update(Connection c,int store,UUID template,JsonObject design,JsonObject request)throws SQLException {
+        UUID id=UUID.fromString(request.get("recordId").getAsString());
+        var expectedFields=request.get("expectedValues");
+        var changedFields=request.get("changes");
+        if(expectedFields==null||!expectedFields.isJsonObject()||changedFields==null||!changedFields.isJsonObject())
+            throw new IllegalArgumentException("Invalid record edit.");
+        JsonObject original=expectedFields.getAsJsonObject();
+        JsonObject changes=changedFields.getAsJsonObject();
+        if(changes.size()==0)
+            throw new IllegalArgumentException("Choose at least one field to correct.");
+
+        var fields=new HashSet<>(original.keySet());
+        for(String side:List.of("elements","backElements")){
+            if(!design.has(side))continue;
+            for(var item:design.getAsJsonArray(side)){
+                var layer=item.getAsJsonObject();
+                if("TEXT".equals(layer.get("type").getAsString())&&layer.has("field"))
+                    fields.add(layer.get("field").getAsString());
+            }
+        }
+        boolean permit=isRidersPermit(design)||original.has(PERMIT_NUMBER);
+        JsonObject updated=original.deepCopy();
+        for(var change:changes.entrySet()){
+            String field=change.getKey();
+            var value=change.getValue();
+            validateValue(field,value);
+            if(PERMIT_NUMBER.equals(field)||!fields.contains(field))
+                throw new IllegalArgumentException("This record field cannot be edited.");
+            if(permit&&PERMIT_FIELDS.contains(field)&&value.getAsString().isBlank())
+                throw new IllegalArgumentException("Complete all permit details.");
+            updated.add(field,value);
+        }
+        if(updated.size()>(permit?65:64))throw new IllegalArgumentException("Too many record fields.");
+
+        try(var p=c.prepareStatement("""
+                UPDATE studio_badge_print_records SET payload=jsonb_set(payload,'{values}',?::jsonb)
+                WHERE location_id=? AND template_id=? AND record_id=? AND payload->'values'=?::jsonb
+                """)){
+            p.setString(1,updated.toString());
+            p.setInt(2,store);
+            p.setObject(3,template);
+            p.setObject(4,id);
+            p.setString(5,original.toString());
+            if(p.executeUpdate()==0)throw new RecordConflict();
+        }
+        var result=new JsonObject();
+        result.add("values",updated);
+        return result;
+    }
+
+    static final class RecordConflict extends RuntimeException {
+        RecordConflict(){super("The saved record changed or is unavailable. Reopen Browse records before editing again.");}
+    }
+
+    private static void requireRecordRead(Connection c, int actor) throws SQLException {
+        try (var statement = c.prepareStatement("""
+                SELECT 1 FROM users u JOIN roles r ON r.role_id = u.role_id
+                WHERE u.user_id = ? AND u.is_active = TRUE
+                  AND (UPPER(r.role_name) = 'ADMIN' OR EXISTS (
+                      SELECT 1 FROM role_permissions rp JOIN permissions p USING (permission_id)
+                      WHERE rp.role_id = u.role_id AND p.permission_key = ?
+                  ))
+                """)) {
+            statement.setInt(1, actor);
+            statement.setString(2, REPRINT_STUDIO_RECORDS);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    throw new SecurityException("Ask a SmartStock administrator to grant View and reprint saved records under SmartStudio permissions.");
+                }
+            }
         }
     }
 
@@ -66,9 +157,15 @@ final class StudioBadgeRecords {
         if(!payload.keySet().equals(Set.of("values","photos")))throw new IllegalArgumentException("Only record details and photos may be retained.");
         var values=payload.getAsJsonObject("values");
         if(values.size()>64||payload.getAsJsonObject("photos").size()>64)throw new IllegalArgumentException("Too many record fields.");
-        for(var entry:values.entrySet())if(!entry.getKey().matches("[A-Za-z][A-Za-z0-9_]{0,39}")||!entry.getValue().isJsonPrimitive()||!entry.getValue().getAsJsonPrimitive().isString()||entry.getValue().getAsString().length()>1000)throw new IllegalArgumentException("Invalid record field.");
+        for(var entry:values.entrySet())validateValue(entry.getKey(),entry.getValue());
         for(var entry:payload.getAsJsonObject("photos").entrySet())validateImage(entry.getValue().getAsJsonObject(),"image");
         return payload;
+    }
+
+    private static void validateValue(String field,JsonElement value){
+        if(!field.matches("[A-Za-z][A-Za-z0-9_]{0,39}")||!value.isJsonPrimitive()
+                ||!value.getAsJsonPrimitive().isString()||value.getAsString().length()>1000)
+            throw new IllegalArgumentException("Invalid record field.");
     }
 
     private static void validatePermitPhoto(JsonObject design,JsonObject photos) {

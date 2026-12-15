@@ -15,11 +15,14 @@ class StudioBadgeRecordsTest {
             assertThrows(IllegalArgumentException.class,()->StudioBadgeRecords.execute(null,1,2,head,request));
         }
     }
-    @Test void everyHistoryReadRejectsNonAdminBeforeQueryingRecords()throws Exception {
+    @Test void everyHistoryReadRejectsAnUnauthorizedUserBeforeQueryingRecords() {
         ResultSet rows=(ResultSet)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{ResultSet.class},(p,m,a)->m.getName().equals("next")?false:null);
-        PreparedStatement statement=(PreparedStatement)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{PreparedStatement.class},(p,m,a)->m.getName().equals("executeQuery")?rows:null);
+        PreparedStatement statement=(PreparedStatement)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{PreparedStatement.class},(p,m,a)->{
+            if(m.getName().equals("setString"))assertEquals("REPRINT_STUDIO_RECORDS",a[1]);
+            return m.getName().equals("executeQuery")?rows:null;
+        });
         Connection connection=(Connection)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{Connection.class},(p,m,a)->{
-            if(m.getName().equals("prepareStatement")){assertTrue(a[0].toString().contains("UPPER(r.role_name)='ADMIN'"));return statement;}return null;
+            if(m.getName().equals("prepareStatement")){assertTrue(a[0].toString().contains("FROM role_permissions rp"));return statement;}return null;
         });
         JsonObject head=new JsonObject();head.addProperty("id",UUID.randomUUID().toString());
         for(String action:new String[]{"RECORD_LIST","RECORD_GET"}){

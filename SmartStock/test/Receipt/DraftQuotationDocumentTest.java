@@ -27,6 +27,12 @@ class DraftQuotationDocumentTest {
             assertTrue(html.contains("2026-12-14"));
             assertTrue(html.contains("GRAND TOTAL"));
             assertEquals(compact, html.contains("data-template='compact'"));
+            String usdHtml = ServerQuotationInvoiceDocumentBuilder.renderDraftQuotation(receipt, "", settings,
+                    "Harbour Supplies", "", "", "2026-12-07", "", lines, new BigDecimal("20"), compact,
+                    new BigDecimal("200"));
+            assertTrue(usdHtml.contains("USD 0.05"));
+            assertTrue(usdHtml.contains("USD 0.10"));
+            assertTrue(usdHtml.contains("GRAND TOTAL"));
         }
     }
 }

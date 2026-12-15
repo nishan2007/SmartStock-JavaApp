@@ -2090,6 +2090,11 @@ CREATE TABLE public.company_customization (
     require_badge_pin_login boolean DEFAULT true NOT NULL,
     scheduler_link_email_enabled boolean DEFAULT false NOT NULL,
     scheduler_link_notification_email text DEFAULT ''::text NOT NULL,
+    display_on_minute integer DEFAULT 420 NOT NULL
+        CONSTRAINT company_customization_display_on_minute_chk CHECK (display_on_minute BETWEEN 0 AND 1439),
+    display_off_minute integer DEFAULT 1050 NOT NULL
+        CONSTRAINT company_customization_display_off_minute_chk
+        CHECK (display_off_minute BETWEEN 0 AND 1439 AND display_off_minute <> display_on_minute),
     badge_template_layout_data text DEFAULT ''::text NOT NULL,
     price_tag_show_company boolean DEFAULT true NOT NULL,
     price_tag_show_sku boolean DEFAULT true NOT NULL,
@@ -3032,8 +3037,8 @@ CREATE TABLE public.custom_orders (
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     sync_uuid uuid DEFAULT gen_random_uuid() NOT NULL,
-    CONSTRAINT custom_orders_amount_paid_chk CHECK (((amount_paid >= (0)::numeric) AND (balance_due >= (0)::numeric))),
-    CONSTRAINT custom_orders_payment_method_chk CHECK (((payment_method IS NULL) OR (payment_method = ANY (ARRAY['CASH'::text, 'CARD'::text, 'CHEQUE'::text, 'MMG'::text, 'ACCOUNT'::text])))),
+    CONSTRAINT custom_orders_payment_balance_chk CHECK (amount_paid >= 0 AND balance_due >= -amount_paid),
+    CONSTRAINT custom_orders_payment_method_chk CHECK (payment_method IN ('CASH','CARD','CHEQUE','MMG','ACCOUNT','STORE_EXPENSE')),
     CONSTRAINT custom_orders_payment_status_chk CHECK ((payment_status = ANY (ARRAY['PAID'::text, 'PARTIAL'::text, 'UNPAID'::text]))),
     CONSTRAINT custom_orders_status_chk CHECK ((status = ANY (ARRAY['NEW'::text, 'ASSIGNED'::text, 'IN_PROGRESS'::text, 'READY'::text, 'COMPLETED'::text, 'DELIVERED'::text, 'CANCELLED'::text])))
 );
@@ -3316,6 +3321,7 @@ CREATE TABLE public.devices (
     allow_persistent_login boolean DEFAULT false NOT NULL,
     auto_logout_enabled boolean DEFAULT false NOT NULL,
     auto_logout_minutes integer DEFAULT 15 NOT NULL,
+    auto_launch_enabled boolean DEFAULT false NOT NULL,
     is_blocked boolean DEFAULT false NOT NULL,
     approved_at timestamp with time zone,
     approved_by_user_id integer,
@@ -3518,7 +3524,11 @@ CREATE TABLE public.employee_schedule_assignments (
     created_by_user_id integer,
     created_by_name text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    lunch_duration_minutes integer DEFAULT 45 NOT NULL CONSTRAINT employee_schedule_lunch_duration_check CHECK (lunch_duration_minutes IN (30, 45)),
+    day_first_lunch time without time zone CONSTRAINT employee_schedule_first_lunch_check CHECK (day_first_lunch BETWEEN TIME '11:30' AND TIME '14:00' AND EXTRACT(MINUTE FROM day_first_lunch)::integer % 15 = 0 AND EXTRACT(SECOND FROM day_first_lunch) = 0),
+    day_minimum_working integer CONSTRAINT employee_schedule_minimum_working_check CHECK (day_minimum_working > 0),
+    origin_location_id integer
 );
 
 
@@ -3684,6 +3694,8 @@ CREATE TABLE public.expenses (
     created_by_name text,
     created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    representative_name text,
+    signature_png bytea,
     CONSTRAINT expenses_amount_chk CHECK ((amount >= (0)::numeric)),
     CONSTRAINT expenses_status_chk CHECK ((status = ANY (ARRAY['PAID'::text, 'UNPAID'::text])))
 );
@@ -9387,6 +9399,7 @@ CREATE INDEX device_sessions_login_time_idx ON public.device_sessions USING btre
 CREATE INDEX devices_api_credential_hash_idx ON public.devices USING btree (api_credential_hash) WHERE (api_credential_hash IS NOT NULL);
 
 
+
 --
 -- Name: devices_installation_id_idx; Type: INDEX; Schema: public; Owner: -
 --
@@ -9483,6 +9496,9 @@ CREATE INDEX employee_schedule_holidays_date_idx ON public.employee_schedule_hol
 --
 
 CREATE INDEX employee_schedule_location_date_idx ON public.employee_schedule_assignments USING btree (location_id, work_date);
+
+CREATE INDEX employee_schedule_origin_date_idx ON public.employee_schedule_assignments (origin_location_id, work_date)
+    WHERE origin_location_id IS NOT NULL;
 
 
 --
@@ -11977,6 +11993,9 @@ ALTER TABLE ONLY public.employee_schedule_assignments
 
 ALTER TABLE ONLY public.employee_schedule_assignments
     ADD CONSTRAINT employee_schedule_assignments_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.locations(location_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.employee_schedule_assignments
+    ADD CONSTRAINT employee_schedule_assignments_origin_location_id_fkey FOREIGN KEY (origin_location_id) REFERENCES public.locations(location_id) ON DELETE SET NULL;
 
 
 --
@@ -14972,6 +14991,12 @@ CREATE TRIGGER customer_phone_ownership_guard BEFORE INSERT OR UPDATE OF phone,c
 ON public.customer_accounts FOR EACH ROW EXECUTE FUNCTION public.enforce_customer_phone_ownership();
 
 -- Local authority and recovery metadata. Never delete retired identities.
+CREATE TABLE IF NOT EXISTS public.customer_credit_holds (
+    customer_uuid uuid PRIMARY KEY,
+    credit_on_hold boolean NOT NULL,
+    updated_at timestamptz NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS public.customer_account_merges (
   source_customer_id integer PRIMARY KEY,
   target_customer_id integer NOT NULL,
@@ -15226,6 +15251,7 @@ CREATE TABLE IF NOT EXISTS public.employee_web_sessions (
  created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
  last_seen_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
  remember_device boolean NOT NULL DEFAULT false,
+ auth_assurance text CHECK (auth_assurance IN ('aal1', 'aal2')),
  revoked_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS employee_web_sessions_device_idx ON public.employee_web_sessions(browser_device_id) WHERE revoked_at IS NULL;
@@ -16419,6 +16445,16 @@ DROP TRIGGER IF EXISTS store_key_events_immutable ON public.store_key_events;
 CREATE TRIGGER store_key_events_immutable BEFORE UPDATE OR DELETE ON public.store_key_events
  FOR EACH ROW EXECUTE FUNCTION public.store_key_events_immutable();
 
+CREATE TABLE IF NOT EXISTS public.store_key_peer_requests (
+    origin_location_id integer NOT NULL,
+    request_id uuid NOT NULL,
+    request_hash text NOT NULL,
+    result jsonb,
+    PRIMARY KEY (origin_location_id, request_id)
+);
+ALTER TABLE public.store_key_peer_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.store_key_peer_requests FROM PUBLIC;
+
 -- Store-owned reusable tags. Public visibility is projected only by StorefrontService.
 CREATE TABLE IF NOT EXISTS public.product_tag_definitions (
     tag_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -16459,3 +16495,251 @@ CREATE UNIQUE INDEX IF NOT EXISTS customer_accounts_expense_location_idx
 ALTER TABLE public.stock_ledger_entries
     ADD COLUMN IF NOT EXISTS expense_checkout_id uuid,
     ADD COLUMN IF NOT EXISTS representative_name text;
+
+ALTER TABLE public.custom_order_items ADD COLUMN IF NOT EXISTS heating_settings jsonb;
+
+ALTER TABLE public.quotations
+    ADD COLUMN IF NOT EXISTS usd_exchange_rate numeric(12,6)
+    CONSTRAINT quotations_usd_exchange_rate_positive CHECK (usd_exchange_rate > 0 AND usd_exchange_rate < 'NaN'::numeric);
+
+ALTER TABLE public.invoices
+    ADD COLUMN IF NOT EXISTS usd_exchange_rate numeric(12,6)
+    CONSTRAINT invoices_usd_exchange_rate_positive CHECK (usd_exchange_rate > 0 AND usd_exchange_rate < 'NaN'::numeric);
+
+CREATE TABLE IF NOT EXISTS public.custom_order_quick_picks (
+    quick_pick_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 200),
+    active boolean NOT NULL DEFAULT true,
+    components jsonb NOT NULL CHECK (jsonb_typeof(components) = 'array' AND jsonb_array_length(components) > 0),
+    print_preset_ids jsonb NOT NULL CHECK (jsonb_typeof(print_preset_ids) = 'array' AND jsonb_array_length(print_preset_ids) > 0)
+);
+
+CREATE INDEX IF NOT EXISTS custom_order_quick_picks_active_name_idx
+    ON public.custom_order_quick_picks (lower(name), quick_pick_id) WHERE active;
+
+ALTER TABLE public.custom_order_lines
+    ADD COLUMN IF NOT EXISTS quick_pick_snapshot jsonb;
+
+CREATE TABLE IF NOT EXISTS public.lan_support_devices (
+    device_id uuid PRIMARY KEY REFERENCES public.devices(device_id) ON DELETE CASCADE,
+    machine_id text NOT NULL UNIQUE,
+    address text,
+    seen_at timestamptz,
+    host_key text,
+    operator_key text,
+    maintenance_device_id uuid REFERENCES public.lan_support_devices(device_id) ON DELETE SET NULL,
+    CHECK (machine_id ~ '^[0-9a-f]{64}$'),
+    CHECK (maintenance_device_id IS DISTINCT FROM device_id)
+);
+CREATE INDEX IF NOT EXISTS lan_support_maintenance_idx
+    ON public.lan_support_devices (maintenance_device_id) WHERE maintenance_device_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.studio_image_gen_sessions (
+    id uuid PRIMARY KEY,
+    location_id integer NOT NULL,
+    user_id integer NOT NULL,
+    title varchar(100) NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS studio_image_gen_owner_idx
+    ON public.studio_image_gen_sessions (location_id, user_id, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS public.studio_image_gen_jobs (
+    id uuid PRIMARY KEY,
+    session_id uuid NOT NULL REFERENCES public.studio_image_gen_sessions(id) ON DELETE CASCADE,
+    prompt text NOT NULL,
+    shape varchar(12) NOT NULL CHECK (shape IN ('SQUARE', 'PORTRAIT', 'LANDSCAPE')),
+    reference_count integer NOT NULL CHECK (reference_count BETWEEN 0 AND 3),
+    status varchar(12) NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELED')),
+    message text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS studio_image_gen_session_jobs_idx
+    ON public.studio_image_gen_jobs (session_id, created_at, id);
+CREATE INDEX IF NOT EXISTS studio_image_gen_active_jobs_idx
+    ON public.studio_image_gen_jobs (status) WHERE status IN ('QUEUED', 'RUNNING');
+
+ALTER TABLE public.custom_orders ADD COLUMN IF NOT EXISTS assigned_store_id integer REFERENCES public.locations(location_id);
+ALTER TABLE public.custom_order_line_deliveries ADD COLUMN IF NOT EXISTS delivery_store_id integer REFERENCES public.locations(location_id);
+
+CREATE INDEX IF NOT EXISTS custom_orders_assigned_store_idx
+    ON public.custom_orders (assigned_store_id, location_id, custom_order_id)
+    WHERE assigned_store_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS custom_order_line_deliveries_store_idx
+    ON public.custom_order_line_deliveries (delivery_store_id) WHERE delivery_store_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_views (
+    origin_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    assigned_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    order_id bigint NOT NULL CHECK (order_id > 0),
+    order_number text NOT NULL,
+    row_data jsonb NOT NULL,
+    snapshot jsonb,
+    snapshot_at timestamptz,
+    synced_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (origin_store_id, assigned_store_id, order_id),
+    CHECK (origin_store_id <> assigned_store_id)
+);
+CREATE INDEX IF NOT EXISTS cross_store_order_views_lookup_idx
+    ON public.cross_store_order_views (assigned_store_id, upper(order_number));
+
+ALTER TABLE public.custom_order_payments
+    ADD COLUMN IF NOT EXISTS payment_store_id integer REFERENCES public.locations(location_id);
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_till_requests (
+    operation_id uuid PRIMARY KEY,
+    local_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    origin_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    order_id bigint NOT NULL,
+    drawer_session_id bigint REFERENCES public.cash_drawer_sessions(cash_drawer_session_id),
+    actor_name text NOT NULL,
+    request jsonb NOT NULL,
+    state text NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','POSTED','COMPLETE','REJECTED')),
+    result jsonb,
+    posted_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cross_store_order_till_one_pending_idx
+    ON public.cross_store_order_till_requests(origin_store_id,order_id)
+    WHERE state IN ('QUEUED','POSTED');
+CREATE INDEX IF NOT EXISTS cross_store_order_till_drawer_idx
+    ON public.cross_store_order_till_requests(drawer_session_id);
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_till_results (
+    operation_id uuid PRIMARY KEY,
+    order_id bigint NOT NULL REFERENCES public.custom_orders(custom_order_id),
+    acting_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    request_sha256 text NOT NULL,
+    result jsonb NOT NULL,
+    acknowledged_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS cross_store_order_till_result_pending_idx
+    ON public.cross_store_order_till_results(order_id) WHERE acknowledged_at IS NULL;
+
+CREATE OR REPLACE FUNCTION public.require_cross_store_order_till_ack()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.cross_store_order_till_results
+               WHERE order_id=OLD.custom_order_id AND acknowledged_at IS NULL) THEN
+        RAISE EXCEPTION 'The other store is still confirming an order transaction. Reload the order before making another change.'
+            USING ERRCODE='22023';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS cross_store_order_till_ack ON public.custom_orders;
+CREATE TRIGGER cross_store_order_till_ack BEFORE UPDATE ON public.custom_orders
+    FOR EACH ROW EXECUTE FUNCTION public.require_cross_store_order_till_ack();
+
+ALTER TABLE public.custom_order_lines
+    ADD COLUMN IF NOT EXISTS stock_source_store_id integer REFERENCES public.locations(location_id);
+CREATE INDEX IF NOT EXISTS custom_order_lines_stock_store_idx
+    ON public.custom_order_lines(stock_source_store_id) WHERE stock_source_store_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_stock_jobs (
+    operation_id uuid PRIMARY KEY,
+    order_id bigint NOT NULL REFERENCES public.custom_orders(custom_order_id),
+    origin_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    target_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    action text NOT NULL CHECK (action IN ('ASSIGN','RESTOCK')),
+    payload jsonb NOT NULL,
+    state text NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','COMPLETE','REJECTED')),
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cross_store_order_stock_assignment_idx
+    ON public.cross_store_order_stock_jobs(order_id) WHERE action='ASSIGN' AND state='QUEUED';
+CREATE INDEX IF NOT EXISTS cross_store_order_stock_pending_idx
+    ON public.cross_store_order_stock_jobs(origin_store_id,created_at) WHERE state='QUEUED';
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_stock_receipts (
+    operation_id uuid PRIMARY KEY,
+    origin_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    body_hash text NOT NULL,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.cross_store_order_stock_allocations (
+    origin_store_id integer NOT NULL REFERENCES public.locations(location_id),
+    order_id bigint NOT NULL,
+    line_id bigint NOT NULL,
+    part_index integer NOT NULL,
+    kind text NOT NULL,
+    item_id bigint NOT NULL,
+    variant_id bigint,
+    quantity integer NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY(origin_store_id,order_id,line_id,part_index)
+);
+
+CREATE OR REPLACE FUNCTION public.require_cross_store_order_ready()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE guarded_order bigint;
+BEGIN
+    guarded_order:=CASE WHEN TG_OP='INSERT' THEN NEW.custom_order_id ELSE OLD.custom_order_id END;
+    IF EXISTS (SELECT 1 FROM public.cross_store_order_stock_jobs
+               WHERE order_id=guarded_order AND action='ASSIGN' AND state='QUEUED') THEN
+        RAISE EXCEPTION 'Stock assignment is pending at the other store. Reload the order before making another change.'
+            USING ERRCODE='22023';
+    END IF;
+    IF TG_TABLE_NAME='custom_order_lines' AND EXISTS (
+            SELECT 1 FROM public.cross_store_order_till_results
+            WHERE order_id=guarded_order AND acknowledged_at IS NULL) THEN
+        RAISE EXCEPTION 'A register transaction is pending at the other store.' USING ERRCODE='22023';
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS cross_store_order_ready ON public.custom_orders;
+CREATE TRIGGER cross_store_order_ready BEFORE UPDATE ON public.custom_orders
+    FOR EACH ROW EXECUTE FUNCTION public.require_cross_store_order_ready();
+DROP TRIGGER IF EXISTS cross_store_order_ready ON public.custom_order_lines;
+CREATE TRIGGER cross_store_order_ready BEFORE INSERT OR UPDATE OR DELETE ON public.custom_order_lines
+    FOR EACH ROW EXECUTE FUNCTION public.require_cross_store_order_ready();
+
+-- Store-local remote transaction approvals.
+CREATE TABLE IF NOT EXISTS public.lan_override_code_keys (
+    location_id integer PRIMARY KEY REFERENCES public.locations(location_id),
+    digest_key text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.lan_override_codes (
+    id uuid PRIMARY KEY,
+    location_id integer NOT NULL REFERENCES public.locations(location_id),
+    issuer_user_id integer NOT NULL REFERENCES public.users(user_id),
+    code_digest text NOT NULL,
+    permissions text[] NOT NULL,
+    reason text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    enter_by timestamptz NOT NULL,
+    claimed_at timestamptz,
+    active_until timestamptz,
+    employee_user_id integer REFERENCES public.users(user_id),
+    device_id uuid,
+    session_id uuid,
+    workflow text,
+    target text,
+    ended_at timestamptz,
+    end_status text,
+    UNIQUE (location_id, code_digest)
+);
+
+CREATE INDEX IF NOT EXISTS lan_override_codes_issuer_idx
+    ON public.lan_override_codes (location_id, issuer_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.lan_override_attempts (
+    device_id uuid PRIMARY KEY,
+    window_start timestamptz NOT NULL,
+    attempts integer NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.lan_override_events (
+    event_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    override_id uuid NOT NULL REFERENCES public.lan_override_codes(id),
+    actor_user_id integer NOT NULL REFERENCES public.users(user_id),
+    event_type text NOT NULL,
+    detail text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS lan_override_events_code_idx
+    ON public.lan_override_events (override_id, event_id);

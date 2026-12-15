@@ -42,6 +42,18 @@ class SharedPublicationLibraryTest {
   assertEquals(2,otherComputer.files().size());assertEquals(2,server.saves);
   publisher.migrate(List.of(first,later),()->true,true);assertEquals(2,server.saves);
  }
+ @Test void sublimationPagesAndBleedReachAnotherComputer()throws Exception{
+  var server=new Server();
+  var first=new SharedPublicationLibrary(root.resolve("sublimation-first"),"SUBLIMATION",server);
+  var second=new SharedPublicationLibrary(root.resolve("sublimation-second"),"SUBLIMATION",server);
+  Publication draft=new Publication();draft.title="Bottle designs";draft.sublimationBleed=3.;
+  draft.pages.get(0).name="Design 1";var newPage=new Publication.Page();newPage.name="Design 2";draft.pages.add(newPage);
+  first.refresh();first.save(draft,null,"",()->true);
+  second.refresh();assertEquals(1,second.files().size());
+  Publication reopened=PublicationFiles.read(Files.readAllBytes(second.files().get(0)));
+  assertEquals(3.,reopened.sublimationBleed);
+  assertEquals(List.of("Design 1","Design 2"),reopened.pages.stream().map(page->page.name).toList());
+ }
  @Test void deletionSendsSelectedRevisionAndRemovesCachedMembership()throws Exception{
   var archive=new Publication();archive.title="Duplicate";archive.template=true;byte[] bytes=PublicationFiles.archive(archive);
   String id=UUID.randomUUID().toString(),hash=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -54,6 +66,50 @@ class SharedPublicationLibraryTest {
    assertEquals("DELETE",action);assertEquals(id,request.get("id").getAsString());assertEquals(hash,request.get("expected").getAsString());assertEquals("sharing-1",request.get("expectedAssignment").getAsString());assertEquals(1,request.get("storageStoreId").getAsInt());deleted[0]=true;result.addProperty("deleted",true);return result;
   });
   library.refresh();assertEquals(1,library.files().size());library.delete(library.files().get(0));assertTrue(deleted[0]);assertTrue(library.files().isEmpty());
+ }
+
+ @Test void oldServerRejectsDesignSpaceBeforeAnyUploadAndExplainsTheRequiredUpdate()throws Exception{
+  var attempts=new ArrayList<String>();
+  var library=new SharedPublicationLibrary(root.resolve("old-server"),"DESIGN_SPACE",request->{
+   attempts.add(request.get("action").getAsString());
+   assertEquals("DESIGN_SPACE",request.get("kind").getAsString());
+   throw new services.LanApiClient.LanApiException("VALIDATION_ERROR","Unknown template category.",false,400);
+  });
+  var draft=new Publication();
+  draft.designSpaceOutput="ACTUAL";
+  draft.mergeRows.add(Map.of("name","Sample person"));
+  var failure=assertThrows(SharedPublicationLibrary.DesignSpaceServerUpdateRequired.class,
+          ()->library.saveJob(draft,null,()->true));
+  assertTrue(failure.getMessage().contains("needs an update"));
+  assertEquals(List.of("LIST"),attempts);
+  assertEquals(List.of(Map.of("name","Sample person")),draft.mergeRows);
+  assertFalse(library.online);
+ }
+
+ @Test void designSpaceKeepsPermissionErrorsDistinctFromServerCompatibilityErrors()throws Exception{
+  var denied=new services.LanApiClient.LanApiException("PERMISSION_DENIED","Store access is required.",false,403);
+  var library=new SharedPublicationLibrary(root.resolve("restricted-store"),"DESIGN_SPACE",request->{throw denied;});
+  assertSame(denied,assertThrows(services.LanApiClient.LanApiException.class,library::jobs));
+ }
+ @Test void designSpaceJobsOpenOnAnotherClientWithoutCachingTheMergeRecords()throws Exception{
+  var server=new Server();
+  var first=new SharedPublicationLibrary(root.resolve("job-first"),"DESIGN_SPACE",server);
+  var second=new SharedPublicationLibrary(root.resolve("job-second"),"DESIGN_SPACE",server);
+  var draft=new Publication();
+  draft.title="Certificates";draft.designSpaceOutput="ACTUAL";
+  draft.mergeColumns.add("name");draft.mergeRows.add(Map.of("name","Amélie"));
+  var saved=first.saveJob(draft,null,()->true);
+  int before=server.reads;
+  var entry=second.jobs().get(0);
+  assertEquals(before,server.reads);
+  assertEquals(saved.revision(),entry.revision());
+  var opened=second.openJob(entry,()->true);
+  assertEquals(draft.mergeRows,opened.mergeRows);
+  assertEquals(draft.designSpaceOutput,opened.designSpaceOutput);
+  assertFalse(Files.exists(second.folder()));
+  assertThrows(IOException.class,()->second.openJob(entry,()->false));
+  server.corrupt=true;
+  assertThrows(IOException.class,()->second.openJob(entry,()->true));
  }
  static class Server implements SharedPublicationLibrary.Transport {
   final Map<String,JsonObject> heads=new LinkedHashMap<>(),uploads=new HashMap<>();final Map<String,byte[]> archives=new HashMap<>();final Map<String,ByteArrayOutputStream> chunks=new HashMap<>();int saves,reads,blocks;boolean fail,corrupt,loseResponse;
@@ -69,7 +125,7 @@ class SharedPublicationLibraryTest {
    var meta=uploads.get(upload);String id=meta.get("id").getAsString(),expected=meta.get("expected").getAsString();
    if(!expected.equals(heads.containsKey(id)?heads.get(id).get("sha256").getAsString():""))throw new IOException("Conflict");
    byte[] bytes=chunks.get(upload).toByteArray();var p=PublicationFiles.read(bytes);PublicationTemplates.requireTemplate(p);
-   out.addProperty("id",id);out.addProperty("name",p.title);out.addProperty("sha256",HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));out.addProperty("contentSha256",PublicationTemplates.fingerprint(p));out.addProperty("size",bytes.length);out.addProperty("backedUp",false);heads.put(id,out.deepCopy());archives.put(id,bytes);saves++;
+   out.addProperty("id",id);out.addProperty("name",p.title);out.addProperty("sha256",HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));out.addProperty("contentSha256",PublicationTemplates.fingerprint(p));out.addProperty("size",bytes.length);out.addProperty("backedUp",false);if("DESIGN_SPACE".equals(r.get("kind").getAsString())){out.addProperty("storageStoreId",1);out.addProperty("ownerStoreName","Skeldon");}heads.put(id,out.deepCopy());archives.put(id,bytes);saves++;
    if(loseResponse){loseResponse=false;throw new IOException("Lost response");}return out;
   }
  }

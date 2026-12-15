@@ -23,6 +23,11 @@ public final class PublicationStoreService {
   public static Object execute(
       Connection c, int location, int user, String action, JsonObject body, boolean templates)
       throws Exception {
+    return execute(c, location, user, action, body, templates, false);
+  }
+
+  static Object execute(Connection c, int location, int user, String action, JsonObject body,
+                        boolean templates, boolean orderArtwork) throws Exception {
     switch (action) {
       case "READ" -> {
         uuid(body, "projectId");
@@ -52,7 +57,7 @@ public final class PublicationStoreService {
       case "BEGIN" -> begin(c, location, user, body);
       case "CHUNK" -> chunk(c, location, user, body);
       case "FINISH" ->
-          finish(c, location, user, UUID.fromString(body.get("uploadId").getAsString()), templates);
+          finish(c, location, user, UUID.fromString(body.get("uploadId").getAsString()), templates, orderArtwork);
       default -> throw new IllegalArgumentException("Unknown publication action.");
     };
   }
@@ -198,7 +203,7 @@ public final class PublicationStoreService {
   }
 
   private static Map<String, Object> finish(
-      Connection c, int location, int user, UUID upload, boolean templates) throws Exception {
+      Connection c, int location, int user, UUID upload, boolean templates, boolean orderArtwork) throws Exception {
     try (var p =
         c.prepareStatement(
             "SELECT project_id,expected_revision,archive FROM publication_uploads WHERE upload_id=?"
@@ -242,6 +247,12 @@ public final class PublicationStoreService {
           }
         } else if (doc.lineId != null)
           throw new IllegalArgumentException("Order line needs an order link.");
+        if (doc.orderId != null && doc.lineId != null && SublimationViewer.hasModel(doc)) {
+          if (!orderArtwork) throw new SecurityException("Custom order artwork permission is required.");
+          var binding = doc.sublimationSurface;
+          if (!SublimationOrderModels.matchesBlank(c, location, doc.orderId, doc.lineId, binding.itemId(), binding.variantId()))
+            throw new IllegalArgumentException("The 3D design must match the order line's item and variant.");
+        }
         String sql =
             revision == 0
                 ? "INSERT INTO"

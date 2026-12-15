@@ -9,6 +9,15 @@ test('origin configuration rejects ambiguous stores, reused identities and unsaf
     assert.throws(()=>configuredOrigins({ORIGINS_JSON:JSON.stringify(list)}));
   assert.deepEqual(configuredOrigins({ORIGINS_JSON:JSON.stringify(origins)}),origins);
 });
+test('customer and Studio origins can switch independently while keeping their registered identities',()=>{
+  const env={ORIGINS_JSON:JSON.stringify(origins),MANAGED_STOREFRONT_ORIGINS:'true'};
+  const [first,second]=configuredOrigins(env);
+  assert.deepEqual(first,{...origins[0],url:'https://store-1-shop.deckers.gy',studioUrl:'https://one.test'});
+  assert.equal(second.instanceId,origins[1].instanceId);
+  assert.equal(second.url,'https://store-2-shop.deckers.gy');
+  const [studioOnly]=configuredOrigins({...env,MANAGED_STOREFRONT_ORIGINS:'false',MANAGED_STUDIO_ORIGINS:'true'});
+  assert.deepEqual(studioOnly,{...origins[0],studioUrl:'https://store-1-support.deckers.gy'});
+});
 test('a healthy server with the wrong registered identity is ineligible',()=>{
   const response={ok:true,version:1,locationId:1,instanceId:instanceId(2)};
   assert.equal(originHealth(origins[0],1,response,1).ok,false);
@@ -22,6 +31,81 @@ test('sync cannot impersonate another origin using its own secret or a retired i
     assert.equal((await worker.fetch(request(id,key),env)).status,403);assert.equal(calls,0);
   }
   assert.equal((await worker.fetch(request(instanceId(1),keys[instanceId(1)]),env)).status,200);assert.ok(calls>0);
+});
+test('first-time stores can synchronize through the private directory without manual origin keys',async()=>{
+  const key='a'.repeat(64),otherKey='b'.repeat(64); let calls=0;
+  const enrolled=[{storeId:1,instanceId:instanceId(1),edgeKey:key},{storeId:2,instanceId:instanceId(2),edgeKey:otherKey}];
+  const env={ORIGINS_JSON:'[]',MANAGED_STOREFRONT_ENROLLMENT:'true',
+    STOREFRONT_DIRECTORY:{async listStorefrontOrigins(){return enrolled;}},
+    STORES:{idFromName:x=>x,get:()=>({fetch:async(request)=>{
+      if(request instanceof Request)return new StoreCoordinator({storage:{}},env).fetch(request);
+      calls++;return Response.json({});
+    }})}};
+  const sync=(id,instance,secret)=>worker.fetch(new Request('https://shop.test/shop/internal/sync?storeId='+id,{
+    method:'POST',headers:{'X-Storefront-Instance':instance,'X-Storefront-Key':secret},
+    body:JSON.stringify({snapshot:{locationId:id},events:[],enrollments:[]})}),env);
+  assert.equal((await sync(1,instanceId(1),otherKey)).status,403);
+  assert.equal(calls,0);
+  assert.equal((await sync(1,instanceId(1),key)).status,200);
+  assert.equal((await sync(2,instanceId(2),otherKey)).status,200);
+  const previous=globalThis.fetch;
+  globalThis.fetch=async(url,init)=>{
+    const endpoint=new URL(url);
+    const storeId=Number(endpoint.hostname.split('-')[1]);
+    const expected=enrolled.find(store=>store.storeId===storeId);
+    assert.equal(endpoint.hostname,`store-${storeId}-shop.deckers.gy`);
+    const headers=new Headers(init.headers);
+    assert.equal(headers.get('X-Storefront-Key'),expected.edgeKey);
+    assert.equal(headers.get('X-Storefront-Instance'),expected.instanceId);
+    if(endpoint.pathname==='/shop/health'){
+      return Response.json({ok:true,version:1,instanceId:expected.instanceId,locationId:storeId});
+    }
+    assert.equal(storeId,2);
+    return new Response('Rosehall storefront');
+  };
+  try{
+    const publicPage=await worker.fetch(new Request('https://shop.test/shop/?storeId=2'),env);
+    assert.equal(await publicPage.text(),'Rosehall storefront');
+    assert.equal(publicPage.headers.get('X-Storefront-Key'),null);
+  }finally{globalThis.fetch=previous;}
+  enrolled[0]={storeId:1,instanceId:instanceId(3),edgeKey:'c'.repeat(64)};
+  assert.equal((await sync(1,instanceId(1),key)).status,403);
+});
+test('browse-only pilot sync keeps new stores off public and existing-store routes',async()=>{
+  const key='b'.repeat(64),legacyKey=JSON.parse(originSecrets)[instanceId(1)];
+  const saved=new Map();
+  let directoryReads=0;
+  const env={BROWSE_ONLY:'true',MANAGED_STOREFRONT_SYNC:'true',MANAGED_STOREFRONT_ENROLLMENT:'false',
+    ORIGINS_JSON:JSON.stringify([origins[0]]),ORIGIN_KEYS_JSON:originSecrets,
+    STOREFRONT_DIRECTORY:{async listStorefrontOrigins(){directoryReads++;return [{storeId:2,instanceId:instanceId(2),edgeKey:key}];}},
+    STORES:{idFromName:id=>id,get:id=>({fetch:async(request,init)=>{
+      if(request instanceof Request)return new StoreCoordinator({storage:{}},env).fetch(request);
+      if(new URL(request).pathname==='/snapshot'){
+        saved.set(id,JSON.parse(init.body));
+        return Response.json({ok:true});
+      }
+      const snapshot=saved.get(id);
+      return Response.json({snapshot,store:snapshot?.store});
+    }})}};
+  const sync=(id,secret,events=[])=>worker.fetch(new Request('https://shop.test/shop/internal/sync?storeId='+id,{
+    method:'POST',headers:{'X-Storefront-Instance':instanceId(id),'X-Storefront-Key':secret},
+    body:JSON.stringify({snapshot:{locationId:id,store:{id},products:[]},events,enrollments:[]})}),env);
+  assert.equal((await sync(2,legacyKey)).status,403);
+  assert.equal((await sync(2,key,[{}])).status,409);
+  const pilot=await sync(2,key);
+  assert.equal(pilot.status,200);
+  assert.deepEqual((await pilot.json()).snapshots.map(row=>row.locationId),[2]);
+  const readsAfterPilot=directoryReads;
+  const legacy=await sync(1,legacyKey);
+  assert.equal(legacy.status,200);
+  assert.deepEqual((await legacy.json()).snapshots.map(row=>row.locationId),[1]);
+  const list=await worker.fetch(new Request('https://shop.test/shop/api/v1/stores'),env);
+  assert.deepEqual((await list.json()).stores,[{id:1}]);
+  const catalog=await worker.fetch(new Request('https://shop.test/shop/api/v1/catalog?storeId=2'),env);
+  assert.equal(catalog.status,400);
+  assert.equal(directoryReads,readsAfterPilot);
+  env.BROWSE_ONLY='false';
+  assert.equal((await sync(2,key)).status,403);
 });
 test('browse-only sync rejects customer data and returns public snapshots only',async()=>{
   const key=JSON.parse(originSecrets)[instanceId(1)];let calls=0,stored;

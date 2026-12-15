@@ -9,6 +9,72 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class MobileDeviceServiceTest {
+    @Test void companyApprovalReflectsAppChangesAndRevocationWithoutCopyingTheDevice()throws Exception {
+        try(Store authority=new Store();Store branch=new Store()) {
+            String credential=LanSecurity.randomToken();
+            UUID device=MobileDeviceService.redeemPairing(authority.c,
+                    issue(authority,request("Company browser","ORDERS")),credential);
+            assertEquals(device,MobileDeviceService.companyApproval(authority.c,credential).deviceId());
+            assertThrows(MobileDeviceService.Denied.class,()->MobileDeviceService.identity(branch.c,credential));
+
+            JsonObject update=request("Company browser","INVENTORY");
+            update.addProperty("deviceId",device.toString());update.addProperty("revision",1);
+            MobileDeviceService.update(authority.c,1,update);
+            CompanyDeviceApproval changed=MobileDeviceService.companyApproval(authority.c,credential);
+            changed.requireAny(List.of("INVENTORY"));
+            assertThrows(MobileDeviceService.Denied.class,()->changed.requireAny(List.of("ORDERS")));
+
+            update.addProperty("revision",2);update.addProperty("revoke",true);
+            MobileDeviceService.update(authority.c,1,update);
+            assertEquals("DEVICE_REVOKED",assertThrows(MobileDeviceService.Denied.class,
+                    ()->MobileDeviceService.companyApproval(authority.c,credential)).code);
+        }
+    }
+    @Test void companySessionProofMustMatchTheActiveEmployeeAndApprovedBrowser()throws Exception {
+        try(Store store=new Store()) {
+            UUID authId=UUID.randomUUID(),browserId=UUID.randomUUID();
+            String credential=LanSecurity.randomToken(),session=LanSecurity.sha256(LanSecurity.randomToken());
+            try(var s=store.c.createStatement()) {
+                s.execute("ALTER TABLE users ADD COLUMN auth_user_id uuid");
+                s.execute("CREATE TABLE employee_web_devices(device_id uuid PRIMARY KEY,browser_hash text,revoked_at timestamptz)");
+                s.execute("CREATE TABLE employee_web_sessions(session_hash text,browser_device_id uuid,user_id int,auth_user_id uuid,revoked_at timestamptz,remember_device boolean,expires_at timestamptz,absolute_expires_at timestamptz,last_seen_at timestamptz,auth_assurance text)");
+            }
+            try(var p=store.c.prepareStatement("UPDATE users SET auth_user_id=? WHERE user_id=1")) {
+                p.setObject(1,authId);p.executeUpdate();
+            }
+            try(var p=store.c.prepareStatement("INSERT INTO employee_web_devices VALUES(?,?,NULL)")) {
+                p.setObject(1,browserId);p.setString(2,LanSecurity.sha256(credential));p.executeUpdate();
+            }
+            try(var p=store.c.prepareStatement("INSERT INTO employee_web_sessions VALUES(?,?,1,?,NULL,FALSE,now()+INTERVAL '5 minutes',now()+INTERVAL '5 minutes',NULL,'aal2')")) {
+                p.setString(1,session);p.setObject(2,browserId);p.setObject(3,authId);p.executeUpdate();
+            }
+            var companySession=EmployeeWebServer.companySession(store.c,credential,session,false);
+            assertEquals(new EmployeeWebServer.CompanySession(authId,"aal2"),companySession);
+            String key=LanSecurity.sha256(companySession.authUserId().toString());
+            CompanyDeviceApproval approval=new CompanyDeviceApproval(browserId,"Browser",false,Set.of("ORDERS"),key);
+            approval.requireEmployee(authId);
+            assertThrows(MobileDeviceService.Denied.class,()->approval.requireEmployee(UUID.randomUUID()));
+            assertThrows(MobileDeviceService.Denied.class,()->EmployeeWebServer.companySession(store.c,LanSecurity.randomToken(),session,false));
+            assertThrows(MobileDeviceService.Denied.class,()->EmployeeWebServer.companySession(store.c,credential,session,true));
+            try(var s=store.c.createStatement()){s.execute("UPDATE employee_web_sessions SET revoked_at=now()");}
+            assertThrows(MobileDeviceService.Denied.class,()->EmployeeWebServer.companySession(store.c,credential,session,false));
+        }
+    }
+    @Test void companyHandoffRequiresTheSameEmployeeProjectAndStoreAssurance()throws Exception {
+        UUID employee=UUID.randomUUID(),device=UUID.randomUUID();
+        String employeeKey=LanSecurity.sha256(employee.toString());
+        // The source cannot lend authority from an unrelated project or a different employee.
+        var mismatched=new CompanyDeviceApproval(device,"Browser",false,Set.of("INVENTORY"),employeeKey,UUID.randomUUID(),"aal2","company");
+        var passwordOnly=new CompanyDeviceApproval(device,"Browser",false,Set.of("INVENTORY"),employeeKey,employee,"aal1","company");
+        var verified=new CompanyDeviceApproval(device,"Browser",false,Set.of("INVENTORY"),employeeKey,employee,"aal2","company");
+        assertEquals(employee,EmployeeWebServer.companyHandoffIdentity(verified,"company",true));
+        assertEquals(employee,EmployeeWebServer.companyHandoffIdentity(passwordOnly,"company",false));
+        assertEquals("MFA_REQUIRED",assertThrows(EmployeeWebServer.WebError.class,
+                ()->EmployeeWebServer.companyHandoffIdentity(passwordOnly,"company",true)).code);
+        assertThrows(MobileDeviceService.Denied.class,()->EmployeeWebServer.companyHandoffIdentity(mismatched,"company",false));
+        assertEquals("SESSION_REQUIRED",assertThrows(EmployeeWebServer.WebError.class,
+                ()->EmployeeWebServer.companyHandoffIdentity(verified,"different-project",false)).code);
+    }
     @Test void diagnosticReportsStayOnThePairedDeviceAndDoNotChangeApprovalPolicy()throws Exception {
         try(Store store=new Store()) {
             UUID device=MobileDeviceService.redeemPairing(store.c,issue(store,request("First","EMPLOYEE_WEB")),"first-browser");

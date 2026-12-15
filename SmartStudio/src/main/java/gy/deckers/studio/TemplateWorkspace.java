@@ -18,7 +18,9 @@ final class TemplateWorkspace extends JPanel implements Scrollable {
         void move(int index, double x, double y);
         default boolean canResize(){return false;}
         default double maximumSize(){return 1000;}
+        default double maximumSize(int index){return maximumSize();}
         default boolean constrainSizeToPage(){return true;}
+        default boolean constrainSizeToPage(int index){return constrainSizeToPage();}
         default void resize(int index,Rectangle2D bounds){}
         default void remove(int index){}
         default boolean locked(int index){return false;}
@@ -138,7 +140,25 @@ final class TemplateWorkspace extends JPanel implements Scrollable {
                 if(marqueeEnd!=null){marqueeEnd=event.getPoint();Rectangle2D box=marquee();selectedItems.clear();if(marqueeAdd)selectedItems.addAll(marqueeStart);for(int i=0;i<design.size();i++)if(!design.hidden(i)&&outline(i).intersects(box))selectedItems.add(i);selected=selectedItems.isEmpty()?-1:selectedItems.last();notifySelection();repaint();return;}
                 if(dragged<0||dragged>=design.size())return;
                 selected=dragged;
-                if(resizeHandle>=0){Rectangle2D next=resized(startBounds,resizeHandle,(event.getX()-pressed.x)/scale,(event.getY()-pressed.y)/scale,aspectRatioPolicy.apply(dragged),design.maximumSize());double limit=design.constrainSizeToPage()?Math.min(1,Math.min(design.width()/next.getWidth(),design.height()/next.getHeight())):1;if(limit<1){double w=next.getWidth()*limit,h=next.getHeight()*limit;next=new Rectangle2D.Double(resizeHandle==0||resizeHandle==6||resizeHandle==7?startBounds.getMaxX()-w:next.getX(),resizeHandle<=2?startBounds.getMaxY()-h:next.getY(),w,h);}design.resize(dragged,next);changed.run();selected=dragged;repaint();return;}
+                if (resizeHandle >= 0) {
+                    Rectangle2D next = resized(startBounds, resizeHandle, (event.getX() - pressed.x) / scale,
+                            (event.getY() - pressed.y) / scale, aspectRatioPolicy.apply(dragged), design.maximumSize(dragged));
+                    if (design.constrainSizeToPage(dragged)) {
+                        double limit = Math.min(design.width() / next.getWidth(), design.height() / next.getHeight());
+                        if (limit < 1) {
+                            double width = next.getWidth() * limit;
+                            double height = next.getHeight() * limit;
+                            boolean fromLeft = resizeHandle == 0 || resizeHandle == 6 || resizeHandle == 7;
+                            next = new Rectangle2D.Double(fromLeft ? startBounds.getMaxX() - width : next.getX(),
+                                    resizeHandle <= 2 ? startBounds.getMaxY() - height : next.getY(), width, height);
+                        }
+                    }
+                    design.resize(dragged, next);
+                    changed.run();
+                    selected = dragged;
+                    repaint();
+                    return;
+                }
                 moveItems(dragBounds,(event.getX()-pressed.x)/scale,(event.getY()-pressed.y)/scale);
                 changed.run();selected=dragged;repaint();
             }
@@ -174,7 +194,9 @@ final class TemplateWorkspace extends JPanel implements Scrollable {
             public Rectangle2D bounds(int i){var e=template.get().pageElements().get(i);return new Rectangle2D.Double(e.x,e.y,e.width,e.height);}
             public void move(int i,double x,double y){var e=template.get().pageElements().get(i);e.x=x;e.y=y;}
             public boolean canResize(){return true;}
-            public void resize(int i,Rectangle2D b){var e=template.get().pageElements().get(i);e.x=b.getX();e.y=b.getY();e.width=b.getWidth();e.height=b.getHeight();}
+            public boolean constrainSizeToPage(int i){return !template.get().pageElements().get(i).isPicture();}
+            public double maximumSize(int i){return constrainSizeToPage(i)?maximumSize():BadgeTemplate.MAX_PICTURE_MM;}
+            public void resize(int i,Rectangle2D b){var e=template.get().pageElements().get(i);e.x=Math.max(-1000,Math.min(1000,b.getX()));e.y=Math.max(-1000,Math.min(1000,b.getY()));e.width=b.getWidth();e.height=b.getHeight();}
             public void remove(int i){template.get().pageElements().remove(i);}
             public String text(int i){var e=template.get().pageElements().get(i);return "TEXT".equals(e.type)?(e.field.isEmpty()?e.text:values.get().getOrDefault(e.field,e.text)):null;}
             public boolean setText(int i,String value){if(value.length()>1000)return false;var e=template.get().pageElements().get(i);if(!e.field.isEmpty()&&fieldEditor!=null)fieldEditor.accept(e.field,value);else e.text=value;return true;}

@@ -558,6 +558,27 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     state("Select an order to view its details");
   }
 
+  private JButton editOrderAction, overpaymentAction;
+
+  void showEditAction(JButton action) {
+    editOrderAction=action;
+    action.setVisible(false);
+  }
+
+  void showOverpaymentAction(JButton action) {
+    overpaymentAction=action;
+    action.setVisible(false);
+  }
+
+  private void updateFinancialActions(JsonObject summary) {
+    boolean available=summary!=null && !Boolean.parseBoolean(text(summary,"invoice_billed"))
+        && !"CANCELLED".equals(text(summary,"status")) && !"STORE_EXPENSE".equals(text(summary,"payment_method"));
+    if (editOrderAction!=null)
+      editOrderAction.setVisible(available && !"DELIVERED".equals(text(summary,"status")));
+    if (overpaymentAction!=null)
+      overpaymentAction.setVisible(available && decimal(summary,"balance_due").signum()<0);
+  }
+
   void actions(Runnable media, Runnable assign, Runnable details) {
     mediaAction = media;
     assignmentAction = assign;
@@ -574,6 +595,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
   }
 
   void state(String text) {
+    updateFinancialActions(null);
     accountNotice.setVisible(false);
     selected = null;
     ++mediaGeneration;
@@ -619,6 +641,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
   }
 
   void showDetails(JsonObject data) {
+    updateFinancialActions(data==null?null:data.getAsJsonObject("summary"));
     selected = data;
     long generation = ++mediaGeneration;
     JsonObject s = data.getAsJsonObject("summary");
@@ -713,7 +736,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     deliveryStatus.add(collection);
     rows.setRowCount(0);
     int index = 1;
-    for (var group : CustomOrderQuantityGroups.group(data)) {
+    for (var group : CustomOrderQuantityGroups.activeGroups(data)) {
       JsonObject first = group.get(0);
       int qty = group.size();
       String description = itemDescription(data, first);
@@ -757,7 +780,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     metric("Paid", money(paid), false);
     accountNotice.setVisible(!pending && "ACCOUNT".equals(text(s, "payment_method"))
         && !Boolean.parseBoolean(text(s, "invoice_billed")));
-    metric("Balance", pending ? "Price pending" : money(balance), true);
+    metric(balance.signum()<0 ? "Refund due" : "Balance", pending ? "Price pending" : money(balance), true);
     metric("Total", pending ? "Price pending" : money(total), true);
     revalidate();
     repaint();
@@ -810,7 +833,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
       }
     }
     int row=0;
-    for(var group:CustomOrderQuantityGroups.group(data)){
+    for(var group:CustomOrderQuantityGroups.activeGroups(data)){
       row++;JsonObject line=group.get(0);String id=text(line,"custom_order_line_id");
       if(id.isBlank())continue;
       List<String> addons=new java.util.ArrayList<>();

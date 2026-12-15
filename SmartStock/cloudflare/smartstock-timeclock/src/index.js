@@ -20,7 +20,7 @@ export default {
       if(url.pathname.endsWith('.webmanifest')) response.headers.set('Content-Type','application/manifest+json');
       return response;
     }
-    url.hostname = env.EMPLOYEE_TUNNEL_HOST;
+    url.hostname = employeeOriginHost(env);
     const headers = new Headers(request.headers);
     headers.delete('Forwarded'); headers.delete('X-Forwarded-Host'); headers.delete('X-Forwarded-For');
     const upstream = await fetch(new Request(url, {method:request.method, headers,
@@ -40,3 +40,4 @@ export default {
     return response;
   }
 };
+import {employeeOriginHost} from '../../employee-origin.mjs';

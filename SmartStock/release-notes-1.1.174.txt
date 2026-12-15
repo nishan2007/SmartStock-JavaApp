@@ -1,0 +1,5 @@
+Adds managed store network and storefront enrollment support to the Windows server. Centrally approved stores can use a managed SmartStock connector and a separate customer storefront connector. Existing public routes are still used until cutover.
+
+Includes current updates to custom-order intake and pricing, inventory expenses, and the Deckers staff workspace.
+
+Company backup restore preserves saved loyalty records without replaying sale or custom-order loyalty triggers.

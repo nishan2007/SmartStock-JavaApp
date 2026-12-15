@@ -54,6 +54,7 @@ public final class CustomerAccountMergeService {
                     throw new SQLException("Customer #"+id+" has a balance that needs reconciliation before merging.","55000");
             }
             for(int source:group.duplicateIds()) {
+                CustomerCreditHold.carryToSurvivor(c, source, group.survivorId());
                 try(var p=c.prepareStatement("""
                         INSERT INTO customer_account_merges(source_customer_id,target_customer_id,source_uuid,target_uuid,merged_by_user_id)
                         SELECT s.customer_id,t.customer_id,s.sync_uuid,t.sync_uuid,?

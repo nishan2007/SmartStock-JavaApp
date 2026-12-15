@@ -9,13 +9,26 @@ import javax.imageio.ImageIO;
 
 /** Shared local studio processing; both clients use the same bounded worker. */
 public final class StudioBackgroundService {
+    static final int MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+    // Room for four bytes per pixel at the 12 MP limit, plus PNG encoding overhead.
+    private static final int MAX_CUTOUT_BYTES = 48 * 1024 * 1024;
     private static final Semaphore WORKER = new Semaphore(1);
     private static volatile boolean prewarmed;
     private StudioBackgroundService() { }
 
     public static void validate(byte[] bytes) throws Exception {
-        if (bytes.length == 0 || bytes.length > 6 * 1024 * 1024)
+        if (bytes.length == 0 || bytes.length > MAX_IMAGE_BYTES)
             throw new IllegalArgumentException("Choose a PNG or JPEG image of at most 6 MB.");
+        validateImage(bytes, false);
+    }
+
+    public static void validateQueuedCutout(byte[] bytes) throws Exception {
+        if (bytes.length == 0 || bytes.length > MAX_CUTOUT_BYTES)
+            throw new IllegalArgumentException("The queued cutout exceeds the PNG size limit or is empty.");
+        validateImage(bytes, true);
+    }
+
+    private static void validateImage(byte[] bytes, boolean pngOnly) throws Exception {
         try (var input = new javax.imageio.stream.MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) throw new IllegalArgumentException("Choose a valid PNG or JPEG image.");
@@ -23,8 +36,8 @@ public final class StudioBackgroundService {
             try {
                 reader.setInput(input);
                 String format = reader.getFormatName();
-                if (!format.equalsIgnoreCase("png") && !format.equalsIgnoreCase("jpeg"))
-                    throw new IllegalArgumentException("Choose a PNG or JPEG image.");
+                if (!format.equalsIgnoreCase("png") && (pngOnly || !format.equalsIgnoreCase("jpeg")))
+                    throw new IllegalArgumentException(pngOnly ? "The queued cutout must be a PNG." : "Choose a PNG or JPEG image.");
                 int width = reader.getWidth(0), height = reader.getHeight(0);
                 if (width < 32 || height < 32 || (long) width * height > 12_000_000)
                     throw new IllegalArgumentException("Choose an image at least 32 pixels wide and high, up to 12 megapixels.");

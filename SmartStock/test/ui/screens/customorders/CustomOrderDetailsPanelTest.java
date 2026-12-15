@@ -2,9 +2,57 @@ package ui.screens.customorders;
 import com.google.gson.*;
 import org.junit.jupiter.api.Test;
 import javax.swing.*;
+import java.awt.Container;
+import java.util.Arrays;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CustomOrderDetailsPanelTest {
+    @Test void photosAppearWithTheInstructionsForTheirOwnLine() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var data = fixture("0", false);
+            data.getAsJsonObject("summary").addProperty("custom_order_id", 40);
+            var lines = data.getAsJsonArray("lines");
+            var second = lines.get(0).getAsJsonObject().deepCopy();
+            second.addProperty("custom_order_line_id", 2);
+            second.addProperty("order_instructions", "Use the birthday photo");
+            lines.add(second);
+            data.add("files", JsonParser.parseString("""
+                [
+                  {"file_id":"00000000-0000-0000-0000-000000000001","custom_order_line_id":2,"filename":"birthday.webp","content_type":"image/webp"},
+                  {"file_id":"00000000-0000-0000-0000-000000000002","custom_order_line_id":1,"filename":"logo.png","content_type":"image/png"},
+                  {"file_id":"00000000-0000-0000-0000-000000000003","custom_order_line_id":1,"filename":"portrait.jpg","content_type":"image/jpeg"},
+                  {"file_id":"00000000-0000-0000-0000-000000000004","custom_order_line_id":2,"filename":"proof.pdf","content_type":"application/pdf"},
+                  {"file_id":"00000000-0000-0000-0000-000000000005","filename":"unlinked.png","content_type":"image/png"}
+                ]
+                """));
+
+            var panel = new CustomOrderDetailsPanel(enabled -> {});
+            panel.showDetails(panel.loading(), data);
+
+            var photos = components((Container) panel.tabs.getComponentAt(0), CustomOrderLinePhotos.class);
+            assertEquals(3, photos.size());
+            assertPhoto(photos.get(0), "logo.png", "Image sent on WhatsApp");
+            assertPhoto(photos.get(1), "portrait.jpg", "Image sent on WhatsApp");
+            assertPhoto(photos.get(2), "birthday.webp", "Use the birthday photo");
+        });
+    }
+
+    private static void assertPhoto(CustomOrderLinePhotos photo, String filename, String instructions) {
+        assertTrue(components(photo, JLabel.class).stream().anyMatch(label -> filename.equals(label.getText())));
+        assertEquals("Copy original file " + filename, components(photo, JButton.class).get(0).getToolTipText());
+        assertTrue(components(photo.getParent().getParent(), JTextArea.class).stream()
+                .anyMatch(area -> area.getText().equals("Instructions: " + instructions)));
+    }
+
+    private static <T extends java.awt.Component> List<T> components(Container parent, Class<T> type) {
+        return Arrays.stream(parent.getComponents()).flatMap(child -> {
+            if (type.isInstance(child)) return java.util.stream.Stream.of(type.cast(child));
+            if (child instanceof Container container) return components(container, type).stream();
+            return java.util.stream.Stream.empty();
+        }).toList();
+    }
+
     @Test void newProductionStepsCanBeSelectedAndSentWithoutLosingTheirStatus()throws Exception{
         SwingUtilities.invokeAndWait(()->{
             for(String status:java.util.List.of("STARTED","WAITING_FOR_APPROVAL")){

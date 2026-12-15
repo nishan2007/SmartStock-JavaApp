@@ -92,7 +92,7 @@ public class CustomOrderSlipFormatter {
             appendField(builder, "RECEIVED BY", "");
         }
         if (slipSettings.showPaymentSummary()) {
-            appendField(builder, "PAYMENT", clean(data.paymentMethod()) + " / " + clean(data.paymentStatus()));
+            appendField(builder, "PAYMENT", data.storeExpense() ? "Store Expense" : clean(data.paymentMethod()) + " / " + clean(data.paymentStatus()));
             appendPair(builder, data.pricePending()?"DEPOSIT":"AMT", money(data.amountPaid()), "BAL", data.pricePending()?"Pending":money(data.balanceDue()));
             appendField(builder, "TOTAL", data.pricePending()?"Price pending":money(data.totalAmount()));
         }

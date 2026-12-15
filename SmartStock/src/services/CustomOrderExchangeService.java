@@ -76,6 +76,8 @@ public final class CustomOrderExchangeService {
         Map<String,Object> o=row(c,"SELECT * FROM custom_orders WHERE custom_order_id=? AND location_id=?"+suffix,q.orderId(),location);
         if(o.isEmpty())throw invalid("Order was not found for this store.");
         if(List.of("CANCELLED","DELIVERED").contains(o.get("status")))throw invalid("Exchange items before delivery. Use the return workflow for delivered orders.");
+        if (CustomOrderStoreExpense.METHOD.equals(o.get("payment_method")))
+            throw invalid("Use the return workflow to adjust a store expense order.");
         if(!"FINAL".equals(o.get("pricing_state")) || Boolean.TRUE.equals(o.get("invoice_billed")) || "ACCOUNT".equals(o.get("payment_method")))
             throw invalid("Exchanges require a final-priced order that is not billed to an invoice or customer account.");
         if(money(o,"loyalty_discount_amount").signum()>0)throw invalid("Reverse the loyalty redemption before exchanging this order's items.");
@@ -151,6 +153,8 @@ public final class CustomOrderExchangeService {
             }
         }
         long oldItem=number(l.get("custom_item_id"));Long oldVariant=number(l.get("custom_variant_id"));
+        if(CrossStoreOrderStock.remotelySourced(c,q.lineId(),location))
+            throw new SQLException("The item's stock source must be the original store before exchanging it.","22023");
         if(q.restock())stock(c,oldItem,oldVariant,location,1,-1);
         stock(c,q.itemId(),q.variantId(),location,-1,1);
         String explanation="Order item exchange: "+itemLabel(l)+" -> "+itemLabel(n)+"; original "+(q.restock()?"returned to stock":"not returned to stock")+"; "+reason;

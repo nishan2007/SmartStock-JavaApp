@@ -11,12 +11,6 @@ import services.LanApiClient;
 
 /** Native preview with an in-memory gateway; never accesses a store or real policy. */
 public final class RolesPermissionsPreview {
-  static Object member(Object object, String name) throws Exception {
-    Field f = Roles_Permission.class.getDeclaredField(name);
-    f.setAccessible(true);
-    return f.get(object);
-  }
-
   static final List<LanApiClient.PermissionRecord> DEFS =
       List.of(
           p("MAKE_SALE", "Make a sale", "Sales", "Process everyday register sales."),
@@ -157,21 +151,8 @@ public final class RolesPermissionsPreview {
         () -> {
           try {
             SampleGateway gateway = new SampleGateway();
-            Roles_Permission frame = new Roles_Permission(false, false, gateway);
-            frame.setTitle("Roles & permissions · Verified option 1 preview");
-            JMenuBar menu = new JMenuBar();
-            for (String name :
-                List.of(
-                    "Point of Sale",
-                    "Operations",
-                    "Orders",
-                    "Inventory",
-                    "Employee",
-                    "Admin",
-                    "Status")) menu.add(new JMenu(name));
-            frame.setJMenuBar(menu);
-            frame.styleNavigation(menu);
-            ((JLabel) member(frame, "companyName")).setText("Deckers");
+            Roles_Permission frame = new Roles_Permission(true, false, gateway);
+            frame.setExtendedState(Frame.NORMAL);
             Field state = Roles_Permission.class.getDeclaredField("state");
             state.setAccessible(true);
             state.set(frame, gateway.state());

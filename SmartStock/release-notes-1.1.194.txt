@@ -1,0 +1,6 @@
+SmartStock 1.1.194
+- Build a mixed custom order, adjust quantities by size and colour, and preview item photos.
+- Apply print instructions to all items, selected groups or individual pieces. Review charges and personalized wording before confirmation.
+- Confirm customer details, due date and payment together. When a phone number already belongs to a customer, choose the existing account or change the number.
+- Improve Windows touch scrolling and local server startup and recovery.
+- Update expense categories, including Bank and Personal Expenses.

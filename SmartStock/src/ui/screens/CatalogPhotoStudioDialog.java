@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import services.LanApiClient;
 
 import javax.imageio.ImageIO;
+import javax.swing.AbstractAction;
+import javax.swing.Action;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -11,6 +13,7 @@ import javax.swing.DefaultListModel;
 import javax.swing.JFileChooser;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -19,6 +22,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -27,6 +31,8 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Image;
 import java.awt.Window;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.nio.file.Files;
@@ -101,8 +107,26 @@ public final class CatalogPhotoStudioDialog extends JDialog {
         reject.addActionListener(e->decide("rejected"));importPhotos.addActionListener(e->importApproved(null));
         replaceRejected.addActionListener(e->replaceRejected());
         showApproved.addActionListener(e->refresh());reload.addActionListener(e->loadSharedReviews());
+        bindReviewShortcut(root, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, KeyEvent.SHIFT_DOWN_MASK),
+                "approve-photo", approve, "Shift+Enter");
+        bindReviewShortcut(root, KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0),
+                "reject-photo", reject, "Delete");
         refresh();
         loadSharedReviews();
+    }
+
+    private void bindReviewShortcut(JComponent root, KeyStroke key, String name, JButton button, String hint) {
+        Action action = new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                if (button.isEnabled()) button.doClick(0);
+            }
+        };
+        root.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(key, name);
+        root.getActionMap().put(name, action);
+        // The read-only reason area has its own text key bindings when focused.
+        rejectionReason.getInputMap(JComponent.WHEN_FOCUSED).put(key, name);
+        rejectionReason.getActionMap().put(name, action);
+        button.setToolTipText(hint);
     }
 
     private static JPanel imagePane(String title,JLabel image){

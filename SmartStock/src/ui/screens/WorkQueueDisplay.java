@@ -1,8 +1,8 @@
 package ui.screens;
 
+import com.sun.jna.Platform;
 import data.DatabaseMode;
 import services.LanApiClient;
-import services.OrdersWorkQueueService;
 import ui.helpers.ThemeManager;
 import javax.swing.*;
 import java.awt.*;
@@ -21,6 +21,7 @@ public final class WorkQueueDisplay extends JFrame {
     private final JButton setup=new JButton("Connection / Pair Display");
     private final JButton close=new JButton("Close App");
     private final JButton update=new JButton("Update Now");
+    private final WorkQueueDisplayPower displayPower;
     private final Timer refreshTimer=new Timer(15000,e->refresh());
     private final Timer updateTimer=new Timer(60*60*1000,e->checkUpdates());
     private ZoneId displayZone=ZoneId.systemDefault();
@@ -31,7 +32,7 @@ public final class WorkQueueDisplay extends JFrame {
     private boolean updateCheckedAfterConnection;
     private final Timer scrollTimer=new Timer(80,e->scroll());
     private final Map<JScrollBar,Long> bottoms=new IdentityHashMap<>();
-    private SwingWorker<OrdersWorkQueueService.Snapshot,Void> worker;
+    private SwingWorker<?,Void> worker;
     private Instant lastSuccess;
     private long interaction=System.currentTimeMillis();
     private boolean full,closed,configuring;
@@ -47,6 +48,7 @@ public final class WorkQueueDisplay extends JFrame {
     }
     public WorkQueueDisplay(){
         super("SmartStock – Work Queue Display");
+        displayPower=Platform.isWindows()?new WorkQueueDisplayPower(this):null;
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);setSize(1440,900);setMinimumSize(new Dimension(900,600));setLocationRelativeTo(null);
         JPanel root=new JPanel(new BorderLayout());
         Icon logo=null;var resource=getClass().getResource("/Images/Deckers.png");
@@ -83,10 +85,11 @@ public final class WorkQueueDisplay extends JFrame {
         try {
             if(!RegisterConnectionSetup.open(this,DatabaseMode.DISPLAY))return;
             queue.setSnapshot(List.of(),ZoneId.systemDefault());lastSuccess=null;
+            if(displayPower!=null)displayPower.setSchedule(null,displayZone);
             String phrase=JOptionPane.showInputDialog(this,"Enter the temporary pairing phrase from the store server. Approve this device marked [Display] on the server.","Pair Display",JOptionPane.PLAIN_MESSAGE);
             if(phrase!=null && !phrase.isBlank()){
-                worker=new SwingWorker<>(){
-                    protected OrdersWorkQueueService.Snapshot doInBackground()throws Exception{LanApiClient.pairOnce(phrase);return null;}
+                worker=new SwingWorker<Void,Void>(){
+                    protected Void doInBackground()throws Exception{LanApiClient.pairOnce(phrase);return null;}
                     protected void done(){worker=null;if(closed)return;try{get();status.setText("Pairing requested. Approve this display on the server; it will connect automatically.");}catch(Exception ex){status.setText("Pairing failed: "+cause(ex).getMessage());}}
                 };worker.execute();
             }
@@ -94,20 +97,22 @@ public final class WorkQueueDisplay extends JFrame {
     }
     private void refresh(){
         if(closed || configuring || worker!=null)return;
-        worker=new SwingWorker<>(){
-            protected OrdersWorkQueueService.Snapshot doInBackground()throws Exception{
+        worker=new SwingWorker<LanApiClient.DisplayWorkQueueSnapshot,Void>(){
+            protected LanApiClient.DisplayWorkQueueSnapshot doInBackground()throws Exception{
                 if(!LanApiClient.isPaired())LanApiClient.claimApprovedCredential();
                 LanApiClient.renewDeviceCredentialIfDue();
                 return LanApiClient.loadDisplayWorkQueue();
             }
             protected void done(){
                 worker=null;if(closed)return;
-                try{var snapshot=get();displayZone=ZoneId.of(snapshot.timezone());WorkQueue.updateHeaderDate(heading,LocalDate.now(displayZone));queue.setSnapshot(snapshot.rows(),displayZone);lastSuccess=Instant.now();
+                try{var response=get();var snapshot=response.queue();displayZone=ZoneId.of(snapshot.timezone());WorkQueue.updateHeaderDate(heading,LocalDate.now(displayZone));queue.setSnapshot(snapshot.rows(),displayZone);lastSuccess=Instant.now();
+                    if(displayPower!=null)displayPower.setSchedule(response.displaySchedule(),displayZone);
                     if(!updateCheckedAfterConnection){updateCheckedAfterConnection=true;checkUpdates();}
                     status.setText("Connected • Updated "+DateTimeFormatter.ofPattern("h:mm:ss a").withZone(ZoneId.of(snapshot.timezone())).format(lastSuccess));
                 }catch(Exception ex){Throwable error=cause(ex);
                     if(error instanceof LanApiClient.LanApiException api && authenticationFailure(api.code())){
                         queue.setSnapshot(List.of(),ZoneId.systemDefault());lastSuccess=null;status.setText("Pairing / administrator approval required. Exit fullscreen to configure.");
+                        if(displayPower!=null)displayPower.setSchedule(null,displayZone);
                     }else status.setText((lastSuccess==null?"":"STALE • Last updated "+DateTimeFormatter.ofPattern("h:mm:ss a").withZone(ZoneId.systemDefault()).format(lastSuccess)+" • ")+refreshFailure(error)+" • Retrying automatically");
                 }
             }
@@ -144,6 +149,7 @@ public final class WorkQueueDisplay extends JFrame {
     }
     @Override public void dispose(){
         closed=true;updateActive=false;dateTimer.stop();updateTimer.stop();refreshTimer.stop();scrollTimer.stop();Toolkit.getDefaultToolkit().removeAWTEventListener(pointer);
+        if(displayPower!=null)displayPower.close();
         if(worker!=null)worker.cancel(true);bottoms.clear();super.dispose();
     }
 }

@@ -210,6 +210,10 @@ final class CustomerAccountsDesign {
             if (modelColumn == 2) {
                 Avatar avatar = new Avatar(46);
                 avatar.setText(initials(String.valueOf(value)));
+                if(table.getClientProperty("customerPhotos") instanceof java.util.Map<?,?> photos
+                        && photos.get(table.getModel().getValueAt(modelRow,0)) instanceof Icon icon){
+                    avatar.setText("");avatar.setIcon(icon);
+                }
                 cell.add(avatar, BorderLayout.WEST);
                 JPanel identity = panel(new GridLayout(2, 1, 0, 0));
                 JLabel name = label(String.valueOf(value), 18, true);

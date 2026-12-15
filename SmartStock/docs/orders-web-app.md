@@ -46,6 +46,32 @@ seven days of delivered orders, details, and assignment/status updates. Creation
 pricing, payments, line production/delivery, returns, and cancellation continue
 through the existing desktop workflows.
 
+## Cross-store orders
+
+Use **Assign to another store** on a saved custom order and choose the inventory
+store for each stock-backed item. A stock change stays pending until the
+destination confirms the deduction. Each item can change stock sources before
+production or delivery starts. The original store owns the order. Both stores
+can see the balance, history, files, and proofs and can record delivery with
+the line-delivery permission. Cross-store rows are highlighted in Orders.
+
+On the assigned store's desktop, open **Cross-store Orders** and use **Register
+actions** to take payments, reverse payments, issue refunds, return items, or
+cancel an order with the existing permissions. Cash entries appear in the
+drawer where the money was handled. Check a pending transaction before
+repeating it. Either store can update production, due dates, notes, and item
+instructions. The assigned store can duplicate or remove editable units and
+finalize pricing for saved items. Catalog replacements and changes to print
+add-ons during final pricing use the original store's editor.
+
+This workflow requires an active employee gateway and a managed store peer
+route on both store servers. Use the updated network provisioner and rerun
+managed network provisioning on each participating server to receive the
+dedicated custom-order peer credential. The assigned store refreshes its shared
+queue in the background. Previously opened details remain available with a
+stale indicator if the origin is temporarily unreachable. Delivery and file
+access require a live connection to the originating store.
+
 ## Deployment and verification
 
 `cloudflare/smartstock-orders/wrangler.json` binds the public custom domain.

@@ -128,6 +128,91 @@ class StudioRibbonTest {
     }
 
     private static void layout(Container c){c.doLayout();for(Component child:c.getComponents())if(child instanceof Container n)layout(n);}
+    @Test void homeArrangeRespondsToSelectionInEveryDesignWorkspace() throws Exception {
+        SwingUtilities.invokeAndWait(()->{
+            var editors=new JComponent[]{new BadgeCardsPanel(),new BusinessCardsPanel(),
+                    new BusinessCardsPanel(true),new BusinessCardsPanel(true,false,false,true),
+                    new BusinessCardsPanel(false,true),new BusinessCardsPanel(false,false,true)};
+            for(JComponent editor:editors){
+                try{
+                    var field=editor.getClass().getDeclaredField(editor instanceof BadgeCardsPanel?"table":"layerTable");
+                    field.setAccessible(true);
+                    var layers=(JTable)field.get(editor);
+                    var ribbon=find(editor,StudioRibbon.class);
+                    ribbon.setCollapsed(false);
+                    editor.setSize(2800,900);
+                    ribbon.select("Insert");
+                    layout(editor);
+                    var tabs=find(ribbon,JTabbedPane.class);
+                    var textBox=button((Container)tabs.getSelectedComponent(),"Text box");
+                    int first=layers.getRowCount();
+                    for(int i=0;i<3;i++)textBox.doClick(0);
+                    layers.clearSelection();
+                    ribbon.select("Home");
+                    layout(editor);
+                    var home=(Container)tabs.getSelectedComponent();
+                    var forward=button(home,"Bring forward");
+                    var align=button(home,"Align…");
+                    var distribute=button(home,"Distribute…");
+                    assertNotNull(forward);
+                    assertFalse(forward.isEnabled());
+                    assertFalse(align.isEnabled());
+                    assertFalse(distribute.isEnabled());
+                    layers.setRowSelectionInterval(first,first);
+                    assertTrue(align.isEnabled());
+                    assertFalse(distribute.isEnabled());
+                    assertTrue(forward.isEnabled());
+                    forward.doClick(0);
+                    assertEquals(first+1,layers.getSelectedRow());
+                    var canvas=find(editor,TemplateWorkspace.class);
+                    canvas.getActionMap().get("selectAllLayers").actionPerformed(
+                            new java.awt.event.ActionEvent(canvas,0,"selectAllLayers"));
+                    assertTrue(distribute.isEnabled());
+                    layers.clearSelection();
+                    assertFalse(forward.isEnabled());
+                    assertFalse(align.isEnabled());
+                }catch(ReflectiveOperationException ex){throw new AssertionError(ex);}
+            }
+        });
+    }
+    @Test void compactArrangeMenuRunsTheCommandWithTheCurrentSelection() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+        SwingUtilities.invokeAndWait(()->{
+            var frame=new JFrame();
+            var shell=new StudioWorkspaceShell(new JPanel());
+            var layers=new JTable(3,1);
+            var invoked=new java.util.concurrent.atomic.AtomicReference<StudioLayerOrder.Move>();
+            shell.addArrangement(layers,()->layers.getSelectedRowCount()>0,
+                    layers::getSelectedRowCount,invoked::set,operation->{});
+            shell.ribbon().setCollapsed(false);
+            frame.setContentPane(shell);
+            frame.setSize(540,420);
+            try{
+                frame.setVisible(true);
+                layout(frame);
+                var opener=button(shell.ribbon(),"Arrange…");
+                assertNotNull(opener);
+                opener.doClick(0);
+                assertFalse(button(activePopup(),"Bring forward").isEnabled());
+                MenuSelectionManager.defaultManager().clearSelectedPath();
+                layers.setRowSelectionInterval(0,0);
+                opener.doClick(0);
+                var forward=button(activePopup(),"Bring forward");
+                assertTrue(forward.isEnabled());
+                MenuSelectionManager.defaultManager().clearSelectedPath();
+                forward.doClick(0);
+                assertEquals(StudioLayerOrder.Move.FORWARD,invoked.get());
+            }finally{
+                MenuSelectionManager.defaultManager().clearSelectedPath();
+                frame.dispose();
+            }
+        });
+    }
+    private static JPopupMenu activePopup(){
+        for(MenuElement item:MenuSelectionManager.defaultManager().getSelectedPath())
+            if(item instanceof JPopupMenu popup)return popup;
+        throw new AssertionError("Arrange popup did not open");
+    }
     private static AbstractButton button(Container c,String label){for(Component child:c.getComponents()){if(child instanceof AbstractButton b&&label.equals(b.getText()))return b;if(child instanceof Container n){AbstractButton result=button(n,label);if(result!=null)return result;}}return null;}
     private static <T>T find(Container c,Class<T> type){for(Component child:c.getComponents()){if(type.isInstance(child))return type.cast(child);if(child instanceof Container n){T result=find(n,type);if(result!=null)return result;}}return null;}
 }

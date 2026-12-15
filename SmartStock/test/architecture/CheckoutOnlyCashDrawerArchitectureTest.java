@@ -12,7 +12,7 @@ class CheckoutOnlyCashDrawerArchitectureTest {
     void checkoutOpensDrawerImmediatelyAfterCommitAndDoesNotPulseItAgainWithReceipt() throws Exception {
         String source = Files.readString(Path.of("src/ui/screens/MakeASale.java"));
         int checkout = source.indexOf("private void checkoutThroughLanApi");
-        int committed = source.indexOf("result = LanApiClient.checkout(request, checkoutKey)", checkout);
+        int committed = source.indexOf("result = LanApiClient.checkout(request, checkoutKey", checkout);
         int cashBranch = source.indexOf("if (\"CASH\".equals(paymentMethod))", committed);
         int drawerCall = source.indexOf("EpsonReceiptPrintService.openDrawer(printer)", cashBranch);
         int receiptLoad = source.indexOf("ReceiptBuilder.loadSaleReceipt", drawerCall);

@@ -33,7 +33,7 @@
         </div>
         <button>Continue</button>
       </form>
-      <form id="permit" hidden>
+      <form id="permit" novalidate hidden>
         <fieldset class="rider-details">
           <legend>Rider details</legend>
           <div id="fields"></div>
@@ -41,7 +41,7 @@
         <fieldset class="portrait">
           <legend>Portrait photo</legend>
           <label for="photo">Upload a photo</label>
-          <input id="photo" type="file" accept="image/*">
+          <input id="photo" type="file" accept="image/*" required>
           <small>Choose a clear, front-facing portrait.</small>
           <p id="photo-status" role="status"></p>
           <div id="portrait-editor" hidden>
@@ -70,6 +70,10 @@
             </div>
           </div>
         </fieldset>
+        <div id="permit-errors" tabindex="-1" role="group" aria-labelledby="permit-errors-title" hidden>
+          <strong id="permit-errors-title">Review these items before saving</strong>
+          <ul></ul>
+        </div>
         <button id="save">Save permit</button>
       </form>
       <section id="receipt" hidden aria-labelledby="receipt-heading">
@@ -81,5 +85,22 @@
       <button id="sign-in" class="secondary" type="button" hidden>Re-enter access code</button>
     </div>
   </main>
+  <dialog id="birth-calendar" aria-labelledby="birth-calendar-title">
+    <h2 id="birth-calendar-title" tabindex="-1" autofocus>Date of birth</h2>
+    <input id="birth-calendar-date" type="text" placeholder="DD MMM YYYY" maxlength="16" autocomplete="off"
+           spellcheck="false" aria-label="Type date of birth in day, month, year order"
+           aria-describedby="birth-calendar-status">
+    <div class="birth-calendar-navigation">
+      <select id="birth-calendar-month" aria-label="Calendar month"></select>
+      <input id="birth-calendar-year" type="text" inputmode="numeric" maxlength="4"
+             autocomplete="off" placeholder="YYYY" aria-label="Calendar year">
+    </div>
+    <div id="birth-calendar-days" aria-label="Calendar days" role="group"></div>
+    <p id="birth-calendar-status" role="status"></p>
+    <div class="birth-calendar-actions">
+      <button id="birth-calendar-cancel" type="button" class="secondary">Cancel</button>
+      <button id="birth-calendar-confirm" type="button" disabled>Use date</button>
+    </div>
+  </dialog>
 </body>
 </html>

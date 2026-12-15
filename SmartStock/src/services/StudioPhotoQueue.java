@@ -112,8 +112,11 @@ final class StudioPhotoQueue {
         switch(action){
             case "GET" -> {
                 boolean original=request.has("original")&&request.get("original").getAsBoolean();
+                boolean fullSize=request.has("fullSizeCutout")&&request.get("fullSizeCutout").getAsBoolean();
                 Path prepared=folder.resolve(key+".cutout.png");
-                boolean ready=!original&&row.has("backgroundState")&&row.get("backgroundState").getAsString().equals("ready")&&Files.isRegularFile(prepared);
+                // Older SmartStudio clients can still open the original if the cutout exceeds their limit.
+                boolean ready=!original&&row.has("backgroundState")&&row.get("backgroundState").getAsString().equals("ready")
+                        &&Files.isRegularFile(prepared)&&(fullSize||Files.size(prepared)<=StudioBackgroundService.MAX_IMAGE_BYTES);
                 row.addProperty("usingCutout",ready);row.addProperty("bytesBase64",Base64.getEncoder().encodeToString(Files.readAllBytes(ready?prepared:photo)));return row;
             }
             case "PREPARE" -> {row.addProperty("backgroundState","pending");row.remove("backgroundMessage");write(meta,row);return row;}
@@ -152,7 +155,7 @@ final class StudioPhotoQueue {
         synchronized(this){if(preparing)return false;preparing=true;}
         try{
         Pending job=next();if(job==null)return false;byte[] cutout=null;String state="ready",message=null;
-        try{cutout=processor.remove(job.original());StudioBackgroundService.validate(cutout);}
+        try{cutout=processor.remove(job.original());StudioBackgroundService.validateQueuedCutout(cutout);}
         catch(StudioBackgroundService.BusyException ex){state="pending";}
         catch(CatalogStudioImageProcessor.ModelUnavailableException ex){state="pending";message=ex.getMessage();}
         catch(StudioBackgroundService.PreparationDeferredException ex){state="pending";message=ex.getMessage();}

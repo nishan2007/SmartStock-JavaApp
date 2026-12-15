@@ -13,7 +13,7 @@ function signedOut(){resetPrivate();$('loginPanel').hidden=false;$('loginForm').
 async function api(route,body={}){
   const response=await fetch(`./api/v1/${route}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':csrf}:{})},body:JSON.stringify(body),cache:'no-store'});
   const result=await response.json();
-  if(!response.ok||!result.ok){const error=new Error(result.error?.message||'Request failed. Please try again.');error.code=result.error?.code;
+  if(!response.ok||!result.ok){const error=new Error(result.error?.message||'Request failed. Please try again.');error.code=result.error?.code;error.status=response.status;
     if(response.status===401||response.status===403){signedOut();if(['DEVICE_REQUIRED','DEVICE_REVOKED'].includes(error.code))$('loginPanel').hidden=true;}
     throw error;
   }return result.data;

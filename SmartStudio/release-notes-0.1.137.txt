@@ -1,0 +1,2 @@
+Sublimation templates now default to US Letter, including saved templates that previously opened on A4.
+Selected designs automatically share sheets when they fit at actual size. Only checked pages print.

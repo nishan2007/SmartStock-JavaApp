@@ -14,3 +14,6 @@ body[data-device="phone"]{padding-bottom:calc(78px + env(safe-area-inset-bottom)
 #exportSchedule.schedule-export:disabled{opacity:1;background:#dbe3eb;border-color:#aebdca;color:#536a82;box-shadow:none}
 
 .scheduler-top-actions{display:flex;align-items:center;justify-content:flex-end;margin:0 0 16px}.scheduler-top-actions button{min-height:48px;padding:12px 20px;border-radius:10px}
+.auto-lunches{margin-top:12px}.auto-lunches summary{cursor:pointer;font-weight:650}.auto-lunches small{color:var(--muted);font-weight:500}.auto-lunches ul{max-height:32vh;overflow:auto;margin:8px 0;padding-left:24px}
+.auto-lunch-day{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0;padding:4px 10px;border:1px solid var(--border);border-radius:8px}.auto-lunch-day legend{font-weight:650}.auto-lunch-day label{margin:4px 0 8px}.auto-lunch-day input,.auto-lunch-day select{width:100%;min-width:0}
+.assignment-actions .assign-store{grid-column:1/-1}

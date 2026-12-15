@@ -57,7 +57,7 @@ window.DeckersScreens = {
         const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
       },set(target,key,value){if(key==='title')return true;return Reflect.set(target,key,value,target);}
     });
-    const locals = {document:documentFacade,location:virtualLocation,history:virtualHistory};
+    const locals = {document:documentFacade,location:virtualLocation,history:virtualHistory,inventoryExpense:bridge.inventoryExpense};
     const windowFacade = new Proxy(locals, {
       get(target,key) {
         if(key==='window'||key==='self')return windowFacade;

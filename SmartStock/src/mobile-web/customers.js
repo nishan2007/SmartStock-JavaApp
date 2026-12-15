@@ -9,7 +9,7 @@ const money=v=>{const value=Number(v||0);return (value<0?'-':'')+'G$'+number.for
 function note(t,error=false){$('notice').textContent=t;$('notice').classList.toggle('error',error)}
 function reset(){generation++;showDirectory();historyRows=[];permissions=[];csrf='';preauth='';rows=[];customerTypes=[];selected=null;$('results').replaceChildren();$('editor').reset();$('detail').close();$('detailTitle').textContent='Customer account';$('balances').textContent='';$('workspace').hidden=true;$('logout').hidden=true;$('auth').hidden=false;$('login').hidden=false;$('mfa').hidden=true;$('mfaQr').removeAttribute('src');$('mfaSecret').textContent='';}
 async function call(route,body={}){const response=await fetch('/employees/api/v1/'+(['session','logout'].includes(route)?'auth/':'')+route,{method:'POST',credentials:'include',cache:'no-store',headers:{'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':csrf}:{})},body:JSON.stringify(body)});let reply;try{reply=await response.json()}catch{throw Error('The store connection is unavailable.')}if(!response.ok||!reply.ok){if(response.status===401||response.status===403)reset();throw Error(reply.error?.message||'The store could not complete this request.')}return reply.data;}
-function render(){const q=$('query').value.trim().toLowerCase(),filtered=rows.filter(r=>[r.name,r.accountNumber,r.phone,r.email].some(v=>String(v||'').toLowerCase().includes(q)));$('count').textContent=filtered.length+' of '+rows.length+' accounts';$('results').innerHTML=filtered.map(r=>'<button class="item" data-id="'+r.customerId+'"><span class="tag">'+esc(r.accountNumber||'No account number')+' · '+(r.active?'Active':'Inactive')+'</span><h3>'+esc(r.name)+'</h3><p>'+esc([r.phone,r.email].filter(Boolean).join(' · '))+'</p><span class="price">'+esc(money(r.totalDue))+' due</span></button>').join('')||'<p>No matching accounts.</p>';}
+function render(){const q=$('query').value.trim().toLowerCase(),filtered=rows.filter(r=>[r.name,r.accountNumber,r.phone,r.email].some(v=>String(v||'').toLowerCase().includes(q)));$('count').textContent=filtered.length+' of '+rows.length+' accounts';$('results').innerHTML=filtered.map(r=>'<button class="item" data-id="'+r.customerId+'"><span class="directory-photo"></span><span class="tag">'+esc(r.accountNumber||'No account number')+' · '+(r.active?'Active':'Inactive')+'</span><h3>'+esc(r.name)+'</h3><p>'+esc([r.phone,r.email].filter(Boolean).join(' · '))+'</p><span class="price">'+esc(money(r.totalDue))+' due</span></button>').join('')||'<p>No matching accounts.</p>';observePhotos(filtered);}
 async function load(){const version=++generation;rows=[];$('results').replaceChildren();note('Loading accounts…');try{const data=await call('customers/list');if(version!==generation||!csrf)return;rows=data.accounts;customerTypes=data.customerTypes||[];render();note('')}catch(e){if(version===generation)note(e.message,true)}}
 async function boot(){try{const token=new URLSearchParams(location.hash.slice(1)).get('activate');if(location.hash)history.replaceState(null,'',location.pathname);if(token)await call('activate',{token});const session=await call('session');csrf=session.csrfToken;permissions=session.permissions||[];if(!permissions.includes('CUSTOMER_ACCOUNTS')){reset();throw Error('Customer Accounts permission is required.')} $('auth').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;await load();}catch(e){note(e.message,true)}}
 function showDirectory(){
@@ -17,6 +17,7 @@ function showDirectory(){
   ++accountVersion;
   ++historyVersion;
   ++transactionVersion;
+  resetFiles();
   currentAccount=null;
   adjustment=null;
   activeTransaction=null;
@@ -38,7 +39,9 @@ function showDirectory(){
 }
 
 function renderAccount(account,focus=false){
+  if(currentAccount?.customerId!==account.customerId)resetFiles();
   currentAccount=account;
+  if(account.customerPhotoUrl)avatar(account,$('accountInitials'));
   $('accountInitials').textContent=account.name.trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toLocaleUpperCase();
   $('accountName').textContent=account.name;
   $('accountNumber').textContent=account.accountNumber||'No account number';
@@ -488,4 +491,270 @@ $('transactionBody').onclick=e=>{
 };
 $('activation').onsubmit=async e=>{e.preventDefault();try{const value=$('activationLink').value.trim(),url=new URL(value);const token=new URLSearchParams(url.hash.slice(1)).get('activate');if(!token)throw Error('Paste a fresh activation link from Web App Device Management.');await call('activate',{token});$('activationLink').value='';note('Browser activated. Sign in to continue.')}catch(err){note(err.message,true)}};
 $('editor').onsubmit=async e=>{e.preventDefault();const body={...(selected||{})};delete body.business;for(const field of $('editor').elements){if(!field.name||field.disabled)continue;body[field.name]=field.type==='checkbox'?field.checked:field.type==='number'?(field.value===''?null:Number(field.value)):field.value;}body.customerTypeId=body.customerTypeId?Number(body.customerTypeId):null;if(selected)body.expectedAccount=selected;$('save').disabled=true;$('saveNotice').textContent='Saving…';try{await call('customers/save',body);$('detail').close();const id=selected?.customerId;await load();if(id&&currentAccount?.customerId===id)await refreshAccount(id);note('Customer saved.')}catch(err){$('saveNotice').textContent=err.message;note(err.message,true)}finally{$('save').disabled=false}};
+const fileCall=(customerId,op,params={})=>call('customers/files',{customerId,op,...params});
+let libraryFiles=[],fileView=0,photoObserver,uploading=false;
+function resetFiles(){
+  ++fileView;
+  libraryFiles=[];
+  selectSection(false);
+  $('portraitEditor').close();
+  $('clearPhoto').hidden=true;
+  $('adjustPortrait').hidden=true;
+  $('fileSearch').value='';
+  $('fileStatus').textContent='';
+  $('originalList').replaceChildren();
+  $('filePreview').close();
+  $('previewImage').removeAttribute('src');
+  $('retryFile').hidden=true;
+  $('retryFile').onclick=null;
+}
+function thumbnail(encoded){
+  const image=new Image();
+  image.alt='';
+  image.src='data:image/png;base64,'+encoded;
+  return image;
+}
+async function avatar(account,node){
+  const version=accountVersion;
+  try{
+    const data=await fileCall(account.customerId,'avatar');
+    if(node.isConnected&&data.bytes&&(node!==$('accountInitials')||version===accountVersion&&currentAccount?.customerId===account.customerId))
+      node.replaceChildren(thumbnail(data.bytes));
+  }catch{/* keep initials */}
+}
+function observePhotos(filtered){
+  photoObserver?.disconnect();
+  const byId=new Map(filtered.map(row=>[String(row.customerId),row]));
+  photoObserver=new IntersectionObserver(changes=>{
+    for(const change of changes)if(change.isIntersecting){
+      photoObserver.unobserve(change.target);
+      const row=byId.get(change.target.parentElement?.dataset.id);
+      if(row?.customerPhotoUrl)avatar(row,change.target);
+    }
+  });
+  for(const node of $('results').querySelectorAll('.directory-photo'))photoObserver.observe(node);
+}
+async function showFiles(){
+  const customerId=currentAccount?.customerId,version=++fileView;
+  if(!customerId||$('library').hidden)return;
+  try{
+    const data=await fileCall(customerId,'list');
+    if(version!==fileView)return;
+    libraryFiles=data.files;
+    $('clearPhoto').hidden=!data.photo;
+    $('choosePortrait').textContent=data.photo?'Change profile photo':'Add profile photo';
+    $('adjustPortrait').hidden=!data.photo;
+    drawFiles();
+  }catch(e){if(version===fileView)$('fileStatus').textContent=e.message;}
+}
+function drawFiles(){
+  const id=currentAccount?.customerId;
+  const query=$('fileSearch').value.toLowerCase();
+  const items=libraryFiles.filter(f=>f.name.toLowerCase().includes(query));
+  const list=$('originalList');
+  list.replaceChildren();
+  if(!items.length)list.textContent=query?'No matches.':'No saved files yet.';
+  for(const f of items){
+    const row=document.createElement('article');
+    const title=document.createElement('strong');
+    title.textContent=f.name;
+    const detail=document.createElement('small');
+    detail.textContent=(f.size/1048576).toFixed(2)+' MB · '+new Date(f.date).toLocaleDateString()+(f.profile?' · Account photo':'');
+    row.append(title,detail);
+    if(f.preview)fileCall(id,'preview',{id:f.id}).then(data=>{
+      if(row.isConnected)row.prepend(thumbnail(data.bytes));
+    }).catch(()=>{});
+    const controls=document.createElement('div');
+    for(const action of [...(f.preview?['Preview','Set as photo']:[]),'Download original','Rename','Delete']){
+      const button=document.createElement('button');
+      button.type='button';button.textContent=action;
+      button.onclick=()=>fileAction(id,f,action);
+      controls.append(button);
+    }
+    row.append(controls);list.append(row);
+  }
+}
+const chunkBytes=524288;
+async function fileAction(customerId,file,action){
+  const params={id:file?.id};
+  const status=$('fileStatus');
+  try{
+    if(action==='Set as photo')return await framePhoto(customerId,file.id);
+    if(action==='Preview'){
+      const data=await fileCall(customerId,'preview',params);
+      if(currentAccount?.customerId!==customerId)return;
+      $('previewImage').src=thumbnail(data.bytes).src;
+      $('filePreview').showModal();return;
+    }
+    if(action==='Download original'){
+      const parts=[];
+      for(let offset=0;offset<file.size;offset+=chunkBytes){
+        const {bytes}=await fileCall(customerId,'read',{...params,offset});
+        if(currentAccount?.customerId!==customerId)return;
+        const data=Uint8Array.from(atob(bytes),c=>c.charCodeAt(0));
+        if(data.length!==Math.min(chunkBytes,file.size-offset))throw Error('Incomplete download.');
+        parts.push(new Blob([data]));
+        status.textContent='Downloading '+Math.round(100*(offset+data.length)/file.size)+'%';
+      }
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob(parts,{type:'application/octet-stream'}));
+      a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+      status.textContent='Original downloaded.';return;
+    }
+    if(action==='Delete'&&!confirm('Permanently delete '+file.name+'?'))return;
+    if(action==='Rename'){
+      params.name=prompt('Filename including extension',file.name);
+      if(!params.name)return;
+    }
+    await fileCall(customerId,({'Rename':'rename','Delete':'delete','Remove photo':'clear','Set as photo':'photo'})[action],params);
+    if(currentAccount?.customerId!==customerId)return;
+    status.textContent='';
+    await showFiles();
+    if(action!=='Rename'){await refreshAccount(customerId);await load();}
+  }catch(e){if(currentAccount?.customerId===customerId)status.textContent=e.message;}
+}
+async function uploadQueue(queue,customerId){
+  if(uploading||!customerId||customerId!==currentAccount?.customerId)return;
+  uploading=true;
+  $('retryFile').hidden=true;
+  $('originals').disabled=true;
+  const status=$('fileStatus');
+  try{
+    while(queue.length){
+      const {file,id,portrait}=queue[0];
+      if(!file.size||file.size>524288000)throw Error(file.name+' must be nonempty and at most 500 MB.');
+      let {offset}=await fileCall(customerId,'begin',{name:file.name,id,size:file.size});
+      while(offset<file.size){
+        if(currentAccount?.customerId!==customerId)return;
+        const data=new Uint8Array(await file.slice(offset,offset+chunkBytes).arrayBuffer());
+        let binary='';
+        for(let i=0;i<data.length;i+=8192)binary+=String.fromCharCode(...data.subarray(i,i+8192));
+        const result=await fileCall(customerId,'chunk',{id,offset,bytes:btoa(binary)});
+        offset=result.offset;
+        status.textContent=file.name+' · '+Math.floor(offset*100/file.size)+'%';
+      }
+      await fileCall(customerId,'finish',{id});
+      queue.shift();
+      if(portrait)await framePhoto(customerId,id);
+      if(currentAccount?.customerId!==customerId)return;
+      await showFiles();
+    }
+    status.textContent='Originals saved.';
+    $('retryFile').onclick=null;
+  }catch(e){
+    if(currentAccount?.customerId===customerId){
+      status.textContent=e.message;
+      $('retryFile').hidden=false;
+      $('retryFile').onclick=()=>uploadQueue(queue,customerId);
+    }
+  }finally{uploading=false;$('originals').disabled=false;}
+}
+function addOriginals(files){
+  uploadQueue(Array.from(files,file=>({file,id:crypto.randomUUID()})),currentAccount?.customerId);
+}
+$('originals').onchange=e=>{addOriginals(e.target.files);e.target.value='';};
+$('fileDrop').ondragover=e=>e.preventDefault();
+$('fileDrop').ondrop=e=>{e.preventDefault();addOriginals(e.dataTransfer.files);};
+$('fileSearch').oninput=drawFiles;
+function selectSection(files){
+  $('detailsTab').setAttribute('aria-pressed',String(!files));
+  $('filesTab').setAttribute('aria-pressed',String(files));
+  $('accountOverview').hidden=files;
+  $('library').hidden=!files;
+  if(files)showFiles();
+}
+$('detailsTab').onclick=()=>selectSection(false);
+$('filesTab').onclick=()=>selectSection(true);
+$('choosePortrait').onclick=()=>$('portraitInput').click();
+$('portraitInput').onchange=e=>{
+  const file=e.target.files[0];
+  e.target.value='';
+  if(file)uploadQueue([{file,id:crypto.randomUUID(),portrait:true}],currentAccount?.customerId);
+};
+$('adjustPortrait').onclick=async()=>{
+  const id=currentAccount?.customerId;
+  const active=libraryFiles.find(f=>f.profile);
+  try{
+    if(active)return await framePhoto(id,active.id);
+    const {bytes}=await fileCall(id,'avatar');
+    if(!bytes)throw Error('Choose the original photo again to frame it.');
+    const image=Uint8Array.from(atob(bytes),c=>c.charCodeAt(0));
+    const file=new File([image],image[0]===137?'Profile.png':'Profile.jpg');
+    await uploadQueue([{file,id:crypto.randomUUID(),portrait:true}],id);
+  }catch(e){$('fileStatus').textContent=e.message;}
+};
+function placePhoto(key,image,frame){
+  const view=$(key+'View'),zoom=$(key+'Zoom');
+  let drag;
+  function geometry(){
+    const scale=Math.max(view.width/image.naturalWidth,view.height/image.naturalHeight)*frame.zoom;
+    return [image.naturalWidth*scale,image.naturalHeight*scale];
+  }
+  function paint(){
+    const [w,h]=geometry(),ctx=view.getContext('2d');
+    ctx.clearRect(0,0,view.width,view.height);
+    ctx.drawImage(image,(view.width-w)*frame.x,(view.height-h)*frame.y,w,h);
+    zoom.value=frame.zoom;
+  }
+  function shift(dx,dy){
+    const [w,h]=geometry(),bounds=view.getBoundingClientRect();
+    const move=(position,delta,space)=>Math.abs(space)<0.01?0.5:Math.max(0,Math.min(1,position+delta/space));
+    frame.x=move(frame.x,dx*view.width/bounds.width,view.width-w);
+    frame.y=move(frame.y,dy*view.height/bounds.height,view.height-h);
+    paint();
+  }
+  view.tabIndex=0;
+  view.onkeydown=e=>{
+    const direction={ArrowUp:[0,-4],ArrowDown:[0,4],ArrowLeft:[-4,0],ArrowRight:[4,0]}[e.key];
+    if(direction){e.preventDefault();shift(...direction);}
+  };
+  view.onpointerdown=e=>{
+    view.setPointerCapture(e.pointerId);
+    drag=e;
+  };
+  view.onpointermove=e=>{
+    if(drag?.pointerId!==e.pointerId)return;
+    shift(e.clientX-drag.clientX,e.clientY-drag.clientY);
+    drag=e;
+  };
+  view.onlostpointercapture=()=>{drag=null;};
+  zoom.oninput=()=>{frame.zoom=Number(zoom.value);paint();};
+  $(key+'Reset').onclick=()=>{Object.assign(frame,{x:0.5,y:0.5,zoom:1});paint();};
+  paint();
+}
+async function framePhoto(customerId,id){
+  const version=accountVersion;
+  const [params,data]=await Promise.all([fileCall(customerId,'frames',{id}),fileCall(customerId,'preview',{id})]);
+  const image=thumbnail(data.bytes);
+  await image.decode();
+  if(version!==accountVersion||customerId!==currentAccount?.customerId)return;
+  const frames=JSON.parse(params.frames);
+  $('cardView').width=params.width;
+  $('cardView').height=params.height;
+  for(const key of ['circle','card']){
+    frames[key]??={x:0.5,y:0.5,zoom:1};
+    placePhoto(key,image,frames[key]);
+  }
+  const dialog=$('portraitEditor'),save=$('saveFrames');
+  $('frameMessage').textContent='';
+  $('cancelFrames').onclick=()=>dialog.close();
+  save.onclick=async()=>{
+    if(currentAccount?.customerId!==customerId)return;
+    save.disabled=true;
+    $('cancelFrames').disabled=true;
+    $('frameMessage').textContent='Saving photos…';
+    try{
+      await fileCall(customerId,'frame',{id,...frames});
+      if(version!==accountVersion||currentAccount?.customerId!==customerId)return;
+      dialog.close();
+      $('fileStatus').textContent='Profile and loyalty card photos saved.';
+      await Promise.all([showFiles(),refreshAccount(customerId),load()]);
+    }catch(e){
+      $(dialog.open?'frameMessage':'fileStatus').textContent=e.message;
+    }finally{save.disabled=false;$('cancelFrames').disabled=false;}
+  };
+  dialog.showModal();
+}
+
+$('clearPhoto').onclick=()=>fileAction(currentAccount.customerId,null,'Remove photo');
 document.addEventListener('visibilitychange',()=>{if(document.hidden)reset();else boot()});boot();})();

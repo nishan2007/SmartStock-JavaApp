@@ -16,14 +16,21 @@ import java.util.List;
 final class CustomOrderPricingDialog {
     private CustomOrderPricingDialog() {}
     static JsonObject prompt(Component parent,long id,PricingDetails details) {
+        return prompt(parent,id,details,false);
+    }
+    static JsonObject prompt(Component parent,long id,PricingDetails details,boolean savedItemsOnly) {
+        return prompt(parent,id,details,savedItemsOnly,null);
+    }
+    static JsonObject prompt(Component parent,long id,PricingDetails details,boolean savedItemsOnly,
+                             ManagerApprovalService.OverrideContext remoteOverride) {
         var gson=LanJson.create();
-        DefaultTableModel model=new DefaultTableModel(new String[]{"Item / quantity","Width","Length","Unit price / rate","Discount %","Discount reason","Price override reason"},0) {
-            public boolean isCellEditable(int row,int column){return column>0;}
-        };
         List<Snapshot> savedLines=new ArrayList<>(details.lines());
+        List<List<Integer>> groups=groups(savedLines);
+        DefaultTableModel model=new DefaultTableModel(new String[]{"Item / quantity","Width","Length","Unit price / rate","Discount %","Discount reason","Price override reason"},0) {
+            public boolean isCellEditable(int row,int column){return column>0 && (!savedLines.get(groups.get(row).get(0)).quickPick() || column==4 || column==5);}
+        };
         List<AddedLine> addedLines=new ArrayList<>();
         long[] nextTemporaryId={-1};
-        List<List<Integer>> groups=groups(savedLines);
         List<List<PrintAddonRequest>> addons=new ArrayList<>();
         for(var group:groups) {
             var line=savedLines.get(group.get(0));
@@ -33,7 +40,7 @@ final class CustomOrderPricingDialog {
         JTable table=new JTable(model);table.setRowHeight(28);table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setBackground(ui.design.DeckersPalette.fieldBackground());table.setForeground(ui.design.DeckersPalette.text());
         JButton editAddons=new JButton("Edit selected group's add-ons");
-        editAddons.addActionListener(e->{int row=table.getSelectedRow();if(row<0){JOptionPane.showMessageDialog(parent,"Select an item group first.");return;}editAddons(parent,addons.get(row),details);});
+        editAddons.addActionListener(e->{int row=table.getSelectedRow();if(row<0){JOptionPane.showMessageDialog(parent,"Select an item group first.");return;}if(savedLines.get(groups.get(row).get(0)).quickPick()){JOptionPane.showMessageDialog(parent,"This Quick Pick uses its saved print options.");return;}editAddons(parent,addons.get(row),details);});
         JButton split=new JButton("Edit selected group individually");
         split.addActionListener(e->{
             if(table.isEditing()&&!table.getCellEditor().stopCellEditing())return;
@@ -54,7 +61,7 @@ final class CustomOrderPricingDialog {
             if(details.additionOptions()!=null)choices.addAll(details.additionOptions());
             JComboBox<Object> item=new JComboBox<>(choices.toArray());
             JTextField description=new JTextField(30),size=new JTextField(12),color=new JTextField(12);
-            JSpinner quantity=new JSpinner(new SpinnerNumberModel(1,1,500,1));
+            JTextField quantity=new JTextField("1",8);
             JTextArea lineNotes=new JTextArea(3,30);lineNotes.setLineWrap(true);lineNotes.setWrapStyleWord(true);
             JPanel form=new JPanel(new GridLayout(0,2,8,8));
             form.add(new JLabel("Catalogue item or manual:"));form.add(item);
@@ -66,8 +73,16 @@ final class CustomOrderPricingDialog {
                 boolean manual=item.getSelectedIndex()==0;
                 if(manual&&!PermissionManager.hasPermission("MANUAL_CUSTOM_ORDER_ENTRY")){JOptionPane.showMessageDialog(parent,"You need Manual Custom Order Entry permission.");continue;}
                 if(manual&&description.getText().isBlank()){JOptionPane.showMessageDialog(parent,"Enter the item description.");continue;}
-                try{quantity.commitEdit();}catch(java.text.ParseException invalid){JOptionPane.showMessageDialog(parent,"Enter a valid quantity.");continue;}
-                int count=(Integer)quantity.getValue();if(addedLines.size()+count>500){JOptionPane.showMessageDialog(parent,"Add no more than 500 new units.");continue;}
+                int count;
+                try {
+                    count = Integer.parseInt(quantity.getText().trim());
+                } catch (NumberFormatException invalid) {
+                    count = 0;
+                }
+                if (count < 1) {
+                    JOptionPane.showMessageDialog(parent,"Enter a positive whole quantity.");
+                    continue;
+                }
                 AdditionOption option=manual?new AdditionOption(null,null,description.getText().trim(),null,size.getText().trim(),color.getText().trim(),"VARIABLE",null,null,null,null):(AdditionOption)item.getSelectedItem();
                 List<Integer> members=new ArrayList<>();
                 for(int n=0;n<count;n++){
@@ -92,7 +107,9 @@ final class CustomOrderPricingDialog {
             members.stream().sorted(java.util.Comparator.reverseOrder()).forEach(index->savedLines.remove((int)index));
             for(int i=0;i<groups.size();i++)groups.set(i,groups.get(i).stream().map(index->index-(int)members.stream().filter(removed->removed<index).count()).toList());
         });
-        JPanel actions=new JPanel(new FlowLayout(FlowLayout.LEFT));actions.setOpaque(false);actions.add(addItem);actions.add(removeNew);actions.add(editAddons);actions.add(split);
+        JPanel actions=new JPanel(new FlowLayout(FlowLayout.LEFT));actions.setOpaque(false);
+        if(!savedItemsOnly){actions.add(addItem);actions.add(removeNew);actions.add(editAddons);}
+        actions.add(split);
         JPanel panel=new JPanel(new BorderLayout(8,8));panel.setBackground(ui.design.DeckersPalette.surface());
         JTextArea instructions=new JTextArea("Matching units are grouped. Prices, dimensions, discounts and add-ons apply to EVERY unit in the selected group. Split a group to edit individual units. Area items need width and length; the configured material width is used for billing. Edit add-on charges and print line counts separately. Deposits received: $"+details.paid()+". Automatic customer discount: "+details.customerDiscountPercent()+"%.");
         instructions.setEditable(false);instructions.setLineWrap(true);instructions.setWrapStyleWord(true);instructions.setOpaque(false);instructions.setRows(4);panel.add(instructions,BorderLayout.NORTH);
@@ -116,13 +133,15 @@ final class CustomOrderPricingDialog {
                     if(saved.configuredRate()!=null&&input.rate().compareTo(saved.configuredRate())!=0) {
                         if(priceReason.isBlank())throw new IllegalArgumentException("Enter a price override reason for "+saved.itemName()+".");
                         if(!PermissionManager.hasPermission("CUSTOM_ORDER_PRICE_OVERRIDE")&&!PermissionManager.hasPermission("CUSTOM_ORDER_OVERRIDES")) {
-                            var approval=ManagerApprovalService.requestApproval(parent,"CUSTOM_ORDER_PRICE_OVERRIDE","Custom Order Price Override","Reason for price override:");if(approval==null){cancelled=true;break;}priceToken=approval.lanApprovalToken();priceReason=approval.reason();
+                            if(savedItemsOnly)throw new IllegalArgumentException("A user with price override permission must save the price change.");
+                            var approval=ManagerApprovalService.requestApproval(parent,remoteOverride,"CUSTOM_ORDER_PRICE_OVERRIDE","Custom Order Price Override","Reason for price override:");if(approval==null){cancelled=true;break;}priceToken=approval.lanApprovalToken();priceReason=approval.reason();
                         }
                     }
                     if(input.discountPercent().signum()>0) {
                         if(discountReason.isBlank())throw new IllegalArgumentException("Enter a discount reason for "+saved.itemName()+".");
                         if(!PermissionManager.hasPermission("CUSTOM_ORDER_LINE_DISCOUNT")&&!PermissionManager.hasPermission("CUSTOM_ORDER_OVERRIDES")) {
-                            var approval=ManagerApprovalService.requestApproval(parent,"CUSTOM_ORDER_LINE_DISCOUNT","Custom Order Line Discount Override","Reason for discount override:");if(approval==null){cancelled=true;break;}discountToken=approval.lanApprovalToken();discountReason=approval.reason();
+                            if(savedItemsOnly)throw new IllegalArgumentException("A user with discount permission must save the discount.");
+                            var approval=ManagerApprovalService.requestApproval(parent,remoteOverride,"CUSTOM_ORDER_LINE_DISCOUNT","Custom Order Line Discount Override","Reason for discount override:");if(approval==null){cancelled=true;break;}discountToken=approval.lanApprovalToken();discountReason=approval.reason();
                         }
                     }
                     approved.add(new PricingLine(input.lineId(),input.width(),input.length(),input.rate(),input.addons(),input.discountPercent(),discountReason,discountToken,priceReason,priceToken));

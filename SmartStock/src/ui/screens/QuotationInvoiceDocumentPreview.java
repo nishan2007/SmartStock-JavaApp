@@ -4,6 +4,7 @@ import Receipt.QuotationInvoiceDocumentBuilder;
 import ui.components.AppMenuBar;
 import ui.components.LoadingStatePanel;
 import ui.helpers.CachedUiLoader;
+import ui.helpers.LetterPrintDialog;
 import ui.helpers.SessionDataCache;
 import ui.helpers.ResponsiveTask;
 import ui.helpers.WindowHelper;
@@ -243,15 +244,9 @@ public class QuotationInvoiceDocumentPreview extends JFrame {
         try {
             PrinterJob job = PrinterJob.getPrinterJob();
             job.setJobName(getTitle());
-            PageFormat pageFormat = createLetterPageFormat(job);
-            if (isSalesDocumentHtml(documentText)) {
-                job.setPrintable(new HtmlPagePrintable(extractSalesDocumentPages(documentText)), pageFormat);
-            } else {
-                job.setPrintable(documentPane.getPrintable(null, null), pageFormat);
-            }
-            if (job.printDialog()) {
-                job.print();
-            }
+            PageFormat pageFormat = letterPageFormat();
+            job.setPrintable(documentPane.getPrintable(null, null), pageFormat);
+            LetterPrintDialog.print(this, job, pageFormat);
         } catch (PrinterException ex) {
             JOptionPane.showMessageDialog(
                     this,
@@ -260,11 +255,6 @@ public class QuotationInvoiceDocumentPreview extends JFrame {
                     JOptionPane.ERROR_MESSAGE
             );
         }
-    }
-
-    private PageFormat createLetterPageFormat(PrinterJob job) {
-        PageFormat pageFormat = letterPageFormat();
-        return pageFormat;
     }
 
     static PageFormat letterPageFormat() {

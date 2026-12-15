@@ -1,0 +1,6 @@
+SmartStudio 0.1.141
+- Open, edit, preview and print Word documents in the Documents workspace.
+- Reopen saved designs from the design space picker.
+- Plaque guides follow the printable area.
+
+Update the SmartStock server to 1.1.197 first for shared documents.

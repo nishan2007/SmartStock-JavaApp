@@ -13,7 +13,8 @@ import java.util.function.Consumer;
 /** Search is local to the chooser; filtered rows retain their original identity. */
 final class BadgeTemplatePicker extends JPanel {
     enum Kind { CURRENT, BUILTIN, BLANK, IMPORT, FILE }
-    record Choice(String label, Kind kind, Path file) {
+    record Choice(String label, Kind kind, Path file, SharedPublicationLibrary.Job job) {
+        Choice(String label, Kind kind, Path file){this(label,kind,file,null);}
         @Override public String toString(){return label;}
     }
     private final JTextField search=new JTextField();

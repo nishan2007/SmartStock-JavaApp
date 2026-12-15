@@ -14,7 +14,7 @@ export async function templateSubmissionRoute(request,env,configured){
  if(!(request.headers.get('Content-Type')||'').startsWith('application/json'))return error('Send JSON.',415);
  try{
   const body=await bounded(request,12*1024*1024);
-  const destination=new URL('/shop/internal/template-submit',store.url);
+  const destination=new URL('/shop/internal/template-submit',store.studioUrl||store.url);
   const response=await fetch(destination,{method:'POST',headers:{'Content-Type':'application/json','X-Storefront-Key':key,'X-Storefront-Instance':store.instanceId,'X-Submission-Client':request.headers.get('CF-Connecting-IP')||'unknown'},body,redirect:'manual',signal:AbortSignal.timeout(30000)});
   if(![200,400,403,409,413,429].includes(response.status))return error('The store is unavailable. Keep your entries and retry.',503);
   return new Response(response.body,{status:response.status,headers:{...headers,'Content-Type':'application/json'}});

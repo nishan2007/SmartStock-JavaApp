@@ -78,9 +78,17 @@ class CustomOrderSizeSetsTest {
         var small=sizes().get(0);var red=new CustomOrderSizeSetEditor.SizeQuantity(variant(14,"Medium","Red",100),2);
         assertThrows(IllegalArgumentException.class,()->CustomOrderSizeSets.expand(item,shared(0),List.of(small,small),false,false));
         assertThrows(IllegalArgumentException.class,()->CustomOrderSizeSets.expand(item,shared(0),List.of(small,red),false,false));
-        for(String bad:List.of("-1","1.5","no","5001"))assertThrows(IllegalArgumentException.class,()->CustomOrderSizeSetEditor.quantity(bad));
+        for(String bad:List.of("-1","1.5","no","2147483648"))assertThrows(IllegalArgumentException.class,()->CustomOrderSizeSetEditor.quantity(bad));
         assertEquals(0,CustomOrderSizeSetEditor.quantity("0"));assertEquals(5,CustomOrderSizeSetEditor.quantity("5"));
         assertThrows(IllegalArgumentException.class,()->new CustomOrderSizeSetEditor.SizeQuantity(small.variant(),0));
+    }
+    @Test void bulkSizeSetExpandsEveryUnitAndPersonalizationSlot() {
+        int quantity = CustomOrderSizeSetEditor.quantity("5001");
+        var sizes = List.of(new CustomOrderSizeSetEditor.SizeQuantity(sizes().get(0).variant(), quantity));
+        assertEquals(5001, CustomOrderSizeSets.expand(item,shared(0),sizes,false,false).size());
+        var slots = CustomOrderShirtText.slots(sizes,null,null,1);
+        assertEquals(5001, slots.size());
+        assertEquals(5001, slots.get(slots.size() - 1).number());
     }
     @Test void onlySameColourFixedPriceCatalogueSizesAreOffered() {
         var small=sizes().get(0).variant();var medium=sizes().get(1).variant();var red=variant(14,"Medium","Red",100);

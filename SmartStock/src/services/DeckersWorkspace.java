@@ -14,10 +14,16 @@ final class DeckersWorkspace {
     record User(int id, String name, Set<String> permissions,DeckersScreens.Api api) {
         User(int id,String name,Set<String> permissions){this(id,name,permissions,null);}
     }
-    @FunctionalInterface interface Authentication { User require(HttpExchange exchange, Connection connection) throws Exception; }
+    @FunctionalInterface interface Authentication {
+        User require(HttpExchange exchange, Connection connection, CompanyDeviceApproval approval) throws Exception;
+    }
     static final Map<String,String> ICONS = Map.ofEntries(
         Map.entry("ORDERS", "shared-mobile/icons/ORDERS.png"),
         Map.entry("INVENTORY", "shared-mobile/icons/INVENTORY.png"),
+        Map.entry("INVENTORY_EXPENSE", "shared-mobile/icons/BALANCE_SHEET.png"),
+        Map.entry("EMPLOYEES", "shared-mobile/icons/EMPLOYEES.png"),
+        Map.entry("WEB_STATUS", "ICONS/MainMenuWebStatus.png"),
+        Map.entry("OVERRIDE_CODES", "shared-mobile/icons/EMPLOYEE_WEB.png"),
         Map.entry("EDIT_ITEMS", "shared-mobile/icons/EDIT_ITEMS.png"),
         Map.entry("CUSTOMERS", "shared-mobile/icons/CUSTOMERS.png"),
         Map.entry("PHONE_MINUTES", "shared-mobile/icons/PHONE_MINUTES.png"),
@@ -31,7 +37,7 @@ final class DeckersWorkspace {
         Map.entry("IMAGE_STUDIO", "shared-mobile/icons/IMAGE_STUDIO.png"),
         Map.entry("CUSTOM_ORDER_DESIGN", "shared-mobile/icons/CUSTOM_ORDER_DESIGN.png"),
         Map.entry("CUSTOM_ORDER_SPOILS", "shared-mobile/icons/CUSTOM_ORDER_SPOILS.png"));
-    private static final List<String> ORDER = List.of("PAYROLL","ORDERS","INVENTORY","EDIT_ITEMS","CUSTOMERS","PHONE_MINUTES","BALANCE_SHEET","EMPLOYEE_WEB","OVERSEAS_ORDERS","SCHEDULER","MOBILE_ITEMS","RECEIVING","IMAGE_STUDIO","CUSTOM_ORDER_DESIGN","CUSTOM_ORDER_SPOILS");
+    private static final List<String> ORDER = List.of("PAYROLL","ORDERS","INVENTORY","INVENTORY_EXPENSE","OVERRIDE_CODES","WEB_STATUS","EDIT_ITEMS","CUSTOMERS","PHONE_MINUTES","BALANCE_SHEET","EMPLOYEE_WEB","EMPLOYEES","OVERSEAS_ORDERS","SCHEDULER","MOBILE_ITEMS","RECEIVING","IMAGE_STUDIO","CUSTOM_ORDER_DESIGN","CUSTOM_ORDER_SPOILS");
 
     static boolean canOpen(String key, Set<String> p) {
         return switch(key) {
@@ -39,7 +45,11 @@ final class DeckersWorkspace {
             case "EDIT_ITEMS" -> p.contains("EDIT_ITEM") || customCatalogue(p);
             case "RECEIVING" -> p.contains("RECEIVING_INVENTORY");
             case "INVENTORY" -> p.contains("VIEW_INVENTORY");
-            case "ORDERS" -> p.contains("ACCESS_EMPLOYEE_WEB") && OrdersWebService.canView(p);
+            case "INVENTORY_EXPENSE" -> p.contains("RECORD_STOCK_EXPENSE");
+            case "EMPLOYEES" -> p.contains("EMPLOYEE_MANAGEMENT");
+            case "WEB_STATUS" -> p.contains("DEVICE_MANAGEMENT");
+            case "OVERRIDE_CODES" -> RemoteOverrideCodes.canIssue(p);
+            case "ORDERS" -> p.contains("ACCESS_EMPLOYEE_WEB") && (OrdersWebService.canView(p) || p.contains("CREATE_CUSTOM_ORDER"));
             case "EMPLOYEE_WEB" -> p.contains("ACCESS_EMPLOYEE_WEB");
             case "OVERSEAS_ORDERS" -> p.contains("ACCESS_EMPLOYEE_WEB") && OverseasOrderService.canView(p);
             case "PAYROLL" -> p.contains("PAYROLL_DASHBOARD");
@@ -61,6 +71,28 @@ final class DeckersWorkspace {
                 "icon","icons/"+key+(ICONS.get(key).endsWith(".svg")?".svg":".png"),"localOnly",app.gateway().equals("mobile")));
         }
         return result;
+    }
+    static Map<String,Object> storeContext(Connection connection,int user,Integer serverLocation)throws Exception {
+        if(serverLocation==null||serverLocation<=0)return Map.of();
+        List<Map<String,Object>> assigned=new ArrayList<>();
+        String name="";
+        try(var query=connection.prepareStatement("""
+                SELECT l.location_id,l.name,ul.user_id IS NOT NULL AS assigned
+                FROM locations l LEFT JOIN user_locations ul ON ul.location_id=l.location_id AND ul.user_id=?
+                WHERE l.location_id=? OR ul.user_id IS NOT NULL ORDER BY l.name,l.location_id
+                """)) {
+            query.setInt(1,user);
+            query.setInt(2,serverLocation);
+            try(var rows=query.executeQuery()) {
+                while(rows.next()) {
+                    int id=rows.getInt("location_id");
+                    String locationName=rows.getString("name");
+                    if(id==serverLocation)name=locationName;
+                    if(rows.getBoolean("assigned"))assigned.add(Map.of("id",id,"name",locationName));
+                }
+            }
+        }
+        return Map.of("id",serverLocation,"name",name,"assigned",assigned);
     }
     static String asset(String route) {
         if(route.equals("repair-qr.js"))return "mobile-web/orders-barcode.js";
@@ -93,6 +125,43 @@ final class DeckersWorkspace {
 
     static boolean managedOrigin(String origin,Integer locationId){
         return locationId!=null&&locationId>0&&("https://store-"+locationId+"-web.deckers.gy").equals(origin);
+    }
+    static boolean storeWorkspaceOrigin(String origin) {
+        return origin!=null&&(ORIGIN.equals(origin)||origin.matches("https://store-[1-9][0-9]{0,8}-web\\.deckers\\.gy"));
+    }
+    static boolean routedStoreRequest(HttpExchange request) {
+        return storeWorkspaceOrigin(request.getRequestHeaders().getFirst("Origin"))
+                &&("OPTIONS".equals(request.getRequestMethod())||request.getRequestHeaders().containsKey("X-Deckers-Workspace-Store"));
+    }
+    static boolean storeWorkspaceCors(HttpExchange request) throws java.io.IOException {
+        String origin=request.getRequestHeaders().getFirst("Origin");
+        if(!storeWorkspaceOrigin(origin))return false;
+        var headers=request.getResponseHeaders();
+        headers.set("Access-Control-Allow-Origin",origin);
+        headers.set("Access-Control-Allow-Credentials","true");
+        headers.add("Vary","Origin");
+        headers.set("Cache-Control","no-store");
+        if(!"OPTIONS".equals(request.getRequestMethod()))return false;
+        headers.set("Access-Control-Allow-Methods","POST");
+        headers.set("Access-Control-Allow-Headers","Content-Type, X-CSRF-Token, Idempotency-Key, X-Deckers-Workspace-Store");
+        request.sendResponseHeaders(204,-1);
+        return true;
+    }
+    static boolean requireSelectedStore(HttpExchange request,Integer serverLocation)throws MobileDeviceService.Denied {
+        String selected=request.getRequestHeaders().getFirst("X-Deckers-Workspace-Store");
+        if(selected==null)return false;
+        if(serverLocation==null||!Integer.toString(serverLocation).equals(selected))
+            throw new MobileDeviceService.Denied(409,"WRONG_STORE_SERVER","The connected server does not match the selected store.");
+        return true;
+    }
+
+    static void requireStoreAssignment(Connection connection,int employee,int store)throws Exception {
+        try(var query=connection.prepareStatement("SELECT 1 FROM user_locations WHERE user_id=? AND location_id=?")) {
+            query.setInt(1,employee);query.setInt(2,store);
+            try(var result=query.executeQuery()) {
+                if(!result.next())throw new MobileDeviceService.Denied(403,"STORE_ACCESS_DENIED","Your account is not assigned to this store.");
+            }
+        }
     }
     static String workspaceHome(String configured,Integer locationId){
         return managedOrigin(configured,locationId)?configured+"/employees/mobile-management/":HOME;

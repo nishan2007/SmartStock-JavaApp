@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { isStudioTemplateKind, studioTemplateFormats } from './file-identity.js';
 
 const inside = (root, path) => {
     const part = relative(root, path);
@@ -30,11 +31,11 @@ export async function prepareLegacyPreviews({ storeRoots, catalog, recoveryRoot,
     for (const record of catalog.records) {
         const root = storeRoots[record.store], parts = record.parts, legacy = record.legacy;
         if (!root || !Array.isArray(parts) || parts.length < 4 || parts[0] !== 'Studio Jobs' ||
-            !legacy || parts[1] !== legacy.kind || !['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS'].includes(legacy.kind) ||
+            !legacy || parts[1] !== legacy.kind || !isStudioTemplateKind(legacy.kind) ||
             !/^[a-f0-9-]{36}$/u.test(legacy.id) || !/^[1-9]\d{0,8}$/u.test(legacy.storageStoreId) ||
             !parts.every(part => typeof part === 'string' && part && !/[<>:"/\\|?*\x00-\x1f]/u.test(part) && !/[ .]$/u.test(part) && part !== '..') ||
             !/^[a-f0-9]{64}$/u.test(record.sha256)) throw new Error('Invalid migrated preview record.');
-        const extension = legacy.kind === 'BADGE' ? '.sstbadge' : '.sspub';
+        const extension = studioTemplateFormats[legacy.kind];
         if (!parts.at(-1).endsWith('-' + legacy.id + extension)) throw new Error('Preview target does not match its migrated identity.');
         let path = root;await plain(path, true);
         for (let index = 0; index < parts.length; index++) { path = join(path, parts[index]);await plain(path, index < parts.length - 1); }

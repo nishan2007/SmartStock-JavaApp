@@ -9,20 +9,13 @@ final class LetterReceiptPagination {
                            int pageIndex) {
         int standardCapacity = capacity(imageableHeight, lineHeight);
         int firstCapacity = capacity(imageableHeight - firstPageReservedHeight, lineHeight);
-        int firstAndLastCapacity = capacity(
-                imageableHeight - firstPageReservedHeight - lastPageReservedHeight, lineHeight);
-        int lastCapacity = capacity(imageableHeight - lastPageReservedHeight, lineHeight);
-
-        if (lineCount <= firstAndLastCapacity) {
+        int totalPages = pageCount(lineCount, imageableHeight, lineHeight, firstPageReservedHeight, lastPageReservedHeight);
+        if (totalPages == 1) {
             return pageIndex == 0 ? new PageSlice(0, lineCount, true) : null;
         }
 
         int firstCount = Math.min(lineCount, firstCapacity);
         int remaining = lineCount - firstCount;
-        int pagesAfterFirst = remaining <= lastCapacity
-                ? 1
-                : 1 + divideRoundingUp(remaining - lastCapacity, standardCapacity);
-        int totalPages = 1 + pagesAfterFirst;
         if (pageIndex < 0 || pageIndex >= totalPages) {
             return null;
         }
@@ -45,6 +38,13 @@ final class LetterReceiptPagination {
             linesRemaining -= count;
         }
         return null;
+    }
+
+    static int pageCount(int lineCount, int height, int lineHeight, int firstReserved, int lastReserved) {
+        if (lineCount <= capacity(height - firstReserved - lastReserved, lineHeight)) return 1;
+        int remaining = Math.max(0, lineCount - capacity(height - firstReserved, lineHeight));
+        int extraLines = Math.max(0, remaining - capacity(height - lastReserved, lineHeight));
+        return 2 + divideRoundingUp(extraLines, capacity(height, lineHeight));
     }
 
     private static int capacity(int availableHeight, int lineHeight) {

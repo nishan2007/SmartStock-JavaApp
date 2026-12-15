@@ -10,9 +10,89 @@ import static services.StorefrontService.*;
 
 /** Creates only disposable databases on an explicitly selected loopback test cluster. */
 class StorefrontDatabaseIntegrationTest {
-    @Test void twoStoreAcceptanceReplayPriceLockAndExpiry()throws Exception{
-        String admin=System.getProperty("storefront.test.admin","");assumeTrue(!admin.isBlank());
+    @Test void publishesCustomStockByStoreAndVariant() throws Exception {
+        String admin = isolatedAdminUrl();
+        String database = "smartstock_dev_sf_stock_" + UUID.randomUUID().toString().replace("-", "");
+        try (var root = DriverManager.getConnection(admin, "storefront_test", "")) {
+            execute(root, "CREATE DATABASE " + database);
+            try (var store = DriverManager.getConnection(admin.replace("/postgres", "/" + database), "storefront_test", "")) {
+                SchemaContractService.installLocalBaseline(store);
+                StorefrontSchema.ensure(store);
+                seed(store);
+                execute(store, """
+                    INSERT INTO custom_order_items(custom_item_id,item_name,product_type,is_sublimation,is_laser,has_variants)
+                    VALUES (901,'Cup','INVENTORY',true,false,false),
+                           (902,'Plaque','INVENTORY',true,false,true),
+                           (903,'Engraving','SERVICE',false,true,false)
+                    """);
+                execute(store, """
+                    INSERT INTO custom_order_item_variants(custom_variant_id,custom_item_id,variant_name,is_active)
+                    VALUES (911,902,'Square',true),(912,902,'Heart',true),(913,902,'Archived',false)
+                    """);
+                execute(store, "INSERT INTO custom_item_inventory(custom_item_id,location_id,quantity_on_hand) VALUES (901,2,3)");
+                execute(store, """
+                    INSERT INTO custom_variant_inventory(custom_variant_id,location_id,quantity_on_hand)
+                    VALUES (911,1,-1),(912,1,1),(913,2,12)
+                    """);
+
+                var first = catalog(snapshot(store, 1));
+                var second = catalog(snapshot(store, 2));
+                var firstItems = first.getAsJsonArray("sublimationProducts");
+                var secondItems = second.getAsJsonArray("sublimationProducts");
+                assertTrue(firstItems.get(0).getAsJsonObject().get("outOfStock").getAsBoolean());
+                assertFalse(secondItems.get(0).getAsJsonObject().get("outOfStock").getAsBoolean());
+                var plaque = firstItems.get(1).getAsJsonObject();
+                assertFalse(plaque.get("outOfStock").getAsBoolean());
+                var variants = plaque.getAsJsonArray("variants");
+                assertEquals(2, variants.size());
+                assertTrue(variants.get(0).getAsJsonObject().get("outOfStock").getAsBoolean());
+                assertFalse(variants.get(1).getAsJsonObject().get("outOfStock").getAsBoolean());
+                assertTrue(secondItems.get(1).getAsJsonObject().get("outOfStock").getAsBoolean());
+                assertFalse(first.getAsJsonArray("laserProducts").get(0).getAsJsonObject().has("outOfStock"));
+            } finally {
+                execute(root, "DROP DATABASE " + database + " WITH (FORCE)");
+            }
+        }
+    }
+
+    @Test void publishesBrandsForVisibleProductsAtTheSelectedStore() throws Exception {
+        String admin = isolatedAdminUrl();
+        String database = "smartstock_dev_sf_brands_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection root = DriverManager.getConnection(admin,"storefront_test","")) {
+            execute(root,"CREATE DATABASE " + database);
+            try (Connection store = DriverManager.getConnection(admin.replace("/postgres","/"+database),"storefront_test","")) {
+                SchemaContractService.installLocalBaseline(store);
+                StorefrontSchema.ensure(store);
+                seed(store);
+                execute(store,"INSERT INTO item_brands(name) VALUES('Studmark'),('Private brand')");
+                execute(store,"UPDATE products SET brand_id=(SELECT brand_id FROM item_brands WHERE name='Studmark') WHERE product_id=1001");
+                execute(store,"""
+                    INSERT INTO products(product_id,name,sku,price,product_type,is_active,brand_id)
+                    SELECT 1002,'Private product','SF-PRIVATE',100,'INVENTORY',true,brand_id
+                    FROM item_brands WHERE name='Private brand'
+                    """);
+                execute(store,"INSERT INTO storefront.products(location_id,product_id,published) VALUES(1,1002,false),(2,1002,true)");
+                JsonArray firstStore = catalog(snapshot(store,1)).getAsJsonArray("products");
+                JsonArray secondStore = catalog(snapshot(store,2)).getAsJsonArray("products");
+                assertEquals(1,firstStore.size());
+                assertEquals(1,secondStore.size());
+                assertEquals("Studmark",text(firstStore.get(0).getAsJsonObject(),"brand"));
+                assertEquals("Private brand",text(secondStore.get(0).getAsJsonObject(),"brand"));
+            } finally {
+                execute(root,"DROP DATABASE " + database + " WITH (FORCE)");
+            }
+        }
+    }
+
+    private static String isolatedAdminUrl() {
+        String admin=System.getProperty("storefront.test.admin","");
+        assumeTrue(!admin.isBlank());
         if(!admin.matches("jdbc:postgresql://127\\.0\\.0\\.1:55439/postgres"))throw new IllegalArgumentException("Use the isolated storefront cluster on port 55439.");
+        return admin;
+    }
+
+    @Test void twoStoreAcceptanceReplayPriceLockAndExpiry()throws Exception{
+        String admin=isolatedAdminUrl();
         String suffix=UUID.randomUUID().toString().replace("-",""),a="smartstock_dev_sf_a_"+suffix,b="smartstock_dev_sf_b_"+suffix;
         try(Connection root=DriverManager.getConnection(admin,"storefront_test","")){
             try(Statement s=root.createStatement()){s.execute("CREATE DATABASE "+a);s.execute("CREATE DATABASE "+b);}
@@ -550,6 +630,9 @@ class StorefrontDatabaseIntegrationTest {
                 var recoveryData=CompanyBackupService.buildBackupData(primary);
                 backup.rollback();backup.setAutoCommit(true);
                 SqlScriptRunner.runSql(backup,recoveryData.sql());
+                assertEquals(rows(primary,"SELECT * FROM loyalty_documents ORDER BY document_uuid"),
+                        rows(backup,"SELECT * FROM loyalty_documents ORDER BY document_uuid"));
+                assertEquals(2,rows(backup,"SELECT tgname FROM pg_trigger WHERE tgname IN ('loyalty_capture_sale','loyalty_capture_order') AND tgenabled='O'").size());
                 for(String table:List.of("schema_version","settings","products","customer_links","enrollments","orders","rejected_commands","reservations","snapshots","events","audit")){
                     assertTrue(recoveryData.sql().contains("\"storefront\".\""+table+"\""));
                     assertEquals(rows(primary,"SELECT * FROM storefront."+table).size(),rows(backup,"SELECT * FROM storefront."+table).size(),table);

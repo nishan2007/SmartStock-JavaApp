@@ -66,26 +66,62 @@ public class AccountPaymentReceiptPrinter {
 
     private static void printLetterToService(AccountPaymentReceiptData receipt, PrintService service,
                                              CompanyCustomizationManager.ReceiptSettings settings) throws PrintException {
-        PrinterJob job = PrinterJob.getPrinterJob();
+        PrinterJob job = createLetterPrintJob(receipt, settings);
         try {
             job.setPrintService(service);
-        } catch (PrinterException ex) {
-            throw new PrintException(ex);
-        }
-
-        String[] lines = AccountPaymentReceiptFormatter.formatLetterText(receipt, settings).split("\\R", -1);
-        Font font = new Font(Font.MONOSPACED, Font.PLAIN, 10);
-        BufferedImage logo = CompanyCustomizationManager.loadReceiptLogo(settings);
-        String barcodeText = settings.accountPaymentReceiptSettings().showBarcode() ? receipt.getPaymentId() : "";
-        job.setPrintable(
-                (graphics, pageFormat, pageIndex) -> printLetterPage(graphics, pageFormat, pageIndex, lines, font, logo, barcodeText),
-                createLetterPageFormat(job)
-        );
-
-        try {
             job.print();
         } catch (PrinterException ex) {
             throw new PrintException(ex);
+        }
+    }
+
+    public static PrinterJob createLetterPrintJob(AccountPaymentReceiptData receipt,
+                                                   CompanyCustomizationManager.ReceiptSettings settings) {
+        PrinterJob job = PrinterJob.getPrinterJob();
+        job.setJobName("Account Payment Receipt");
+        job.setPrintable(prepareLetterReceipt(receipt, settings), letterPageFormat());
+        return job;
+    }
+
+    public static LetterReceipt prepareLetterReceipt(AccountPaymentReceiptData receipt,
+                                                      CompanyCustomizationManager.ReceiptSettings settings) {
+        String[] lines = AccountPaymentReceiptFormatter.formatLetterText(receipt, settings).split("\\R", -1);
+        BufferedImage logo = CompanyCustomizationManager.loadReceiptLogo(settings);
+        String barcodeText = settings.accountPaymentReceiptSettings().showBarcode() ? receipt.getPaymentId() : "";
+        return new LetterReceipt(lines, logo, barcodeText);
+    }
+
+    public static final class LetterReceipt implements Printable {
+        private static final Font FONT = new Font(Font.MONOSPACED, Font.PLAIN, 10);
+        private final String[] lines;
+        private final BufferedImage logo;
+        private final String barcodeText;
+
+        private LetterReceipt(String[] lines, BufferedImage logo, String barcodeText) {
+            this.lines = lines;
+            this.logo = logo;
+            this.barcodeText = barcodeText;
+        }
+
+        public int pageCount() {
+            var image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = image.createGraphics();
+            try {
+                graphics.scale(2, 2);
+                return LetterReceiptPagination.pageCount(lines.length, (int) letterPageFormat().getImageableHeight(),
+                        graphics.getFontMetrics(FONT).getHeight(), letterLogoSpace(logo, 16), barcodeSpace(barcodeText));
+            } finally {
+                graphics.dispose();
+            }
+        }
+
+        @Override public int print(Graphics graphics, PageFormat format, int pageIndex) {
+            Graphics2D copy = (Graphics2D) graphics.create();
+            try {
+                return printLetterPage(copy, format, pageIndex, lines, FONT, logo, barcodeText);
+            } finally {
+                copy.dispose();
+            }
         }
     }
 
@@ -99,14 +135,15 @@ public class AccountPaymentReceiptPrinter {
         int x = (int) pageFormat.getImageableX();
         int y = (int) pageFormat.getImageableY() + lineHeight;
         int logoSpace = letterLogoSpace(logo, 16);
-        if (pageIndex == 0) drawLetterLogo(g2, pageFormat, logo);
-        int barcodeSpace = ReceiptBarcodeRenderer.hasScannableText(barcodeText) ? 96 : 0;
-        if (pageIndex == 0) y += logoSpace;
         LetterReceiptPagination.PageSlice slice = LetterReceiptPagination.slice(
                 lines.length, (int) pageFormat.getImageableHeight(), lineHeight,
-                logoSpace, barcodeSpace, pageIndex);
+                logoSpace, barcodeSpace(barcodeText), pageIndex);
         if (slice == null) {
             return Printable.NO_SUCH_PAGE;
+        }
+        if (pageIndex == 0) {
+            drawLetterLogo(g2, pageFormat, logo);
+            y += logoSpace;
         }
         int endLine = slice.startLine() + slice.lineCount();
         for (int i = slice.startLine(); i < endLine; i++) {
@@ -117,6 +154,10 @@ public class AccountPaymentReceiptPrinter {
             drawLetterBarcode(g2, pageFormat, barcodeText, y + 10);
         }
         return Printable.PAGE_EXISTS;
+    }
+
+    private static int barcodeSpace(String text) {
+        return ReceiptBarcodeRenderer.hasScannableText(text) ? 96 : 0;
     }
 
     private static int drawLetterLogo(Graphics2D graphics, PageFormat pageFormat, BufferedImage logo) {
@@ -157,8 +198,8 @@ public class AccountPaymentReceiptPrinter {
         graphics.drawString(barcodeText, textX, y + height + graphics.getFontMetrics().getAscent() + 4);
     }
 
-    private static PageFormat createLetterPageFormat(PrinterJob job) {
-        PageFormat pageFormat = job.defaultPage();
+    public static PageFormat letterPageFormat() {
+        PageFormat pageFormat = new PageFormat();
         Paper paper = new Paper();
         double width = 8.5 * 72.0;
         double height = 11.0 * 72.0;

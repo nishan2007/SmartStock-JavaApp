@@ -24,6 +24,36 @@ class StudioPublicationTemplateStoreTest {
    assertEquals(0,((JsonObject)other.execute(1,7,request("LIST"))).getAsJsonArray("templates").size());
   }
  }
+ @Test void designSpaceJobsRestoreRecordsAndRejectStaleOrOutOfStoreOperations()throws Exception{
+  var store=new StudioPublicationTemplateStore(root,new Cloud(),"DESIGN_SPACE");
+  var locations=Map.of(1,"Skeldon",2,"Rosehall");
+  var reader=new StudioTemplateLibraryRouter(locations,Set.of(1),1,(source,r)->store.execute(source,8,r));
+  var outsider=new StudioTemplateLibraryRouter(locations,Set.of(2),2,(source,r)->store.execute(source,9,r));
+  var job=PublicationTemplates.clean(new Publication());
+  job.designSpaceOutput="LARGE";job.title="Certificates";job.width=6200;
+  job.mergeColumns.add("name");job.mergeRows.add(Map.of("name","Amélie"));
+  String id=UUID.randomUUID().toString();
+  var saved=save(store,1,7,id,"",job);
+  String revision=saved.get("sha256").getAsString();
+  var read=request("READ");read.addProperty("storageStoreId",1);read.addProperty("id",id);
+  read.addProperty("sha256",revision);read.addProperty("offset",0);
+  var chunk=(Map<?,?>)reader.execute(read);
+  var restored=PublicationFiles.read(Base64.getDecoder().decode((String)chunk.get("bytes")));
+  assertEquals(job.mergeRows,restored.mergeRows);
+  assertEquals("LARGE",restored.designSpaceOutput);
+  assertEquals(6200,restored.width);
+  assertThrows(SecurityException.class,()->outsider.execute(read));
+  assertEquals(0,((JsonObject)outsider.execute(request("LIST"))).getAsJsonArray("templates").size());
+  String upload=begin(store,1,7,id,revision,job);
+  var finish=request("FINISH");finish.addProperty("uploadId",upload);
+  assertThrows(IllegalArgumentException.class,()->store.execute(1,7,finish));
+  var abort=request("ABORT");abort.addProperty("uploadId",upload);store.execute(1,7,abort);
+  job.mergeRows.add(Map.of("name","Nadia"));
+  save(store,1,8,id,revision,job);
+  assertThrows(StudioTemplateStore.Conflict.class,()->save(store,1,7,id,revision,job));
+  job.designSpaceOutput=null;
+  assertThrows(IllegalArgumentException.class,()->save(store,1,7,UUID.randomUUID().toString(),"",job));
+ }
  static class Cloud implements StudioTemplateStore.Cloud {
   final Map<String,byte[]> files=new HashMap<>();boolean fail;
   public void upload(String id,Path file)throws Exception{if(fail)throw new java.io.IOException("Offline cloud");files.put(id,Files.readAllBytes(file));}

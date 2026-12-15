@@ -47,6 +47,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -96,6 +97,7 @@ public class WeeklySchedule extends JFrame {
     private final CalendarGridPanel daysPanel = new CalendarGridPanel();
     private final Map<Integer, Color> employeeAccents = new HashMap<>();
     private Map<LocalDate, Holiday> holidays = Map.of();
+    private Map<LocalDate, List<Assignment>> visibleAssignments = Map.of();
     private final LoadingStatePanel loadingState = new LoadingStatePanel();
 
     public WeeklySchedule() {
@@ -244,7 +246,7 @@ public class WeeklySchedule extends JFrame {
             topControls.add(exportSchedule);
             JButton clearSchedule = new JButton("Clear Schedule");
             DeckersSwing.styleUtilityButton(clearSchedule, DeckersPalette.CORAL);
-            clearSchedule.setToolTipText("Remove every assignment shown for this store and period");
+            clearSchedule.setToolTipText("Remove shifts scheduled at this store for the displayed period");
             clearSchedule.addActionListener(e -> clearVisibleSchedule());
             topControls.add(clearSchedule);
         }
@@ -300,10 +302,12 @@ public class WeeklySchedule extends JFrame {
                     return new ScheduleSnapshot(period.assignments(),period.holidays(),locationName);
                 },snapshot->{
             holidays = snapshot.holidays();
+            visibleAssignments = snapshot.assignments();
             renderDays(snapshot.assignments(), holidays);
             Map<LocalDate,List<Assignment>> assignments=snapshot.assignments();
-            int count = assignments.values().stream().mapToInt(List::size).sum();
-            statusLabel.setText((count == 0 ? "No one is scheduled for this period yet."
+            long count = assignments.values().stream().flatMap(List::stream)
+                    .filter(assignment -> assignment.workingAtStore() == null).count();
+            statusLabel.setText((count == 0 ? "No shifts scheduled at this store."
                     : count + (count == 1 ? " scheduled work day" : " scheduled work days"))
                     + " • " + snapshot.locationName());
         });
@@ -335,7 +339,7 @@ public class WeeklySchedule extends JFrame {
             boolean compact = selectedDisplayMode() == ScheduleDisplayMode.COMPACT;
             int rowHeight = compact
                     ? Math.min(320, Math.max(150, 116 + (busiestDay * 34)))
-                    : Math.min(510, Math.max(175, 128 + (busiestDay * 98)));
+                    : Math.min(510, Math.max(175, 128 + (busiestDay * (canEdit && storeBox.getItemCount() > 1 ? 124 : 98))));
             if (rowHasHoliday) rowHeight = Math.min(compact ? 340 : 530, rowHeight + 24);
             JPanel weekRow = new JPanel(new GridLayout(1, columnCount, 10, 0));
             weekRow.setOpaque(false);
@@ -545,7 +549,8 @@ public class WeeklySchedule extends JFrame {
         row.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(DeckersPalette.sectionBorder(employeeAccent)),
                 new EmptyBorder(7, 8, 7, 6)));
-        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 96));
+        boolean canTransfer = canEdit && storeBox.getItemCount() > 1 && assignment.workingAtStore() == null;
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, canTransfer ? 122 : 96));
 
         JPanel details = new JPanel();
         details.setOpaque(false);
@@ -554,20 +559,22 @@ public class WeeklySchedule extends JFrame {
         name.setToolTipText(assignment.username());
         details.add(name);
         JLabel shift = detailLabel(shiftNameLabel(assignment), Font.BOLD, 11,
-                assignment.shiftId() == null ? DeckersPalette.CORAL : DeckersPalette.blend(DeckersPalette.muted(), employeeAccent, 0.35));
+                DeckersPalette.blend(DeckersPalette.muted(), employeeAccent, 0.35));
         details.add(Box.createVerticalStrut(2));
         details.add(shift);
-        if (assignment.shiftId() != null && assignment.shiftStartTime() != null && assignment.shiftEndTime() != null) {
+        if (assignment.workingAtStore() == null && assignment.shiftStartTime() != null && assignment.shiftEndTime() != null) {
             details.add(Box.createVerticalStrut(1));
             details.add(detailLabel("Hours " + timeRange(assignment.shiftStartTime(), assignment.shiftEndTime()),
                     Font.PLAIN, 11, DeckersPalette.muted()));
         }
-        details.add(Box.createVerticalStrut(1));
-        details.add(detailLabel(lunchLabel(assignment.lunchStartTime()), Font.PLAIN, 11,
-                assignment.lunchStartTime() == null ? DeckersPalette.CORAL : DeckersPalette.muted()));
+        if (assignment.workingAtStore() == null) {
+            details.add(Box.createVerticalStrut(1));
+            details.add(detailLabel(lunchLabel(assignment.lunchStartTime(), assignment.lunchEndTime()), Font.PLAIN, 11,
+                    assignment.lunchStartTime() == null ? DeckersPalette.CORAL : DeckersPalette.muted()));
+        }
         row.add(details, BorderLayout.CENTER);
 
-        if (canEdit) {
+        if (canEdit && assignment.workingAtStore() == null) {
             JPanel actions = new JPanel(new GridLayout(1, 2, 6, 0));
             actions.setOpaque(false);
             JButton edit = textActionButton("Edit", DeckersPalette.text(), 11);
@@ -578,7 +585,15 @@ public class WeeklySchedule extends JFrame {
             remove.addActionListener(e -> removeAssignment(assignment));
             actions.add(edit);
             actions.add(remove);
-            row.add(actions, BorderLayout.SOUTH);
+            JPanel actionPanel = new JPanel(new BorderLayout(0, 3));
+            actionPanel.setOpaque(false);
+            actionPanel.add(actions, BorderLayout.NORTH);
+            if (canTransfer) {
+                JButton transfer = textActionButton("Assign to other store", DeckersPalette.text(), 11);
+                transfer.addActionListener(e -> assignToStore(assignment));
+                actionPanel.add(transfer, BorderLayout.SOUTH);
+            }
+            row.add(actionPanel, BorderLayout.SOUTH);
         }
         return row;
     }
@@ -596,7 +611,7 @@ public class WeeklySchedule extends JFrame {
         JLabel name = detailLabel(assignment.displayName(), Font.BOLD, 11, DeckersPalette.text());
         name.setToolTipText(assignment.displayName() + " • " + compactShiftTime(assignment));
         JLabel shiftTime = detailLabel(compactShiftTime(assignment), Font.BOLD, 10,
-                assignment.shiftId() == null ? DeckersPalette.CORAL
+                assignment.workingAtStore() == null && assignment.shiftStartTime() == null ? DeckersPalette.CORAL
                         : DeckersPalette.blend(DeckersPalette.muted(), employeeAccent, 0.35));
         row.add(name, BorderLayout.CENTER);
         row.add(shiftTime, BorderLayout.EAST);
@@ -616,12 +631,13 @@ public class WeeklySchedule extends JFrame {
     private void showEmployeePickerDialog(int requestedLocation,LocalDate date,EmployeePickerData data){
         if(data.employees().isEmpty()){JOptionPane.showMessageDialog(this,"All active employees are already scheduled for this day.","No Employees Available",JOptionPane.INFORMATION_MESSAGE);return;}
         if(data.shifts().isEmpty()){JOptionPane.showMessageDialog(this,"This store has no active shifts. Use Manage Shifts to add or reactivate one.","No Shifts Available",JOptionPane.WARNING_MESSAGE);return;}
-        JList<Employee> employeeList=createEmployeeList(data.employees());JComboBox<Shift> shiftBox=createShiftBox(data.shifts());LunchStartControl lunchControl=new LunchStartControl(LocalTime.of(12,30));
+        JList<Employee> employeeList=createEmployeeList(data.employees());JComboBox<Shift> shiftBox=createShiftBox(data.shifts());LunchStartControl lunchControl=new LunchStartControl(LocalTime.of(12,30), EmployeeScheduleService.LUNCH_DURATION_MINUTES);
         JPanel picker=new JPanel(new BorderLayout(0,10));JPanel fields=new JPanel(new GridLayout(0,1,4,4));fields.add(new JLabel("Select an active employee:"));fields.add(new JLabel("Shift:"));fields.add(shiftBox);fields.add(lunchControl.panel());picker.add(fields,BorderLayout.NORTH);picker.add(new JScrollPane(employeeList),BorderLayout.CENTER);
         int result=JOptionPane.showConfirmDialog(this,picker,"Add employee • "+selectedLocation.name()+" • "+DAY_DATE.format(date),JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE);if(result!=JOptionPane.OK_OPTION)return;
         Employee selectedEmployee=employeeList.getSelectedValue();Shift selectedShift=(Shift)shiftBox.getSelectedItem();LocalTime lunchStart=lunchControl.selectedTime();
         if(selectedEmployee==null||selectedShift==null||lunchStart==null){JOptionPane.showMessageDialog(this,"Select an employee, shift, and valid lunch time.","Schedule Details Needed",JOptionPane.WARNING_MESSAGE);return;}
-        scheduleTask("employee-add",()->{EmployeeScheduleService.addEmployees(requestedLocation,date,List.of(selectedEmployee),selectedShift.shiftId(),lunchStart);return Boolean.TRUE;},ignored->loadPeriod(),"Failed to add the employee",()->showEmployeePickerDialog(requestedLocation,date,data));
+        int lunchDuration = lunchControl.selectedDuration();
+        scheduleTask("employee-add",()->{EmployeeScheduleService.addEmployees(requestedLocation,date,List.of(selectedEmployee),selectedShift.shiftId(),lunchStart,lunchDuration);return Boolean.TRUE;},ignored->loadPeriod(),"Failed to add the employee",()->showEmployeePickerDialog(requestedLocation,date,data));
     }
 
     private void editAssignment(Assignment assignment) {
@@ -631,11 +647,12 @@ public class WeeklySchedule extends JFrame {
 
     private void showAssignmentEditor(int requestedLocation,Assignment assignment,List<Shift> shifts){
         if(shifts.isEmpty()){JOptionPane.showMessageDialog(this,"This store has no active shifts.","No Shifts Available",JOptionPane.WARNING_MESSAGE);return;}
-        JComboBox<Shift> shiftBox=createShiftBox(shifts);if(assignment.shiftId()!=null)selectShift(shiftBox,assignment.shiftId());LunchStartControl lunchControl=new LunchStartControl(assignment.lunchStartTime());
+        JComboBox<Shift> shiftBox=createShiftBox(shifts);if(assignment.shiftId()!=null)selectShift(shiftBox,assignment.shiftId());LunchStartControl lunchControl=new LunchStartControl(assignment.lunchStartTime(), assignment.lunchDurationMinutes());
         JPanel panel=new JPanel(new GridLayout(0,1,5,5));panel.add(new JLabel("Shift:"));panel.add(shiftBox);panel.add(lunchControl.panel());
         int result=JOptionPane.showConfirmDialog(this,panel,"Edit assignment • "+assignment.displayName(),JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE);if(result!=JOptionPane.OK_OPTION)return;
         Shift shift=(Shift)shiftBox.getSelectedItem();LocalTime lunch=lunchControl.selectedTime();if(shift==null||lunch==null){JOptionPane.showMessageDialog(this,"Select a shift and valid lunch time.","Schedule Details Needed",JOptionPane.WARNING_MESSAGE);return;}
-        scheduleTask("assignment-update",()->{EmployeeScheduleService.updateAssignment(requestedLocation,assignment.userId(),assignment.workDate(),shift.shiftId(),lunch);return Boolean.TRUE;},ignored->loadPeriod(),"Failed to update the assignment",()->showAssignmentEditor(requestedLocation,assignment,shifts));
+        int lunchDuration = lunchControl.selectedDuration();
+        scheduleTask("assignment-update",()->{EmployeeScheduleService.updateAssignment(requestedLocation,assignment.userId(),assignment.workDate(),shift.shiftId(),lunch,lunchDuration);return Boolean.TRUE;},ignored->loadPeriod(),"Failed to update the assignment",()->showAssignmentEditor(requestedLocation,assignment,shifts));
     }
 
     private void showAutoSchedulePreview() {
@@ -683,7 +700,7 @@ public class WeeklySchedule extends JFrame {
         table.getColumnModel().getColumn(1).setPreferredWidth(190);
         table.getColumnModel().getColumn(2).setPreferredWidth(90);
         table.getColumnModel().getColumn(3).setPreferredWidth(210);
-        table.getColumnModel().getColumn(4).setPreferredWidth(110);
+        table.getColumnModel().getColumn(4).setPreferredWidth(180);
 
         JTextArea summary = new JTextArea();
         summary.setEditable(false);
@@ -697,19 +714,37 @@ public class WeeklySchedule extends JFrame {
         split.setDividerLocation(410);
         dialog.add(split, BorderLayout.CENTER);
 
+        JButton lunchSettingsByDay = new JButton("Lunch Settings by Day…");
         JButton regenerate = new JButton("Regenerate");
         JButton apply = new JButton("Apply Schedule");
         JButton cancel = new JButton("Cancel");
-        for (JButton button : List.of(regenerate, apply, cancel)) DeckersSwing.styleUtilityButton(button, ACCENT);
+        for (JButton button : List.of(lunchSettingsByDay, regenerate, apply, cancel)) DeckersSwing.styleUtilityButton(button, ACCENT);
         apply.setEnabled(false);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        actions.add(lunchSettingsByDay);
         actions.add(regenerate);
         actions.add(apply);
         actions.add(cancel);
         dialog.add(actions, BorderLayout.SOUTH);
 
         final AutoScheduleProposal[] current = new AutoScheduleProposal[1];
+        Map<LocalDate, LocalTime> firstLunchStarts = new HashMap<>();
+        Map<LocalDate, Integer> minimumWorkingByDate = new HashMap<>();
+        LocalDate today = scheduleToday();
+        List<LocalDate> autoDates = periodStart.datesUntil(periodEnd.plusDays(1))
+                .filter(date -> !date.isBefore(today) && date.getDayOfWeek() != DayOfWeek.SUNDAY && !holidays.containsKey(date))
+                .toList();
+        for (LocalDate date : autoDates) {
+            for (Assignment assignment : visibleAssignments.getOrDefault(date, List.of())) {
+                if (assignment.dayFirstLunch() != null) firstLunchStarts.merge(date, assignment.dayFirstLunch(),
+                        (first, second) -> first.isAfter(second) ? first : second);
+                if (assignment.dayMinimumWorking() != null) minimumWorkingByDate.merge(date, assignment.dayMinimumWorking(), Math::max);
+            }
+        }
         Runnable generate = () -> {
+            Map<LocalDate, LocalTime> lunchStarts = Map.copyOf(firstLunchStarts);
+            Map<LocalDate, Integer> lunchMinimums = Map.copyOf(minimumWorkingByDate);
+            lunchSettingsByDay.setEnabled(false);
             regenerate.setEnabled(false);
             apply.setEnabled(false);
             status.setText("Generating with " + selectedEmployeeIds.size() + " selected employee"
@@ -719,24 +754,27 @@ public class WeeklySchedule extends JFrame {
             new SwingWorker<AutoScheduleProposal, Void>() {
                 @Override
                 protected AutoScheduleProposal doInBackground() throws Exception {
-                    return EmployeeAutoScheduleService.generateRange(
-                            locationId, periodStart, periodEnd, selectedEmployeeIds);
+                    return EmployeeAutoScheduleService.generateRangeWithLunchSettings(
+                            locationId, periodStart, periodEnd, selectedEmployeeIds, lunchStarts, lunchMinimums);
                 }
 
                 @Override
                 protected void done() {
+                    lunchSettingsByDay.setEnabled(!autoDates.isEmpty());
                     regenerate.setEnabled(true);
                     try {
                         AutoScheduleProposal proposal = get();
                         current[0] = proposal;
                         populateAutoSchedulePreview(model, summary, proposal);
                         int additions = proposal.proposedEntries().size();
+                        long settingsChanges = proposal.dailyCoverage().stream().filter(DailyCoverage::lunchSettingsChanged).count();
                         long warningCount = proposal.warnings().stream()
                                 .filter(warning -> warning.level() == EmployeeAutoScheduleService.WarningLevel.WARNING).count();
                         status.setText(additions + " new assignment" + (additions == 1 ? "" : "s")
                                 + " proposed • " + warningCount + " warning" + (warningCount == 1 ? "" : "s")
-                                + " • existing assignments will not change");
-                        apply.setEnabled(additions > 0 && proposal.entries().stream()
+                                + (settingsChanges == 0 ? "" : " • lunch settings updated for " + settingsChanges + " day(s)"));
+                        apply.setEnabled((additions > 0 || settingsChanges > 0) && proposal.dailyCoverage().stream().noneMatch(DailyCoverage::lunchCoverageBlocked)
+                                && proposal.entries().stream()
                                 .filter(ScheduleEntry::proposed).allMatch(entry -> entry.shiftId() != null && entry.lunchStartTime() != null));
                     } catch (Exception ex) {
                         current[0] = null;
@@ -747,19 +785,22 @@ public class WeeklySchedule extends JFrame {
             }.execute();
         };
 
+        lunchSettingsByDay.addActionListener(e -> {
+            if (editLunchSettings(dialog, autoDates, firstLunchStarts, minimumWorkingByDate)) generate.run();
+        });
         regenerate.addActionListener(e -> generate.run());
         apply.addActionListener(e -> {
             AutoScheduleProposal proposal = current[0];
             if (proposal == null) return;
             int warningCount = (int) proposal.warnings().stream()
                     .filter(warning -> warning.level() == EmployeeAutoScheduleService.WarningLevel.WARNING).count();
-            String message = "Add " + proposal.proposedEntries().size() + " assignments to " + selectedLocation.name() + "?\n"
-                    + "Existing assignments will remain unchanged."
+            String message = "Apply this preview to " + selectedLocation.name() + "?"
                     + (warningCount == 0 ? "" : "\n\nThis proposal has " + warningCount + " warning"
                     + (warningCount == 1 ? "." : "s. Review the summary before continuing."));
             int choice = JOptionPane.showConfirmDialog(dialog, message, "Apply Automatic Schedule",
                     JOptionPane.YES_NO_OPTION, warningCount == 0 ? JOptionPane.QUESTION_MESSAGE : JOptionPane.WARNING_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) return;
+            lunchSettingsByDay.setEnabled(false);
             regenerate.setEnabled(false);
             apply.setEnabled(false);
             cancel.setEnabled(false);
@@ -775,12 +816,14 @@ public class WeeklySchedule extends JFrame {
                     try {
                         int inserted = get();
                         dialog.dispose();
+                        SessionDataCache.invalidate("weekly-schedule:period:" + locationId + ":");
                         loadPeriod();
                         JOptionPane.showMessageDialog(WeeklySchedule.this,
-                                "Automatic schedule applied.\n" + inserted + " assignment"
+                                inserted == 0 ? "Lunch settings saved." : "Automatic schedule applied.\n" + inserted + " assignment"
                                         + (inserted == 1 ? " was" : "s were") + " added.",
                                 "Schedule Applied", JOptionPane.INFORMATION_MESSAGE);
                     } catch (Exception ex) {
+                        lunchSettingsByDay.setEnabled(!autoDates.isEmpty());
                         regenerate.setEnabled(true);
                         cancel.setEnabled(true);
                         status.setText("The proposal was not applied. Regenerate before trying again.");
@@ -797,13 +840,69 @@ public class WeeklySchedule extends JFrame {
         dialog.setVisible(true);
     }
 
+    private record LunchDayControls(JComboBox<String> firstLunch, JSpinner minimumWorking) { }
+
+    private boolean editLunchSettings(JDialog owner, List<LocalDate> dates, Map<LocalDate, LocalTime> starts,
+                                      Map<LocalDate, Integer> minimums) {
+        LocalTime defaultStart = EmployeeAutoScheduleService.DEFAULT_FIRST_LUNCH;
+        int defaultMinimum = EmployeeAutoScheduleService.DEFAULT_MINIMUM_WORKING_DURING_LUNCH;
+        List<LocalTime> options = new ArrayList<>();
+        for (LocalTime time = defaultStart; !time.isAfter(EmployeeAutoScheduleService.LAST_FIRST_LUNCH); time = time.plusMinutes(15)) {
+            options.add(time);
+        }
+        String[] labels = options.stream().map(DISPLAY_TIME::format).toArray(String[]::new);
+        DateTimeFormatter dayLabel = DateTimeFormatter.ofPattern("EEEE, MMM d");
+        JPanel rows = new JPanel(new GridLayout(0, 3, 12, 6));
+        rows.add(new JLabel("Date"));
+        rows.add(new JLabel("First lunch"));
+        rows.add(new JLabel("Minimum working"));
+        Map<LocalDate, LunchDayControls> controls = new LinkedHashMap<>();
+        for (LocalDate date : dates) {
+            JLabel label = new JLabel(dayLabel.format(date));
+            JComboBox<String> time = new JComboBox<>(labels);
+            time.setSelectedIndex(options.indexOf(starts.getOrDefault(date, defaultStart)));
+            time.getAccessibleContext().setAccessibleName("First lunch on " + label.getText());
+            int minimum = minimums.getOrDefault(date, defaultMinimum);
+            JSpinner working = new JSpinner(new SpinnerNumberModel(minimum, 1, Integer.MAX_VALUE, 1));
+            working.getAccessibleContext().setAccessibleName("Minimum working during lunch on " + label.getText());
+            rows.add(label);
+            rows.add(time);
+            rows.add(working);
+            controls.put(date, new LunchDayControls(time, working));
+        }
+        JScrollPane scroll = new JScrollPane(rows);
+        scroll.setPreferredSize(new Dimension(460, Math.min(rows.getPreferredSize().height + 6, 350)));
+        while (true) {
+            int choice = JOptionPane.showConfirmDialog(owner,
+                    new Object[]{"By default, lunch starts at 11:30 AM and at least one employee stays on duty.", scroll},
+                    "Lunch Settings by Day", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            if (choice != JOptionPane.OK_OPTION) return false;
+            try {
+                for (LunchDayControls control : controls.values()) control.minimumWorking().commitEdit();
+                break;
+            } catch (java.text.ParseException e) {
+                JOptionPane.showMessageDialog(owner, "Enter a positive whole number for each staffing minimum.",
+                        "Lunch Settings by Day", JOptionPane.WARNING_MESSAGE);
+            }
+        }
+        starts.clear();
+        minimums.clear();
+        controls.forEach((date, control) -> {
+            int timeIndex = control.firstLunch().getSelectedIndex();
+            int minimum = (int) control.minimumWorking().getValue();
+            starts.put(date, options.get(timeIndex));
+            minimums.put(date, minimum);
+        });
+        return true;
+    }
+
     private void clearVisibleSchedule() {
         String range = WEEK_RANGE.format(periodStart) + " – " + WEEK_RANGE.format(periodEnd)
                 + ", " + periodEnd.getYear();
         int choice = JOptionPane.showConfirmDialog(this,
                 "Clear every scheduled employee from " + selectedLocation.name() + "\n"
                         + "for " + range + "?\n\n"
-                        + "This removes manual and automatically generated assignments shown on this screen.\n"
+                        + "This removes manual and automatically generated shifts assigned to this store.\n"
                         + "Holidays, shifts, other stores, and other schedule periods will not change.",
                 "Clear Current Schedule", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (choice != JOptionPane.YES_OPTION) return;
@@ -942,7 +1041,8 @@ public class WeeklySchedule extends JFrame {
                     entry.displayName(), entry.proposed() ? "Proposed" : "Existing",
                     entry.shiftName() == null ? "Shift not assigned"
                             : entry.shiftName() + " (" + timeRange(entry.shiftStartTime(), entry.shiftEndTime()) + ")",
-                    entry.lunchStartTime() == null ? "Lunch not set" : DISPLAY_TIME.format(entry.lunchStartTime())
+                    entry.lunchStartTime() == null ? "Lunch not set"
+                            : timeRange(entry.lunchStartTime(), entry.lunchEndTime()) + " (" + entry.lunchDurationMinutes() + " min)"
             });
         }
         StringBuilder text = new StringBuilder("DAILY COVERAGE\n");
@@ -952,7 +1052,11 @@ public class WeeklySchedule extends JFrame {
                     .append(coverage.totalCount()).append(" staff (" )
                     .append(coverage.existingCount()).append(" existing + ")
                     .append(coverage.proposedCount()).append(" proposed) • ")
-                    .append(coverage.shiftCounts()).append('\n');
+                    .append(coverage.shiftCounts());
+            if (coverage.minimumWorkingDuringLunch() > EmployeeAutoScheduleService.DEFAULT_MINIMUM_WORKING_DURING_LUNCH) {
+                text.append(" • At least ").append(coverage.minimumWorkingDuringLunch()).append(" working during lunch");
+            }
+            text.append('\n');
         }
         text.append("\nWARNINGS AND NOTES\n");
         if (proposal.warnings().isEmpty()) {
@@ -1099,11 +1203,50 @@ public class WeeklySchedule extends JFrame {
     private void removeAssignment(Assignment assignment) {
         int choice = JOptionPane.showConfirmDialog(this,
                 "Remove " + assignment.displayName() + " from "
-                        + assignment.workDate().getDayOfWeek().toString().toLowerCase() + "?",
+                        + assignment.workDate().getDayOfWeek().toString().toLowerCase() + "?\n"
+                        + "SmartStock will recalculate the remaining lunches for that date.",
                 "Remove from Schedule", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
         if (choice != JOptionPane.YES_OPTION) return;
         int requestedLocation=locationId;
-        scheduleTask("remove-employee",()->{EmployeeScheduleService.removeEmployee(requestedLocation,assignment.userId(),assignment.workDate());return Boolean.TRUE;},ignored->loadPeriod(),"Failed to remove the employee",()->removeAssignment(assignment));
+        scheduleTask("remove-employee", () -> {
+            EmployeeScheduleService.removeEmployee(requestedLocation, assignment.userId(), assignment.workDate());
+            return Boolean.TRUE;
+        }, ignored -> {
+            SessionDataCache.invalidate("weekly-schedule:period:" + requestedLocation + ":");
+            loadPeriod();
+        }, "Failed to remove the employee", () -> removeAssignment(assignment));
+    }
+
+    private void assignToStore(Assignment assignment) {
+        int sourceId = locationId;
+        JComboBox<StoreLocation> destination = new JComboBox<>();
+        for (int i = 0; i < storeBox.getItemCount(); i++) {
+            StoreLocation store = storeBox.getItemAt(i);
+            if (store.locationId() != sourceId) destination.addItem(store);
+        }
+        if (destination.getItemCount() == 0) return;
+        for (int i = 0; i < destination.getItemCount(); i++) {
+            if (destination.getItemAt(i).name().toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "").contains("rosehall")) {
+                destination.setSelectedIndex(i);
+                break;
+            }
+        }
+        JPanel panel = new JPanel(new GridLayout(0, 1, 5, 5));
+        panel.add(new JLabel(assignment.displayName() + " · " + DAY_DATE.format(assignment.workDate())));
+        panel.add(new JLabel("Destination store"));
+        panel.add(destination);
+        int choice = JOptionPane.showConfirmDialog(this, panel, "Assign to other store",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) return;
+        StoreLocation store = (StoreLocation) destination.getSelectedItem();
+        if (store == null) return;
+        scheduleTask("assign-to-store", () -> {
+            EmployeeScheduleService.assignToStore(sourceId, store.locationId(), assignment.userId(), assignment.workDate());
+            return Boolean.TRUE;
+        }, ignored -> {
+            SessionDataCache.invalidate("weekly-schedule:period:");
+            loadPeriod();
+        }, "Failed to assign the employee to " + store.name(), () -> assignToStore(assignment));
     }
 
     private JList<Employee> createEmployeeList(List<Employee> employees) {
@@ -1180,19 +1323,21 @@ public class WeeklySchedule extends JFrame {
     }
 
     private static String shiftNameLabel(Assignment assignment) {
-        if (assignment.shiftId() == null || assignment.shiftStartTime() == null || assignment.shiftEndTime() == null) {
+        if (assignment.workingAtStore() != null) return "Working at " + assignment.workingAtStore();
+        if (assignment.shiftStartTime() == null || assignment.shiftEndTime() == null) {
             return "Shift not assigned";
         }
         return assignment.shiftName() == null || assignment.shiftName().isBlank() ? "Shift" : assignment.shiftName();
     }
 
-    private static String lunchLabel(LocalTime lunchStart) {
+    private static String lunchLabel(LocalTime lunchStart, LocalTime lunchEnd) {
         if (lunchStart == null) return "Lunch not set";
-        return "Lunch " + timeRange(lunchStart, lunchStart.plusMinutes(EmployeeScheduleService.LUNCH_DURATION_MINUTES));
+        return "Lunch " + timeRange(lunchStart, lunchEnd);
     }
 
     private static String compactShiftTime(Assignment assignment) {
-        if (assignment.shiftId() == null || assignment.shiftStartTime() == null || assignment.shiftEndTime() == null) {
+        if (assignment.workingAtStore() != null) return "At " + assignment.workingAtStore();
+        if (assignment.shiftStartTime() == null || assignment.shiftEndTime() == null) {
             return "No shift";
         }
         return compactTime(assignment.shiftStartTime()) + "–" + compactTime(assignment.shiftEndTime());
@@ -1320,9 +1465,10 @@ public class WeeklySchedule extends JFrame {
         private final JPanel panel = new JPanel(new GridBagLayout());
         private final JComboBox<String> presets = new JComboBox<>();
         private final JTextField customTime = new JTextField(10);
+        private final JComboBox<String> duration = new JComboBox<>(new String[]{"45 minutes", "30 minutes"});
         private final JLabel endTime = new JLabel();
 
-        private LunchStartControl(LocalTime current) {
+        private LunchStartControl(LocalTime current, int currentDuration) {
             panel.setOpaque(false);
             for (LocalTime preset : LUNCH_PRESETS) presets.addItem(DISPLAY_TIME.format(preset));
             presets.addItem("Custom time…");
@@ -1344,7 +1490,14 @@ public class WeeklySchedule extends JFrame {
             panel.add(presets, constraints);
             constraints.gridx = 2; constraints.weightx = 0;
             panel.add(customTime, constraints);
-            constraints.gridx = 0; constraints.gridy = 1; constraints.gridwidth = 3;
+            constraints.gridx = 0; constraints.gridy = 1;
+            JLabel durationLabel = new JLabel("Lunch duration:");
+            durationLabel.setLabelFor(duration);
+            panel.add(durationLabel, constraints);
+            constraints.gridx = 1;
+            duration.setSelectedIndex(currentDuration == EmployeeScheduleService.SHORT_LUNCH_DURATION_MINUTES ? 1 : 0);
+            panel.add(duration, constraints);
+            constraints.gridx = 0; constraints.gridy = 2; constraints.gridwidth = 3;
             constraints.insets = new Insets(2, 0, 0, 0);
             endTime.setFont(new Font("SansSerif", Font.PLAIN, 12));
             endTime.setForeground(DeckersPalette.muted());
@@ -1355,6 +1508,7 @@ public class WeeklySchedule extends JFrame {
                 customTime.setEnabled("Custom time…".equals(presets.getSelectedItem()));
                 updateEndTime();
             });
+            duration.addActionListener(e -> updateEndTime());
             customTime.getDocument().addDocumentListener(new DocumentListener() {
                 @Override public void insertUpdate(DocumentEvent e) { updateEndTime(); }
                 @Override public void removeUpdate(DocumentEvent e) { updateEndTime(); }
@@ -1364,6 +1518,11 @@ public class WeeklySchedule extends JFrame {
         }
 
         private JPanel panel() { return panel; }
+
+        private int selectedDuration() {
+            return duration.getSelectedIndex() == 1 ? EmployeeScheduleService.SHORT_LUNCH_DURATION_MINUTES
+                    : EmployeeScheduleService.LUNCH_DURATION_MINUTES;
+        }
 
         private LocalTime selectedTime() {
             Object selection = presets.getSelectedItem();
@@ -1377,8 +1536,7 @@ public class WeeklySchedule extends JFrame {
         private void updateEndTime() {
             LocalTime start = selectedTime();
             endTime.setText(start == null ? "Enter a time such as 12:30 PM."
-                    : "Lunch ends at " + DISPLAY_TIME.format(start.plusMinutes(EmployeeScheduleService.LUNCH_DURATION_MINUTES))
-                    + " (" + EmployeeScheduleService.LUNCH_DURATION_MINUTES + " minutes)");
+                    : "Lunch ends at " + DISPLAY_TIME.format(start.plusMinutes(selectedDuration())));
         }
     }
 }

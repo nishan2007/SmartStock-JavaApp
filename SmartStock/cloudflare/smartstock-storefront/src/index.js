@@ -17,11 +17,36 @@ export function configuredOrigins(env){
     const url=new URL(o.url);
     if(!Number.isInteger(o.storeId)||o.storeId<1||seen.has(o.storeId)||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(o.instanceId||'')||instances.has(o.instanceId)
       ||url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.pathname!=='/')throw Error('Invalid storefront origin configuration');
-    seen.add(o.storeId);instances.add(o.instanceId);o.url=url.origin;
+    seen.add(o.storeId);instances.add(o.instanceId);
+    o.url=env.MANAGED_STOREFRONT_ORIGINS==='true'?`https://store-${o.storeId}-shop.deckers.gy`:url.origin;
+    if(env.MANAGED_STUDIO_ORIGINS==='true')o.studioUrl=`https://store-${o.storeId}-support.deckers.gy`;
+    else if(o.url!==url.origin)o.studioUrl=url.origin;
   }
   return list;
 }
 const origins=configuredOrigins;
+async function storefrontEnvironment(env,syncStoreId){
+  const managedEnrollment=env.MANAGED_STOREFRONT_ENROLLMENT==='true';
+  const managedSync=env.MANAGED_STOREFRONT_SYNC==='true'&&env.BROWSE_ONLY!=='false'&&Number.isSafeInteger(syncStoreId)&&syncStoreId>0;
+  if(!managedEnrollment&&!managedSync)return env;
+  const legacy=JSON.parse(env.ORIGINS_JSON||'[]');
+  if(!managedEnrollment&&legacy.some(store=>store.storeId===syncStoreId))return env;
+  const keys=JSON.parse(env.ORIGIN_KEYS_JSON||'{}');
+  let managed;
+  try{managed=await env.STOREFRONT_DIRECTORY.listStorefrontOrigins();}
+  catch(error){if(legacy.length)return env;throw error;}
+  for(const {storeId,instanceId,edgeKey} of managed){
+    if(!managedEnrollment&&storeId!==syncStoreId)continue;
+    if(!Number.isSafeInteger(storeId)||storeId<1||storeId>999999999||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(instanceId||'')||
+      typeof edgeKey!=='string'||! /^[a-f0-9]{64}$/.test(edgeKey)||
+      legacy.some(store=>store.storeId===storeId||store.instanceId===instanceId))continue;
+    legacy.push({storeId,instanceId,url:`https://store-${storeId}-shop.deckers.gy`,
+      studioUrl:`https://store-${storeId}-support.deckers.gy`});
+    keys[instanceId]=edgeKey;
+  }
+  return {...env,ORIGINS_JSON:JSON.stringify(legacy),ORIGIN_KEYS_JSON:JSON.stringify(keys)};
+}
 function originKey(env,origin){const key=JSON.parse(env.ORIGIN_KEYS_JSON||'{}')[origin.instanceId];if(typeof key!=='string'||key.length<32)throw Error('Storefront origin secret is missing');return key;}
 function originHeaders(env,origin){return {'X-Storefront-Key':originKey(env,origin),'X-Storefront-Instance':origin.instanceId};}
 const stub = (env,id) => env.STORES.get(env.STORES.idFromName(String(id)));
@@ -129,6 +154,8 @@ export default {
         destination.pathname=url.pathname;destination.search=url.search;
         return Response.redirect(destination.toString(),308);
       }
+      const syncStoreId=url.pathname==='/shop/internal/sync'?Number(url.searchParams.get('storeId')):undefined;
+      env=await storefrontEnvironment(env,syncStoreId);
       const configured=origins(env);
       if(['/photo.webmanifest','/photo-qr.js','/photo-icon-180.png','/photo-icon-192.png','/photo-icon-512.png'].includes(url.pathname))return await queueRoute(request,env,configured);
       if(env.PHOTO_HOST&&url.hostname===env.PHOTO_HOST){
@@ -185,15 +212,16 @@ export class StoreCoordinator {
       for(const [,job] of await storage.list({prefix:'job:'}))if(!job.result&&!job.failure){await storage.setAlarm(Date.now()+300000);break;}
       return;
     }
+    const env=await storefrontEnvironment(this.env);
     for(const [key,job] of await storage.list({prefix:'job:'})){
       if(job.result||job.failure){await releaseCheckoutSnapshot(storage,job.body.orderId);continue;}
       // Absence alone is insufficient: each attempted origin must durably fence late
       // requests before a checkout can be declared unaccepted and another allowed.
       let rejected=0,accepted;
       for(const attempt of job.attempted||[]){
-        const origin=origins(this.env).find(o=>o.storeId===attempt.storeId&&o.instanceId===attempt.instanceId);if(!origin)continue;
+        const origin=origins(env).find(o=>o.storeId===attempt.storeId&&o.instanceId===attempt.instanceId);if(!origin)continue;
         try{
-          const response=await fetch(origin.url+'/shop/internal/resolve-command',{method:'POST',headers:{'Content-Type':'application/json',...originHeaders(this.env,origin)},body:JSON.stringify({orderId:job.body.orderId,storeId:job.body.storeId}),signal:AbortSignal.timeout(15000)});
+          const response=await fetch(origin.url+'/shop/internal/resolve-command',{method:'POST',headers:{'Content-Type':'application/json',...originHeaders(env,origin)},body:JSON.stringify({orderId:job.body.orderId,storeId:job.body.storeId}),signal:AbortSignal.timeout(15000)});
           if(!response.ok)continue;const result=await response.json();
           if(result.order&&result.order.order_id===job.body.orderId&&result.order.location_id===job.body.storeId){accepted=result.order;break;}if(result.rejected===true)rejected++;
         }catch{}
@@ -207,7 +235,10 @@ export class StoreCoordinator {
   fetch(request){if(['/meta','/state'].includes(new URL(request.url).pathname))return this.handle(request);const run=this.tail.then(()=>this.handle(request));this.tail=run.catch(()=>{});return run;}
   async handle(request){
     const url=new URL(request.url),storage=this.state.storage;
-    if(url.pathname==='/shop/internal/sync')return synchronize(request,this.env);
+    if(url.pathname==='/shop/internal/sync'){
+      try{return await synchronize(request,await storefrontEnvironment(this.env,Number(url.searchParams.get('storeId'))));}
+      catch{return json({message:'The storefront directory is temporarily unavailable.'},503);}
+    }
     if(url.pathname==='/customer-identity')return identityOperation(storage,await request.json());
     if(url.pathname==='/meta')return snapshotMeta(storage);
     if(url.pathname==='/revoke'){
@@ -246,10 +277,11 @@ export class StoreCoordinator {
     if(!snapshot||!snapshot.settings.enabled)return json({message:'This store is not accepting online orders yet.'},503);
     const body=await request.json(),isCheckout=url.pathname.endsWith('/checkout');
     if(!request.headers.get('Cookie')||!request.headers.get('X-CSRF-Token'))return json({message:'Sign in to continue.'},401);
-    const candidates=await healthy(this.env,body.storeId);
+    const env=await storefrontEnvironment(this.env);
+    const candidates=await healthy(env,body.storeId);
     const sessionUrl=new URL(request.url);sessionUrl.pathname='/shop/api/v1/auth/session';let identity;
     for(const origin of candidates){try{
-      const checked=await proxy(new Request(sessionUrl,{method:request.method,headers:request.headers}),origin,this.env,JSON.stringify({storeId:body.storeId}));
+      const checked=await proxy(new Request(sessionUrl,{method:request.method,headers:request.headers}),origin,env,JSON.stringify({storeId:body.storeId}));
       if(checked.status>=500)continue;if(!checked.ok)return checked;
       const session=await checked.json();if(!session.id||session.csrf!==request.headers.get('X-CSRF-Token'))return json({message:'Refresh the page before continuing.'},403);
       identity=session.id;break;
@@ -273,7 +305,7 @@ export class StoreCoordinator {
     const payload=job?{...job.body,_snapshot:await readSnapshot(storage,'jobSnapshot:'+body.orderId)}:{...body,_snapshot:{...snapshot,receipts:[]},_pending:pendingQuantities([...(await storage.list({prefix:'order:'})).values()],snapshot)};
     for(const origin of candidates){try{
       if(isCheckout&&!(job.attempted||=[]).some(x=>x.storeId===origin.storeId&&x.instanceId===origin.instanceId)){job.attempted.push({storeId:origin.storeId,instanceId:origin.instanceId});await storage.put('job:'+body.orderId,job);}
-      const response=await proxy(request,origin,this.env,JSON.stringify(payload));
+      const response=await proxy(request,origin,env,JSON.stringify(payload));
       if(response.status>=500){if(isCheckout){job.uncertain=true;await storage.put('job:'+body.orderId,job);return json({message:'Your checkout is being reconciled. Your bag is saved; retry shortly.'},503);}continue;}
       if(isCheckout&&response.ok){const order=await response.json();job.result=order;await storage.put({['job:'+body.orderId]:job,['order:'+order.order_id]:order});await releaseCheckoutSnapshot(storage,body.orderId);return json(order);}
       if(isCheckout&&response.status<500){

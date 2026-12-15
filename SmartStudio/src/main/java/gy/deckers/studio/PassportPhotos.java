@@ -63,34 +63,39 @@ final class PassportPhotos {
         try {g.scale(300./72,300./72);paint(g,template,photo,bleed);}finally{g.dispose();}
         return image;
     }
+    record Placement(boolean landscape,double x,double y) {}
+
+    static Placement placement(Template template,double bleed,PageFormat page) throws PrinterException {
+        boolean landscape=Math.abs(page.getWidth()-HEIGHT)<=2&&Math.abs(page.getHeight()-WIDTH)<=2;
+        if(!landscape&&(Math.abs(page.getWidth()-WIDTH)>2||Math.abs(page.getHeight()-HEIGHT)>2))
+            throw new PrinterException("Select 4 × 6 inch paper in printer properties. Passport photos print at actual size.");
+        Rectangle2D area=landscape
+                ?new Rectangle2D.Double(page.getImageableY(),HEIGHT-page.getImageableX()-page.getImageableWidth(),
+                        page.getImageableHeight(),page.getImageableWidth())
+                :new Rectangle2D.Double(page.getImageableX(),page.getImageableY(),page.getImageableWidth(),page.getImageableHeight());
+        double extra=bleed>0?bleed+MARK:0;
+        var bounds=template.boxes(bleed).stream()
+                .map(box->new Rectangle2D.Double(box.x-extra,box.y-extra,box.width+2*extra,box.height+2*extra))
+                .reduce((outer,box)->{outer.add(box);return outer;}).orElseThrow();
+        if(bounds.getWidth()>area.getWidth()+.5||bounds.getHeight()>area.getHeight()+.5)
+            throw new PrinterException("The printer reports too little printable space for these actual-size photos. Select 4 × 6 photo paper and the correct tray in printer properties.");
+        // Move the group only as far as needed; never shrink passport photos.
+        double x=Math.max(area.getMinX()-bounds.getMinX(),Math.min(0,area.getMaxX()-bounds.getMaxX()));
+        double y=Math.max(area.getMinY()-bounds.getMinY(),Math.min(0,area.getMaxY()-bounds.getMaxY()));
+        return new Placement(landscape,x,y);
+    }
+
     static Printable printable(Template template, PhotoFraming photo) {
         return printable(template,photo,0);
     }
     static Printable printable(Template template, PhotoFraming photo,double bleed) {
         return (graphics,page,index)->{
             if(index!=0)return Printable.NO_SUCH_PAGE;
-            boolean landscape=Math.abs(page.getWidth()-HEIGHT)<=2&&Math.abs(page.getHeight()-WIDTH)<=2;
-            if(!landscape&&(Math.abs(page.getWidth()-WIDTH)>2||Math.abs(page.getHeight()-HEIGHT)>2))
-                throw new PrinterException("Select 4 × 6 inch paper in printer properties. Passport photos print at actual size.");
+            var placement=placement(template,bleed,page);
             Graphics2D draw=(Graphics2D)graphics.create();
             try {
-                Rectangle2D area=new Rectangle2D.Double(page.getImageableX(),page.getImageableY(),page.getImageableWidth(),page.getImageableHeight());
-                if(landscape){
-                    draw.translate(HEIGHT,0);draw.rotate(Math.PI/2);
-                    area=new Rectangle2D.Double(page.getImageableY(),HEIGHT-page.getImageableX()-page.getImageableWidth(),page.getImageableHeight(),page.getImageableWidth());
-                }
-                Rectangle2D bounds=null;
-                for(var box:template.boxes(bleed)){
-                    double extra=bleed>0?bleed+MARK:0;
-                    var outer=new Rectangle2D.Double(box.x-extra,box.y-extra,box.width+2*extra,box.height+2*extra);
-                    if(bounds==null)bounds=outer;else bounds.add(outer);
-                }
-                if(bounds.getWidth()>area.getWidth()+.5||bounds.getHeight()>area.getHeight()+.5)
-                    throw new PrinterException("The printer reports too little printable space for these actual-size photos. Select 4 × 6 photo paper and the correct tray in printer properties.");
-                // Move the group only as far as needed; never shrink passport photos.
-                double dx=Math.max(area.getMinX()-bounds.getMinX(),Math.min(0,area.getMaxX()-bounds.getMaxX()));
-                double dy=Math.max(area.getMinY()-bounds.getMinY(),Math.min(0,area.getMaxY()-bounds.getMaxY()));
-                draw.translate(dx,dy);paint(draw,template,photo,bleed);
+                if(placement.landscape()){draw.translate(HEIGHT,0);draw.rotate(Math.PI/2);}
+                draw.translate(placement.x(),placement.y());paint(draw,template,photo,bleed);
             } finally {draw.dispose();}
             return Printable.PAGE_EXISTS;
         };

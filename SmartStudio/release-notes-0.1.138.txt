@@ -1,0 +1,1 @@
+Single sublimation transfers now appear centered on US Letter paper in print preview and on the printed sheet. Multiple selected designs still share sheets at actual size.

@@ -14,6 +14,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PostgresRuntimeServiceTest {
 
     @Test
+    void stoppedDatabaseNeedsOnlyOneElevatedRecoveryEvenIfApprovalFails() throws Exception {
+        var calls = new java.util.ArrayList<String>();
+        var denied = new PostgresRuntimeService.CommandResult(false, "Access denied");
+        var cancelled = new PostgresRuntimeService.CommandResult(false, "Cancelled");
+        var result = PostgresRuntimeService.startWindowsProcesses(
+                () -> { calls.add("database"); return denied; },
+                () -> { throw new AssertionError("Repair already handles the task"); },
+                () -> { calls.add("repair"); return cancelled; });
+        assertEquals(java.util.List.of("database", "repair"), calls);
+        assertEquals(cancelled, result);
+    }
+
+    @Test
+    void runningDatabaseUsesTaskResultWithoutAnotherApproval() throws Exception {
+        var ready = new PostgresRuntimeService.CommandResult(true, "Running");
+        var task = new PostgresRuntimeService.CommandResult(true, "Task started");
+        assertEquals(task, PostgresRuntimeService.startWindowsProcesses(
+                () -> ready, () -> task, () -> { throw new AssertionError("Unexpected repair"); }));
+    }
+
+    @Test
     void windowsDatabaseStartupDoesNotRestartAnAlreadyRunningService() throws Exception {
         String source = Files.readString(Path.of("src/services/PostgresRuntimeService.java"));
 

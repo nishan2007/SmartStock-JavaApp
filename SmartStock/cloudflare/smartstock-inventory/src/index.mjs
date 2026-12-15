@@ -8,7 +8,7 @@ async function mobileManagement(request,env,url){
   if(!asset&&request.headers.get('Origin')!==`https://${HOST}`)return error(403,'ORIGIN_DENIED','This web origin is not allowed.');
   const headers=new Headers(request.headers);
   for(const name of ['Forwarded','X-Forwarded-Host','X-Forwarded-For'])headers.delete(name);
-  url.hostname=env.EMPLOYEE_TUNNEL_HOST;
+  url.hostname=employeeOriginHost(env);
   try{const upstream=await fetch(new Request(url,{method:request.method,headers,body:asset?undefined:request.body,duplex:'half',redirect:'manual'}),{cf:{cacheTtl:0,cacheEverything:false}});const response=secured(upstream);const policy=upstream.headers.get('Content-Security-Policy');if(policy)response.headers.set('Content-Security-Policy',policy);return response;}
   catch{return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');}
 }
@@ -61,7 +61,7 @@ export default {async fetch(request,env){
   }
   if(url.pathname==='/employees/health'&&request.method==='GET'){
     try{
-      const response=await fetch(`https://${env.EMPLOYEE_TUNNEL_HOST}/employees/inventory-health`,{redirect:'manual',cf:{cacheTtl:0,cacheEverything:false}});
+      const response=await fetch(`https://${employeeOriginHost(env)}/employees/inventory-health`,{redirect:'manual',cf:{cacheTtl:0,cacheEverything:false}});
       if(response.status===404)return error(503,'SERVER_UPDATE_REQUIRED','The store server needs the Inventory gateway update.');
       if(!response.ok)return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');
       return secured(Response.json({ok:true}));
@@ -72,10 +72,11 @@ export default {async fetch(request,env){
   if(request.headers.get('Origin')!==`https://${HOST}`)return error(403,'ORIGIN_DENIED','This web origin is not allowed.');
   const headers=new Headers(request.headers);
   for(const name of ['Forwarded','X-Forwarded-Host','X-Forwarded-For'])headers.delete(name);
-  headers.set('Origin',env.EMPLOYEE_ORIGIN);url.hostname=env.EMPLOYEE_TUNNEL_HOST;
+  headers.set('Origin',env.EMPLOYEE_ORIGIN);url.hostname=employeeOriginHost(env);
   try{
     const upstream=await fetch(new Request(url,{method:'POST',headers,body:request.body,duplex:'half',redirect:'manual'}),{cf:{cacheTtl:0,cacheEverything:false}});
     if(url.pathname.includes('/inventory/')&&upstream.status===404)return error(503,'SERVER_UPDATE_REQUIRED','The store server needs the Inventory gateway update.');
     return secured(upstream);
   }catch{return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');}
 }};
+import {employeeOriginHost} from '../../employee-origin.mjs';

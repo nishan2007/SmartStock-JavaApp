@@ -1,0 +1,3 @@
+Sublimation product designs now save to the shared store library when SmartDrive is disabled. Other authorized Smart Studio computers can open them from the same store.
+To share an older local design, open the product on the original computer and save it. A shared version takes priority if one already exists.
+Save As defaults to the shared library when available. You can still choose a local copy.

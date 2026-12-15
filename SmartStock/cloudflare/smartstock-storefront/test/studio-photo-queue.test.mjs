@@ -183,3 +183,47 @@ test('live capture uses delivered resolution, keeps brightness for review and st
  assert.deepEqual(dimensions,[3024,4032]);assert.equal(stopped,1);assert.equal(page.elements.get('preview').hidden,false);assert.equal(page.elements.get('send').disabled,false);
  assert.equal(page.elements.get('photoLight').value,'0.5');assert.match(page.elements.get('preview').style.filter,/brightness\(1.414/);
 });
+
+test('PICS library uploads a selection in order and retries only the unsaved photos',async()=>{
+ assert.match(queuePage,/<input id="library"[^>]*\bmultiple\b/);
+ assert.doesNotMatch(queuePage,/<input id="camera"[^>]*\bmultiple\b/);
+ const page=pageSession(new Map(),'#instance='+instanceId(1)+'&token='+token);
+ const get=id=>page.elements.get(id);
+ for(const id of ['photoVideo','preview'])get(id).style={};
+ const photos=[1,2,3].map(number=>({type:'image/jpeg',size:100,number}));
+ const calls=[];
+ let nextId=0;
+ page.context.crypto={randomUUID:()=>id.slice(0,-1)+ ++nextId};
+ page.context.URL={createObjectURL:photo=>'blob:'+photo.number,revokeObjectURL(){}};
+ page.context.Image=class{naturalWidth=800;naturalHeight=1200;async decode(){}};
+ page.context.AbortSignal=AbortSignal;
+ page.context.fetch=async(path,options)=>{
+  assert.equal(get('library').disabled,true);
+  assert.equal(get('stores').disabled,true);
+  const query=new URLSearchParams(path.split('?')[1]);
+  assert.equal(query.get('instance'),instanceId(1));
+  assert.equal(query.get('name'),'Group A');
+  assert.equal(query.get('removeBackground'),'true');
+  calls.push({photo:options.body.number,id:query.get('uploadId')});
+  if(calls.length===2)throw new DOMException('Timed out','TimeoutError');
+  return Response.json({queued:true});
+ };
+ get('name').value='Group A';
+ get('removeBackground').checked=true;
+ get('library').onchange({target:{files:photos}});
+ assert.equal(get('send').textContent,'Add 3 photos to queue');
+ assert.equal(get('preview').hidden,true);
+ get('library').onchange({target:{files:[]}});
+ await get('send').onclick();
+ assert.deepEqual(calls.map(call=>call.photo),[1,2]);
+ assert.match(get('status').textContent,/1 of 3 photos saved\. 2 still selected/);
+ assert.equal(get('send').textContent,'Retry 2 photos');
+ assert.equal(get('library').disabled,false);
+ await get('send').onclick();
+ assert.deepEqual(calls.map(call=>call.photo),[1,2,2,3]);
+ assert.equal(calls[1].id,calls[2].id);
+ assert.equal(new Set(calls.map(call=>call.id)).size,3);
+ assert.equal(get('count').textContent,'3 photos saved to the queue.');
+ assert.equal(get('send').disabled,true);
+ assert.equal(get('name').value,'');
+});

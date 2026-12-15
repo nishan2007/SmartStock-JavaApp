@@ -24,6 +24,10 @@ idempotency records, approvals, and local security audit data:
 - `lan_api_request_audit`
 - `lan_api_schedule_proposals`
 - `lan_api_sessions`
+- `lan_override_attempts`
+- `lan_override_code_keys`
+- `lan_override_codes`
+- `lan_override_events`
 - `local_auth_cache`
 - `login_security_state`
 - `security_audit_events`

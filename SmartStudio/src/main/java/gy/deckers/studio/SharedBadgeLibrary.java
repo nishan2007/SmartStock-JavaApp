@@ -86,7 +86,7 @@ final class SharedBadgeLibrary {
         return transport.send(body);
     }
     List<StudioRecordBrowser.Row<String>> printRecords(Path file,publishing.StudioDriveIdentity identity)throws Exception{
-        // RECORD_LIST already enforces store, template and administrator access on every page.
+        // RECORD_LIST enforces store, template and record access on every page.
         final int pageSize=100;
         var records=new LinkedHashMap<String,StudioRecordBrowser.Row<String>>();
         for(int offset=0;;offset+=pageSize){

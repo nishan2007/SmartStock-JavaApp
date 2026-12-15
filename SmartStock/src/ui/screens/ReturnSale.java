@@ -82,6 +82,7 @@ public class ReturnSale extends JFrame {
     private String pendingRefundKey;
     private String pendingRefundFingerprint;
     private UUID pendingCrossStoreRequestId;
+    private ManagerApprovalService.OverrideContext remoteOverride;
 
     public ReturnSale() {
         this(null,null);
@@ -97,6 +98,11 @@ public class ReturnSale extends JFrame {
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setLayout(new BorderLayout());
         setJMenuBar(AppMenuBar.create(this, "ReturnSale", loadingState));
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override public void windowClosed(java.awt.event.WindowEvent event) {
+                if (remoteOverride != null) remoteOverride.endInBackground();
+            }
+        });
 
         itemModel = new DefaultTableModel(
                 new Object[]{"Sale Item ID", "Product ID", "SKU", "Item", "Sold", "Returned",
@@ -494,6 +500,12 @@ public class ReturnSale extends JFrame {
                     safe(details.paymentMethod()), safe(details.paymentStatus()), zero(details.totalAmount()),
                     zero(details.returnedAmount()), zero(details.returnApprovalLimit()),
                     details.requesterCanOverride(),details.sourceLocationId());
+            String target = (loadedSale.remote() ? loadedSale.sourceLocationId() : SessionManager.getCurrentLocationId())
+                    + ":" + loadedSale.saleId();
+            if (remoteOverride == null || !target.equals(remoteOverride.target())) {
+                if (remoteOverride != null) remoteOverride.endInBackground();
+                remoteOverride = new ManagerApprovalService.OverrideContext("RETURN", target);
+            }
             clearApproval();
             pendingRefundKey = null;
             pendingRefundFingerprint = null;
@@ -602,6 +614,7 @@ public class ReturnSale extends JFrame {
             return new ReturnCompletion(result,printError);
         },completion->{
             LanApiClient.RefundResult result=completion.result();
+            if (remoteOverride != null) remoteOverride.endInBackground();
             pendingRefundKey = null;
             pendingRefundFingerprint = null;
             pendingCrossStoreRequestId = null;
@@ -634,7 +647,7 @@ public class ReturnSale extends JFrame {
         try {
             String label = "Sale #" + loadedSale.saleId() + " return total: " + CURRENCY.format(total);
             ManagerApprovalService.ApprovalResult approval = ManagerApprovalService.requestApproval(
-                    this, RETURN_OVERRIDE_PERMISSION, "Return Override",
+                    this, remoteOverride, RETURN_OVERRIDE_PERMISSION, "Return Override",
                     "Reason for return override:", label, resource);
             if (approval == null) {
                 clearApproval();

@@ -77,8 +77,10 @@ final class DocumentStudio {
         return panel;
     }
     static JPanel workflow(int active) {
-        JPanel row = surface(new FlowLayout(FlowLayout.LEFT, 9, 0));
-        String[] stages = {"Draft", "Accepted", "Invoiced", "Delivered"};
+        var layout = new ui.components.WrappingToolbarLayout();
+        layout.setVgap(0);
+        JPanel row = surface(layout);
+        String[] stages = {"Draft", "Issued", "Accepted", "Invoiced", "Delivered"};
         for (int i = 0; i < stages.length; i++) {
             JLabel stage = label(stages[i]);
             stage.setFont(stage.getFont().deriveFont(12f));
@@ -114,20 +116,36 @@ final class DocumentStudio {
         selection.addPropertyChangeListener("enabled", e -> update.run()); update.run();
         return panel;
     }
-    static JPanel shell(JComponent body, int active, Runnable overview, Runnable create, Runnable custom, Runnable fulfillment) {
-        JPanel shell = surface(new BorderLayout());
+    private static JPanel header(String section) {
         JPanel header = surface(new BorderLayout(20, 0)); header.setBorder(new EmptyBorder(12, 22, 12, 22));
         ImageIcon icon = DeckersLogoManager.loadDeckersLogoIcon(DocumentStudio.class);
         JLabel brand = new JLabel();
         if (icon != null) brand.setIcon(new ImageIcon(DeckersLogoManager.scaleToFit(icon.getImage(), 94, 30)));
         else { brand.setText("Deckers"); brand.setForeground(DeckersPalette.ORANGE); brand.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 23)); }
         header.add(brand, BorderLayout.WEST);
-        JLabel title = label("SmartStock — Document Studio"); header.add(title, BorderLayout.CENTER);
-        JLabel hint = label("Sales documents"); hint.setForeground(DeckersPalette.muted()); header.add(hint, BorderLayout.EAST);
+        JLabel title = label("SmartStock — Document Studio");
+        if (section == null) {
+            header.add(title, BorderLayout.CENTER);
+        } else {
+            JPanel identity = surface(new BorderLayout(0, 2));
+            identity.add(title, BorderLayout.NORTH);
+            identity.add(label(section), BorderLayout.CENTER);
+            header.add(identity, BorderLayout.CENTER);
+        }
+        if (section == null) {
+            JLabel hint = label("Sales documents");
+            hint.setForeground(DeckersPalette.muted());
+            header.add(hint, BorderLayout.EAST);
+        }
+        return header;
+    }
+    static JPanel overviewShell(JComponent body) {
+        return shellWithHeader(body, header("Quotations & invoices"));
+    }
+    static JPanel shell(JComponent body, int active, Runnable overview, Runnable create, Runnable custom, Runnable fulfillment) {
         JPanel nav = surface(new GridLayout(1, 4));
         String[] names = {"Quotations & invoices", "Create quotation", "Custom item details", "Invoice & fulfillment"};
         Runnable[] commands = {overview, create, custom, fulfillment};
-        JButton[] navigation = new JButton[names.length];
         for (int i = 0; i < names.length; i++) {
             JButton link = new JButton(names[i]);
             button(link, false);
@@ -138,25 +156,17 @@ final class DocumentStudio {
             link.setForeground(i == active ? DeckersPalette.PURPLE : DeckersPalette.muted());
             link.putClientProperty("SmartStock.ownedButtonForeground", link.getForeground());
             Runnable action = commands[i]; link.setEnabled(i == active || action != null);
-            navigation[i] = link;
             if (action != null) link.addActionListener(e -> action.run());
             nav.add(link);
         }
-        JPanel top = surface(new BorderLayout()); top.add(header, BorderLayout.NORTH); top.add(nav, BorderLayout.SOUTH);
+        JPanel top = surface(new BorderLayout()); top.add(header(null), BorderLayout.NORTH); top.add(nav, BorderLayout.SOUTH);
+        return shellWithHeader(body, top);
+    }
+    private static JPanel shellWithHeader(JComponent body, JPanel top) {
+        JPanel shell = surface(new BorderLayout());
         shell.add(top, BorderLayout.NORTH); shell.add(body, BorderLayout.CENTER);
-        shell.putClientProperty("DocumentStudio.navigation", navigation);
         finish(shell);
         return shell;
-    }
-    static void activate(JPanel shell, int active) {
-        if (!(shell.getClientProperty("DocumentStudio.navigation") instanceof JButton[] navigation)) return;
-        for (int i = 0; i < navigation.length; i++) {
-            JButton link = navigation[i];
-            link.setForeground(i == active ? DeckersPalette.PURPLE : DeckersPalette.muted());
-            link.putClientProperty("SmartStock.ownedButtonForeground", link.getForeground());
-            link.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, i == active ? 3 : 1, 0,
-                    i == active ? DeckersPalette.PURPLE : DeckersPalette.border()), new EmptyBorder(10, 8, 10, 8)));
-        }
     }
     static void button(JButton button, boolean primary) {
         button.setUI(new BasicButtonUI());
@@ -171,6 +181,9 @@ final class DocumentStudio {
                 new EmptyBorder(9, 15, 9, 15)));
     }
     static void table(JTable table) {
+        table(table, false);
+    }
+    static void table(JTable table, boolean colorStatuses) {
         DeckersSwing.styleTable(table, DeckersPalette.PURPLE);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
         table.setRowHeight(38); table.setFillsViewportHeight(false);
@@ -195,17 +208,52 @@ final class DocumentStudio {
             if ("Status".equals(heading) || "Payment".equals(heading)) table.getColumnModel().getColumn(i).setCellRenderer((t, value, selected, focus, row, column) -> {
                 JPanel cell = surface(new FlowLayout(FlowLayout.LEFT, 8, 6));
                 cell.setBackground(selected ? DeckersPalette.tilePressed(DeckersPalette.PURPLE) : DeckersPalette.surface());
-                String text = value == null ? "" : value.toString().replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
-                if (!text.isEmpty()) text = Character.toUpperCase(text.charAt(0)) + text.substring(1);
-                JLabel status = label(text); status.setFont(status.getFont().deriveFont(12f));
-                status.setOpaque(true); status.setBackground(DeckersPalette.tilePressed(DeckersPalette.PURPLE));
-                status.setForeground(DeckersPalette.PURPLE); status.setBorder(new EmptyBorder(3, 8, 3, 8));
+                JLabel status = statusBadge(value, colorStatuses);
                 cell.add(status);
                 cell.setSize(t.getColumnModel().getColumn(column).getWidth(), t.getRowHeight(row));
                 cell.doLayout();
                 return cell;
             });
         }
+    }
+    static JLabel statusBadge(Object value, boolean colorStatuses) {
+        JLabel status = label("");
+        status.setFont(status.getFont().deriveFont(12f));
+        status.setBorder(new EmptyBorder(3, 8, 3, 8));
+        status.setOpaque(true);
+        status.putClientProperty("SmartStock.preserveForeground", true);
+        status.putClientProperty("SmartStock.preserveBackground", true);
+        setStatusBadge(status, value, colorStatuses);
+        return status;
+    }
+    static void setStatusBadge(JLabel badge, Object value, boolean colorStatuses) {
+        String key = value == null ? "" : value.toString().trim().toUpperCase(java.util.Locale.ROOT);
+        String text = key.replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
+        badge.setText(text.isEmpty() ? "" : Character.toUpperCase(text.charAt(0)) + text.substring(1));
+        badge.setVisible(!text.isEmpty());
+        if (!colorStatuses) {
+            badge.setBackground(DeckersPalette.tilePressed(DeckersPalette.PURPLE));
+            badge.setForeground(DeckersPalette.PURPLE);
+            return;
+        }
+        Color accent = switch (key) {
+            case "DRAFT" -> new Color(0x64748B);
+            case "ISSUED" -> new Color(0x2563EB);
+            case "ACCEPTED" -> new Color(0x15803D);
+            case "EXPIRED" -> new Color(0xC2410C);
+            case "CANCELLED" -> new Color(0xB91C1C);
+            case "SUPERSEDED" -> DeckersPalette.PURPLE;
+            case "OPEN" -> new Color(0x0E7490);
+            case "PARTIALLY_DELIVERED" -> new Color(0xA16207);
+            case "DELIVERED" -> new Color(0x0F766E);
+            case "UNPAID" -> new Color(0xBE185D);
+            case "PARTIAL" -> new Color(0x4338CA);
+            case "PAID" -> new Color(0x047857);
+            default -> DeckersPalette.muted();
+        };
+        badge.setBackground(DeckersPalette.tilePressed(accent));
+        boolean dark = DeckersPalette.dark();
+        badge.setForeground(DeckersPalette.blend(dark ? Color.WHITE : Color.BLACK, accent, dark ? 0.36 : 0.65));
     }
     static void finish(Component root) {
         if (root instanceof JTextField field) {

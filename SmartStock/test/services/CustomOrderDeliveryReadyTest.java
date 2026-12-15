@@ -73,6 +73,7 @@ class CustomOrderDeliveryReadyTest {
                     List<Object[]> rows=new ArrayList<>();
                     if(sql.startsWith("SELECT 1 FROM custom_orders")){if(account&&"FINAL".equals(pricing))rows.add(new Object[]{1});}
                     else if(sql.startsWith("SELECT pricing_state"))rows.add(new Object[]{pricing});
+                    else if(sql.startsWith("SELECT customer_id FROM custom_orders"))rows.add(new Object[]{null});
                     else if(sql.startsWith("SELECT status"))rows.add(new Object[]{status,balance});
                     else if(sql.startsWith("SELECT COALESCE(production_status"))rows.add(new Object[]{production});
                     else if(sql.startsWith("SELECT custom_order_line_id")){

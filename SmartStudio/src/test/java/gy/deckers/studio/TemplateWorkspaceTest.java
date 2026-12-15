@@ -59,6 +59,54 @@ class TemplateWorkspaceTest {
             assertEquals(width,stretched.getWidth(),.001);assertEquals(10,stretched.getHeight(),.001);
         }
     }
+    @Test void pictureHandlesCanEnlargeBeyondTheBadgePage() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var workspace = new TemplateWorkspace();
+            workspace.setSize(424, 424);
+            var template = new BadgeTemplate();
+            template.widthMm = template.heightMm = 100;
+            var photo = new BadgeTemplate.Element();
+            photo.type = "PHOTO";
+            photo.label = "Photo";
+            photo.x = photo.y = 10;
+            photo.width = photo.height = 20;
+            template.elements.add(photo);
+            workspace.configure(() -> template, Map::of, () -> null, row -> {}, () -> {});
+            workspace.select(0);
+            var g = new BufferedImage(424, 424, BufferedImage.TYPE_INT_RGB).createGraphics();
+            workspace.paint(g);
+            g.dispose();
+            drag(workspace, 172, 172, 372, 372);
+            assertEquals(120, photo.width, .01);
+            assertEquals(120, photo.height, .01);
+            template.validate();
+        });
+    }
+    @Test void publicationPasteboardShowsOffPageArtworkWhilePageOutputClipsIt() {
+        var publication = new publishing.Publication();
+        var shape = new publishing.Publication.Element();
+        shape.type = "RECT";
+        shape.x = -20; shape.y = 5; shape.width = 35; shape.height = 20;
+        shape.fill = "#ff0000";
+        publication.pages.get(0).objects.add(shape);
+        var renderer = new publishing.PublicationRenderer(publication);
+        var editor = new BufferedImage(150, 60, BufferedImage.TYPE_INT_ARGB);
+        var print = new BufferedImage(150, 60, BufferedImage.TYPE_INT_ARGB);
+        var editorGraphics = editor.createGraphics();
+        var printGraphics = print.createGraphics();
+        try {
+            editorGraphics.translate(40, 0);
+            printGraphics.translate(40, 0);
+            renderer.pasteboard(editorGraphics, 0, Map.of());
+            renderer.page(printGraphics, 0, Map.of());
+        } finally {
+            editorGraphics.dispose();
+            printGraphics.dispose();
+        }
+        assertEquals(0xffff0000, editor.getRGB(25, 15));
+        assertEquals(0, print.getRGB(25, 15));
+        assertEquals(0xffff0000, print.getRGB(45, 15));
+    }
     @Test void controlWheelZoomsAndFitRestoresViewportTracking() throws Exception {
         SwingUtilities.invokeAndWait(()->{
             TemplateWorkspace workspace=new TemplateWorkspace();workspace.setSize(424,424);

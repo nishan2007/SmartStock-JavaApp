@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Override Codes</title></head>
+<body>
+<main class="override-codes">
+  <h1>Override Codes</h1>
+  <p id="override-store"></p>
+  <form id="issue-code">
+    <label for="override-reason">Reason</label>
+    <textarea id="override-reason" maxlength="500" rows="3" required></textarea>
+    <details>
+      <summary>Approvals this code can cover</summary>
+      <ul id="available-approvals"></ul>
+    </details>
+    <button type="submit" disabled>Generate code</button>
+  </form>
+  <section id="issued-code" aria-label="Generated code" hidden>
+    <output id="override-code"></output>
+    <button type="button" id="copy-code">Copy code</button>
+    <p id="override-expiry"></p>
+  </section>
+  <p id="override-message" role="status"></p>
+  <section aria-labelledby="recent-codes">
+    <div class="override-heading">
+      <h2 id="recent-codes">Recent codes</h2>
+      <button type="button" id="refresh-codes">Refresh</button>
+    </div>
+    <ul id="override-history"></ul>
+  </section>
+</main>
+</body>
+</html>

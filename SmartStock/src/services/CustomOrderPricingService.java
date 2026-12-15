@@ -16,7 +16,15 @@ public final class CustomOrderPricingService {
     public record Snapshot(long lineId, Long itemId, Long variantId, String itemName, String variantName,
             String pricingType, String dimensionUnit, String areaUnit, BigDecimal maximumWidth,
             BigDecimal configuredRate, BigDecimal rate, BigDecimal width, BigDecimal length,
-            boolean customerSupplied, List<PrintAddonRequest> addons) {}
+            boolean customerSupplied, List<PrintAddonRequest> addons, boolean quickPick) {
+        public Snapshot(long lineId, Long itemId, Long variantId, String itemName, String variantName,
+                        String pricingType, String dimensionUnit, String areaUnit, BigDecimal maximumWidth,
+                        BigDecimal configuredRate, BigDecimal rate, BigDecimal width, BigDecimal length,
+                        boolean customerSupplied, List<PrintAddonRequest> addons) {
+            this(lineId,itemId,variantId,itemName,variantName,pricingType,dimensionUnit,areaUnit,maximumWidth,
+                    configuredRate,rate,width,length,customerSupplied,addons,false);
+        }
+    }
     public record PricingDetails(BigDecimal paid, boolean applyCustomerDiscount, List<Snapshot> lines,
             String customerName, boolean requireChargeAuthorization, BigDecimal customerDiscountPercent, boolean roundToNearestTwenty,
             List<CustomOrderDataService.PrintMaterialOption> materials,List<CustomOrderDataService.PrintSizePresetOption> presets,
@@ -52,7 +60,6 @@ public final class CustomOrderPricingService {
     }
 
     public static Map<Long,Long> appendPendingLines(Connection c,long orderId,int location,List<AddedLine> additions,int actor,String actorName,String device,String deviceName)throws SQLException {
-        if(additions.size()>500)throw new SQLException("Add no more than 500 units at once.");
         if(!pending(c,orderId,location))throw new SQLException("This order already has a final price.");
         if(!additions.isEmpty())try(var p=c.prepareStatement("SELECT status,invoice_billed FROM custom_orders WHERE custom_order_id=? AND location_id=? FOR UPDATE")){
             p.setLong(1,orderId);p.setInt(2,location);try(var r=p.executeQuery()){
@@ -123,18 +130,18 @@ public final class CustomOrderPricingService {
         try(var p=c.prepareStatement("""
                 SELECT l.custom_order_line_id,l.custom_item_id,l.custom_variant_id,l.item_name,l.variant_name,
                        l.pricing_type,COALESCE(i.dimension_unit,l.dimension_unit),COALESCE(i.area_price_unit,l.area_unit),
-                       i.max_width,CASE WHEN l.pricing_type='AREA' THEN i.area_price ELSE COALESCE(p.price,v.fixed_price,i.fixed_price) END,
-                       COALESCE(l.area_price,l.base_item_price,0),l.width_value,l.length_value,(l.custom_item_id IS NULL AND l.customization_details LIKE 'Customer-supplied item |%')
+                       i.max_width,CASE WHEN l.quick_pick_snapshot IS NOT NULL THEN l.original_base_price WHEN l.pricing_type='AREA' THEN i.area_price ELSE COALESCE(p.price,v.fixed_price,i.fixed_price) END,
+                       COALESCE(l.area_price,l.base_item_price,0),l.width_value,l.length_value,(l.custom_item_id IS NULL AND l.customization_details LIKE 'Customer-supplied item |%'),l.quick_pick_snapshot IS NOT NULL
                 FROM custom_order_lines l LEFT JOIN products p ON p.product_id=l.inventory_product_id LEFT JOIN custom_order_items i ON i.custom_item_id=l.custom_item_id
                 LEFT JOIN custom_order_item_variants v ON v.custom_variant_id=l.custom_variant_id
-                WHERE l.custom_order_id=? ORDER BY l.sort_order,l.custom_order_line_id
+                WHERE l.custom_order_id=? AND COALESCE(l.return_status,'NONE')<>'FULL' ORDER BY l.sort_order,l.custom_order_line_id
                 """)) {
             p.setLong(1,id);try(var r=p.executeQuery()) {while(r.next()) {
                 long lineId=r.getLong(1);List<PrintAddonRequest> addons=new ArrayList<>();
                 try(var a=c.prepareStatement("SELECT print_material_id,print_material_name,print_size_preset_id,print_size_name,pricing_mode,print_description,print_line_count,print_charge FROM custom_order_line_print_addons WHERE custom_order_line_id=? ORDER BY sort_order,custom_order_line_print_addon_id")) {
                     a.setLong(1,lineId);try(var ar=a.executeQuery()){while(ar.next())addons.add(new PrintAddonRequest(nullableLong(ar,1),ar.getString(2),nullableLong(ar,3),ar.getString(4),ar.getString(5),ar.getString(6),ar.getInt(7),ar.getBigDecimal(8)));}
                 }
-                lines.add(new Snapshot(lineId,nullableLong(r,2),nullableLong(r,3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getBigDecimal(9),r.getBigDecimal(10),r.getBigDecimal(11),r.getBigDecimal(12),r.getBigDecimal(13),r.getBoolean(14),addons));
+                lines.add(new Snapshot(lineId,nullableLong(r,2),nullableLong(r,3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getBigDecimal(9),r.getBigDecimal(10),r.getBigDecimal(11),r.getBigDecimal(12),r.getBigDecimal(13),r.getBoolean(14),addons,r.getBoolean(15)));
             }}
         }
         List<CustomOrderDataService.PrintMaterialOption> materials=new ArrayList<>();List<CustomOrderDataService.PrintSizePresetOption> presets=new ArrayList<>();
@@ -146,6 +153,9 @@ public final class CustomOrderPricingService {
     }
     public static Calculated calculate(Snapshot saved,PricingLine line,BigDecimal customerRate,boolean round) {
         BigDecimal rate=nonNegative(line.rate(),"Enter a valid price for every line.");
+        if (saved.quickPick() && (rate.compareTo(saved.configuredRate())!=0 || !saved.addons().equals(line.addons()))) {
+            throw new IllegalArgumentException("Quick Picks use their saved prices and print options.");
+        }
         BigDecimal area=null,base=rate;
         if(saved.customerSupplied()) {
             if(rate.signum()!=0)throw new IllegalArgumentException("Customer-supplied items must have a zero base price.");
@@ -194,7 +204,19 @@ public final class CustomOrderPricingService {
         BigDecimal total=CurrencyFormatter.customOrderTotal(lines.stream().map(l->l.price().total()).reduce(BigDecimal.ZERO,BigDecimal::add),details.roundToNearestTwenty());
         BigDecimal balance=finalBalance(total,details.paid());Integer customer;
         try(var p=c.prepareStatement("SELECT customer_id FROM custom_orders WHERE custom_order_id=? AND location_id=? FOR UPDATE")){p.setLong(1,id);p.setInt(2,location);try(var r=p.executeQuery()){if(!r.next())throw new SQLException("Order was not found.");customer=(Integer)r.getObject(1);}}
-        CustomOrderCredit.Charge charge = CustomOrderCredit.check(c,customer,location,balance,false,approver);
+        if (customer != null) PhoneMinutesService.lockCustomer(c,customer,false);
+        boolean creditOnHold = customer != null && CustomerCreditHold.isOnHold(c,customer);
+        BigDecimal required = CustomOrderCredit.requiredDeposit(c,location,total);
+        if (creditOnHold) CustomOrderCredit.requireDepositOnHold(details.paid(),required);
+        else if (customer != null) {
+            try (var query = c.prepareStatement("SELECT custom_order_deposit_exempt FROM customer_accounts WHERE customer_id=? AND is_active=TRUE")) {
+                query.setInt(1,customer);
+                try (var row = query.executeQuery()) {
+                    if (row.next() && row.getBoolean(1)) required = BigDecimal.ZERO;
+                }
+            }
+        }
+        CustomOrderCredit.Charge charge = creditOnHold ? null : CustomOrderCredit.check(c,customer,location,balance,false,approver);
         if(customer!=null&&balance.signum()>0)CustomerChargeAuthorizationService.validateRequired(c,customer,authorization);
         for(var l:lines) {
             var input=l.input();var price=l.price();
@@ -217,9 +239,7 @@ public final class CustomOrderPricingService {
             }
             audit(c,id,"FINALIZE_LINE_PRICE","line_total",null,price.total(),"Line "+input.lineId()+"; price reason: "+Objects.toString(input.priceOverrideReason(),"")+"; price approved by: "+Objects.toString(l.priceByName(),"")+"; discount reason: "+Objects.toString(input.discountReason(),"")+"; discount approved by: "+Objects.toString(l.discountByName(),""),actor,actorName,device,deviceName);
         }
-        BigDecimal required=BigDecimal.ZERO;
-        try(var p=c.prepareStatement("SELECT COALESCE(custom_order_minimum_deposit_percent,0) FROM company_customization WHERE location_id=?")){p.setInt(1,location);try(var r=p.executeQuery()){if(r.next())required=CurrencyFormatter.normalize(total.multiply(r.getBigDecimal(1)).divide(BigDecimal.valueOf(100),6,RoundingMode.HALF_UP));}}
-        if(customer!=null)try(var p=c.prepareStatement("SELECT custom_order_deposit_exempt FROM customer_accounts WHERE customer_id=? AND is_active=TRUE")){p.setInt(1,customer);try(var r=p.executeQuery()){if(r.next()&&r.getBoolean(1))required=BigDecimal.ZERO;}}
+
         try(var p=c.prepareStatement("UPDATE custom_orders SET pricing_state='FINAL',total_amount=?,balance_due=?,payment_status=?,pricing_finalized_at=now(),pricing_finalized_by_user_id=?,pricing_finalized_by_name=?,minimum_deposit_required=?,customer_discount_percent=?,customer_discount_applied=?,customer_discount_amount=?,payment_method=CASE WHEN ? THEN 'ACCOUNT' ELSE payment_method END,updated_at=now() WHERE custom_order_id=? AND location_id=? AND pricing_state='PENDING'")) {
             p.setBigDecimal(1,total);p.setBigDecimal(2,balance);p.setString(3,balance.signum()==0?"PAID":details.paid().signum()==0?"UNPAID":"PARTIAL");p.setInt(4,actor);p.setString(5,actorName);p.setBigDecimal(6,required);p.setBigDecimal(7,details.customerDiscountPercent());p.setBoolean(8,details.customerDiscountPercent().signum()>0);p.setBigDecimal(9,lines.stream().map(l->l.price().discountAmount().subtract(calculate(l.saved(),l.input(),BigDecimal.ZERO,details.roundToNearestTwenty()).discountAmount()).max(BigDecimal.ZERO)).reduce(BigDecimal.ZERO,BigDecimal::add));p.setBoolean(10,charge!=null);p.setLong(11,id);p.setInt(12,location);if(p.executeUpdate()!=1)throw new SQLException("The price was already finalized. Reload the order.");
         }

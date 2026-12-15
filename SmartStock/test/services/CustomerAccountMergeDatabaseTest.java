@@ -15,9 +15,9 @@ class CustomerAccountMergeDatabaseTest {
             SchemaContractService.installLocalBaseline(c);
             StorefrontSchema.ensure(c);
             try(var s=c.createStatement()) {
-                s.execute("DROP FUNCTION storefront.redirect_merged_customer() CASCADE; DELETE FROM storefront.schema_version WHERE version=16");
+                s.execute("DROP FUNCTION storefront.redirect_merged_customer() CASCADE; DELETE FROM storefront.schema_version WHERE version>=16");
             }
-            StorefrontSchema.ensure(c); // v15 upgrade must match the fresh v16 catalog.
+            StorefrontSchema.ensure(c); // v15 upgrade must match the fresh v17 catalog.
             assertTrue(SchemaContractService.validateLocal(c).ready());
             c.setAutoCommit(false);
             try(var s=c.createStatement()) {
@@ -39,6 +39,7 @@ class CustomerAccountMergeDatabaseTest {
                 // A future FK is discovered without adding it to a Java allowlist.
                 s.execute("CREATE TABLE merge_reference_fixture(id integer PRIMARY KEY,owner integer REFERENCES customer_accounts(customer_id),amount numeric)");
                 s.execute("INSERT INTO merge_reference_fixture VALUES(1,991,123.45)");
+                s.execute("INSERT INTO customer_files(file_id,customer_id,uploaded_by,filename,size_bytes) VALUES(gen_random_uuid(),991,990,'logo.png',12)");
                 s.execute("SELECT install_customer_merge_reference_guards()");
                 s.execute("INSERT INTO storefront.customer_links(auth_id,location_id,customer_uuid,email) SELECT gen_random_uuid(),1,sync_uuid,'fixture@example.test' FROM customer_accounts WHERE customer_id=991");
                 var plan=CustomerAccountMergeService.preview(c,990);
@@ -52,6 +53,7 @@ class CustomerAccountMergeDatabaseTest {
                 var result=CustomerAccountMergeService.merge(c,990,plan.fingerprint());
                 assertEquals(1,result.accountsRetired());
                 assertEquals(990,integer(s,"SELECT owner FROM merge_reference_fixture"));
+                assertEquals(990,integer(s,"SELECT customer_id FROM customer_files WHERE filename='logo.png'"));
                 assertEquals(990,integer(s,"SELECT customer_id FROM sales WHERE sale_id=990"));
                 assertEquals(990,integer(s,"SELECT customer_id FROM custom_orders WHERE custom_order_id=990"));
                 assertEquals(990,integer(s,"SELECT customer_id FROM invoices WHERE invoice_id=990"));

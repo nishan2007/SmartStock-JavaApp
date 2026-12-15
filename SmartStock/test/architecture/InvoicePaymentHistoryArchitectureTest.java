@@ -15,10 +15,10 @@ class InvoicePaymentHistoryArchitectureTest {
         String server = Files.readString(Path.of("src/services/ServerQuotationInvoiceViewService.java"));
         String api = Files.readString(Path.of("src/services/LanApiServer.java"));
 
-        assertTrue(screen.contains("tabs.addTab(\"Payments\""));
+        assertTrue(screen.contains("addRegister(Register.PAYMENTS, paymentTable, paymentButtons())"));
         assertTrue(screen.contains("new AccountPaymentReceiptPreview(customerId, transactionId)"));
         assertTrue(client.contains("listPayments()"));
         assertTrue(server.contains("t.transaction_type = 'PAYMENT'"));
-        assertTrue(api.contains("case\"LIST_PAYMENTS\""));
+        assertTrue(api.matches("(?s).*case\\s*\"LIST_PAYMENTS\"\\s*->.*"));
     }
 }

@@ -11,7 +11,30 @@ const security = {
 };
 const answer = (message, status) => Response.json({ message }, { status, headers: security });
 const actions = new Set(['INFO', 'SETUP', 'LOGIN', 'FORM', 'SUBMIT', 'REMOVE_BACKGROUND']);
+const formActions = new Set(['SETUP', 'LOGIN', 'FORM']);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const permitNumber = /^OSV-[0-9]{4,}$/;
+
+async function shareEyeColors(result, namespace, instance, input) {
+  if (result.status !== 200 || !namespace) return result;
+  const rawColor = input.payload?.values?.eyeColor;
+  const color = typeof rawColor === 'string' ? rawColor.trim().replace(/\s+/g, ' ').toUpperCase() : '';
+  const saveColor = input.action === 'SUBMIT' && color !== '';
+  if (!saveColor && !formActions.has(input.action)) return result;
+  try {
+    const body = await result.clone().json();
+    const suggestions = namespace.getByName(instance);
+    if (saveColor && permitNumber.test(body.permitNumber || '')) await suggestions.remember(color);
+    if (formActions.has(input.action) && body.form?.fields?.eyeColor) {
+      body.form.eyeColors = await suggestions.list();
+      return Response.json(body);
+    }
+  } catch {
+    // Preserve sign-in and committed permit receipts if suggestions are unavailable.
+    console.warn('Orealla eye color suggestions unavailable.');
+  }
+  return result;
+}
 
 export default {
   async fetch(request, env) {
@@ -50,10 +73,11 @@ export default {
       const headers = { 'Content-Type': 'application/json', Origin: destination.origin };
       const peer = request.headers.get('CF-Connecting-IP');
       if (peer) headers['CF-Connecting-IP'] = peer;
-      const result = await env.STOREFRONT.fetch(destination, {
+      const upstream = await env.STOREFRONT.fetch(destination, {
         method: 'POST', headers, redirect: 'manual',
         body: JSON.stringify({ ...input, portal: 'OREALLA' }),
       });
+      const result = await shareEyeColors(upstream, env.EYE_COLORS, instance, input);
       if (![200, 400, 403, 409, 413, 429].includes(result.status)) return answer('The store is unavailable. Keep your entries and try again.', 503);
       return new Response(result.body, { status: result.status, headers: { ...security, 'Content-Type': 'application/json' } });
     } catch {

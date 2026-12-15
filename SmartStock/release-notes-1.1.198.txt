@@ -1,0 +1,6 @@
+SmartStock 1.1.198
+- Change the quantity of a single item in Edit Order, or choose Edit all to correct a group.
+- Save Changes applies the current item edit or replacement without a separate Update Line step.
+- Removed pieces no longer appear in the active order list or production instructions.
+
+Update the store server first, then the registers.

@@ -16,7 +16,7 @@ final class InvoiceFulfillmentPanel extends JPanel {
     private final JTable invoices;
     private final JTextField customer = new JTextField("Loading customer…"), number = new JTextField();
     private final JLabel total = DocumentStudio.label("");
-    private final DefaultTableModel payments = Quotations.readOnlyModel("Date", "Method", "Amount");
+    private final DefaultTableModel payments = Quotations.readOnlyModel("Date", "Method", "Amount", "Status");
     private final DefaultTableModel deliveries = Quotations.readOnlyModel("Item", "Ordered", "Delivered", "Remaining");
     private long generation;
 
@@ -38,7 +38,9 @@ final class InvoiceFulfillmentPanel extends JPanel {
         JPanel pay = DocumentStudio.section("Payment history", DocumentStudio.stack(paymentScroll, action(commands, "Process Payment", "Record payment")));
         JPanel fulfill = DocumentStudio.section("Delivery / fulfillment", DocumentStudio.stack(deliveryScroll, action(commands, "Post Delivery", "Record delivery")));
         JPanel workflow = DocumentStudio.surface(new ui.components.WrappingToolbarLayout());
-        workflow.add(DocumentStudio.workflow(2)); workflow.add(back);
+        workflow.add(DocumentStudio.workflow(3)); workflow.add(back);
+        JLabel invoiceStatus = DocumentStudio.statusBadge(null, true);
+        workflow.add(invoiceStatus);
         JPanel body = DocumentStudio.stack(workflow, identity, pay, fulfill);
         detail.add(DocumentStudio.scroll(DocumentStudio.topAligned(body)), BorderLayout.CENTER);
         total.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15)); total.setHorizontalAlignment(SwingConstants.RIGHT);
@@ -50,6 +52,12 @@ final class InvoiceFulfillmentPanel extends JPanel {
             if (id == null) { cards.show(this, "list"); return; }
             cards.show(this, "detail"); payments.setRowCount(0); deliveries.setRowCount(0); total.setText("Loading invoice…");
             int row = invoices.convertRowIndexToModel(invoices.getSelectedRow());
+            for (int column = 0; column < invoices.getModel().getColumnCount(); column++) {
+                if ("Status".equals(invoices.getModel().getColumnName(column))) {
+                    DocumentStudio.setStatusBadge(invoiceStatus, invoices.getModel().getValueAt(row, column), true);
+                    break;
+                }
+            }
             customer.setText(String.valueOf(invoices.getModel().getValueAt(row, 2)));
             number.setText(String.valueOf(invoices.getModel().getValueAt(row, 1)));
             if (owner == null) return;
@@ -74,11 +82,12 @@ final class InvoiceFulfillmentPanel extends JPanel {
         payments.setRowCount(0);
         for (var payment : snapshot.payments()) if (finance.invoiceNumber().equals(payment.invoiceNumber()))
             payments.addRow(new Object[]{payment.createdAt() != null && payment.createdAt().length() >= 10
-                    ? payment.createdAt().substring(0, 10) : payment.createdAt(), payment.paymentMethod(), utils.CurrencyFormatter.format(payment.amount())});
+                    ? payment.createdAt().substring(0, 10) : payment.createdAt(), payment.paymentMethod(),
+                    utils.CurrencyFormatter.format(payment.amount()), payment.status()});
         deliveries.setRowCount(0);
         for (var line : snapshot.deliveries()) deliveries.addRow(new Object[]{line.itemName(), line.quantityInvoiceed(), line.quantityDelivered(), line.remaining()});
-        total.setText("Total " + utils.CurrencyFormatter.format(finance.totalAmount()) + "    Paid "
-                + utils.CurrencyFormatter.format(finance.amountPaid()) + "    Balance " + utils.CurrencyFormatter.format(finance.balanceDue()));
+        total.setText("Total " + utils.SalesDocumentCurrency.format(finance.totalAmount(), finance.usdExchangeRate()) + "    Paid "
+                + utils.SalesDocumentCurrency.format(finance.amountPaid(), finance.usdExchangeRate()) + "    Balance " + utils.SalesDocumentCurrency.format(finance.balanceDue(), finance.usdExchangeRate()));
         cards.show(this, "detail");
     }
 }

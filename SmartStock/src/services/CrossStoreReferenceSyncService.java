@@ -27,6 +27,7 @@ final class CrossStoreReferenceSyncService {
                     "to_jsonb(t) || jsonb_build_object('material_name',(SELECT material_name FROM custom_order_print_materials m WHERE m.print_material_id=t.print_material_id))"),
             new TableSnapshot("locations", "location_id", "location_id::text", "updated_at"),
             new TableSnapshot("customer_account_merges", "source_customer_id", "source_customer_id::text", "updated_at"),
+            new TableSnapshot("customer_credit_holds", "customer_uuid", "customer_uuid::text", "updated_at"),
             new TableSnapshot("product_merges", "source_uid", "source_uid::text", "updated_at"),
             new TableSnapshot("product_merge_applications", "merge_id,location_id", "merge_id::text||':'||location_id::text", "updated_at", "to_jsonb(t) - 'before_state'"),
             new TableSnapshot("product_stock_commands", "command_id", "command_id::text", "updated_at"),
@@ -297,6 +298,7 @@ final class CrossStoreReferenceSyncService {
         switch(table){
             case "custom_order_print_materials", "custom_order_print_size_presets", "custom_order_design_placements" -> PrintReferenceSync.apply(c,table,row);
             case "customer_account_merges"->CustomerAccountMergeService.applyMapping(c,row);
+            case "customer_credit_holds"->CustomerCreditHold.applyReference(c,row,updated);
             case "product_merges"->ProductMergeCoordinator.applyMapping(c,row);
             case "product_merge_applications"->ProductMergeCoordinator.applyReceipt(c,row);
             case "locations"->upsertLocation(c,row);
@@ -514,9 +516,15 @@ final class CrossStoreReferenceSyncService {
     private static void upsertAssignment(Connection c,JsonObject r)throws SQLException{
         try(PreparedStatement ps=c.prepareStatement("""
                 INSERT INTO employee_schedule_assignments(location_id,user_id,work_date,lunch_start_time,shift_id,
-                  shift_name_snapshot,shift_start_time,shift_end_time,created_by_user_id,created_by_name,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(location_id,user_id,work_date) DO UPDATE SET
+                  shift_name_snapshot,shift_start_time,shift_end_time,created_by_user_id,created_by_name,created_at,updated_at,
+                  lunch_duration_minutes,day_first_lunch,day_minimum_working,origin_location_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,45),?,?,?) ON CONFLICT(location_id,user_id,work_date) DO UPDATE SET
                   lunch_start_time=EXCLUDED.lunch_start_time,shift_id=EXCLUDED.shift_id,
+                  lunch_duration_minutes=COALESCE(?,employee_schedule_assignments.lunch_duration_minutes),
+                  day_first_lunch=COALESCE(EXCLUDED.day_first_lunch,employee_schedule_assignments.day_first_lunch),
+                  day_minimum_working=COALESCE(EXCLUDED.day_minimum_working,employee_schedule_assignments.day_minimum_working),
+                  origin_location_id=CASE WHEN ? THEN EXCLUDED.origin_location_id
+                                          ELSE employee_schedule_assignments.origin_location_id END,
                   shift_name_snapshot=EXCLUDED.shift_name_snapshot,shift_start_time=EXCLUDED.shift_start_time,
                   shift_end_time=EXCLUDED.shift_end_time,created_by_user_id=EXCLUDED.created_by_user_id,
                   created_by_name=EXCLUDED.created_by_name,updated_at=EXCLUDED.updated_at
@@ -525,7 +533,10 @@ final class CrossStoreReferenceSyncService {
             ps.setDate(i++,date(r,"work_date"));nullableTime(ps,i++,r,"lunch_start_time");nullableUuid(ps,i++,r,"shift_id");
             nullableText(ps,i++,r,"shift_name_snapshot");nullableTime(ps,i++,r,"shift_start_time");nullableTime(ps,i++,r,"shift_end_time");
             nullableInt(ps,i++,r,"created_by_user_id");nullableText(ps,i++,r,"created_by_name");
-            ps.setTimestamp(i++,timestamp(r,"created_at"));ps.setTimestamp(i,timestamp(r,"updated_at"));ps.executeUpdate();}
+            ps.setTimestamp(i++,timestamp(r,"created_at"));ps.setTimestamp(i++,timestamp(r,"updated_at"));
+            nullableInt(ps,i++,r,"lunch_duration_minutes");nullableTime(ps,i++,r,"day_first_lunch");
+            nullableInt(ps,i++,r,"day_minimum_working");nullableInt(ps,i++,r,"origin_location_id");
+            nullableInt(ps,i++,r,"lunch_duration_minutes");ps.setBoolean(i,r.has("origin_location_id"));ps.executeUpdate();}
     }
 
     private static void upsertDailyPayDay(Connection c,JsonObject r)throws SQLException {
@@ -600,6 +611,7 @@ final class CrossStoreReferenceSyncService {
             case "custom_order_design_placements" -> key.addProperty("placement_name",required(row,"placement_name"));
             case "custom_order_print_size_presets" -> {key.addProperty("material_name",required(row,"material_name"));key.addProperty("preset_name",required(row,"preset_name"));}
             case "customer_account_merges"->key.addProperty("source_customer_id",integer(row,"source_customer_id"));
+            case "customer_credit_holds"->key.addProperty("customer_uuid",required(row,"customer_uuid"));
             case "product_merges"->key.addProperty("source_uid",required(row,"source_uid"));
             case "product_merge_applications"->{key.addProperty("merge_id",required(row,"merge_id"));key.addProperty("location_id",integer(row,"location_id"));}
             case "product_stock_commands", "product_stock_command_results"->key.addProperty("command_id",required(row,"command_id"));

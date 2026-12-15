@@ -275,7 +275,7 @@ public final class ServerSetupWizard extends JFrame {
                 BorderLayout.NORTH);
         JPanel network=DeckersSwing.panel();network.setLayout(new BorderLayout(12,0));
         network.add(new JLabel("Store network address"),BorderLayout.WEST);
-        networkAddress.setToolTipText("Choose the reserved, statically configured address used by store phones and registers.");
+        networkAddress.setToolTipText("Choose the network adapter used by store phones and registers. SmartStock follows address changes on that adapter.");
         network.add(networkAddress,BorderLayout.CENTER);
         introduction.add(network,BorderLayout.SOUTH);
         page.add(introduction,BorderLayout.NORTH);
@@ -829,6 +829,11 @@ public final class ServerSetupWizard extends JFrame {
                 result.append("✓ Supabase API-only sync connection\n");
                 PostgresRuntimeService.CommandResult installed;
                 if (PostgresRuntimeService.isWindowsRuntime()) {
+                    if(activation.startServices()){
+                        try{services.StoreNetworkProvisioning.prepareNewWindowsEmployeeWeb();}
+                        catch(InterruptedException e){throw e;}
+                        catch(Exception e){result.append("! Employee web settings need attention. Local setup will continue.\n");}
+                    }
                     installed = PostgresRuntimeService.installWindowsServer(
                             SupabaseProjectConfig.load(), EnvironmentProfile.active(),
                             "LocalSubnet");
@@ -837,14 +842,19 @@ public final class ServerSetupWizard extends JFrame {
                 }
                 if (!installed.success()) throw new IllegalStateException(installed.output());
                 result.append("✓ Automatic background service installed\n");
-                var started = PostgresRuntimeService.startLanService();
-                if (!started.success()) throw new IllegalStateException(started.output());
+                // The elevated Windows installer already starts the task. Verify its
+                // HTTPS endpoint below without re-entering installation or prompting again.
+                if (!PostgresRuntimeService.isWindowsRuntime()) {
+                    var started = PostgresRuntimeService.startLanService();
+                    if (!started.success()) throw new IllegalStateException(started.output());
+                }
                 if (!activation.startServices()) {
                     return result.append("✓ Standby coordination heartbeat started; PostgreSQL data is preserved and LAN/sync traffic remains disabled.\n").toString();
                 }
                 var identity = services.LanTlsIdentity.loadOrCreate();
                 boolean ready = false;
-                for (int attempt = 0; attempt < 30; attempt++) {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+                while (System.nanoTime() < deadline) {
                     if (services.LanApiClient.isServerReachable(
                             services.LanTlsIdentity.tlsHostName(),
                             services.LanApiServer.DEFAULT_PORT, identity.fingerprint())) {
@@ -855,12 +865,14 @@ public final class ServerSetupWizard extends JFrame {
                 }
                 if (!ready) {
                     var taskStatus = PostgresRuntimeService.syncServiceStatus();
-                    throw new IllegalStateException("The Windows service was installed but its HTTPS "
-                            + "health endpoint did not become ready within 30 seconds.\n\n"
+                    throw new IllegalStateException("The service was installed but its HTTPS "
+                            + "health endpoint did not become ready within 60 seconds.\n\n"
                             + taskStatus.output());
                 }
                 result.append("✓ LAN and synchronization service started\n");
                 result.append("✓ Store assignment and first administrator verified\n");
+                if(EnvironmentProfile.active()==EnvironmentProfile.PRODUCTION&&PostgresRuntimeService.isWindowsRuntime())
+                    result.append(services.StoreNetworkProvisioning.setupSummary()).append('\n');
                 result.append("✓ Register reconnection: an administrator must point each register to ")
                         .append(services.LanTlsIdentity.tlsHostName()).append(":")
                         .append(services.LanApiServer.DEFAULT_PORT)

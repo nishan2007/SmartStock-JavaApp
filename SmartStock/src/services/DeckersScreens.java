@@ -18,8 +18,15 @@ final class DeckersScreens {
             Arrays.stream(styles.split(",")).map(directory::concat).toList(),List.of());
     }
     static final Map<String,Screen> SCREENS=Map.ofEntries(
-        Map.entry("ORDERS",screen("mobile-web/orders.html","/employees/orders.html","orders.js","orders.css")),
+        Map.entry("ORDERS",screen("mobile-web/orders.html","/employees/orders.html","custom-order-intake.js,orders.js","orders.css,custom-order-intake.css")),
         Map.entry("INVENTORY",screen("mobile-web/inventory.html","/employees/inventory.html","inventory.js","inventory.css")),
+        Map.entry("EMPLOYEES",screen("employee-web/staff.html","/employees/staff.html","staff.js","staff.css")),
+        Map.entry("WEB_STATUS",screen("employee-web/web-status.html","/employees/web-status.html","web-status.js","web-status.css")),
+        Map.entry("OVERRIDE_CODES",screen("employee-web/override-codes.html","/employees/override-codes.html",
+            "override-codes.js","override-codes.css")),
+        Map.entry("INVENTORY_EXPENSE",new Screen("mobile-web/inventory-expense.html","/employees/inventory-expense.html",
+            List.of("mobile-web/inventory-expense.js"),List.of("mobile-web/inventory-expense.css"),
+            List.of("mobile-web/orders-barcode.js"))),
         Map.entry("CUSTOMERS",screen("mobile-web/customers.html","/employees/customers.html","customers.js","customers.css")),
         Map.entry("PHONE_MINUTES",screen("mobile-web/minutes.html","/employees/minutes.html","minutes.js","minutes.css")),
         Map.entry("BALANCE_SHEET",screen("employee-web/balance-sheet.html","/employees/balance-sheet.html","balance-sheet.js","balance-sheet.css")),
@@ -51,7 +58,12 @@ final class DeckersScreens {
         Screen screen=get(key);Matcher body=Pattern.compile("<body([^>]*)>(.*)</body>",Pattern.CASE_INSENSITIVE|Pattern.DOTALL).matcher(read(screen.template));
         if(!body.find())throw new IllegalStateException("Workspace body missing");
         String html=body.group(2).replaceAll("(?is)<script\\b[^>]*>.*?</script>","");
-        return Map.of("app",key,"name",MobileDeviceService.app(key).name(),"body",html,"bodyAttributes",key.equals("OVERSEAS_ORDERS")?"data-workspace=\"overseas\"":body.group(1),"path",screen.path,
+        String attributes=switch(key) {
+            case "OVERSEAS_ORDERS" -> "data-workspace=\"overseas\"";
+            case "ORDERS" -> "data-workspace=\"orders\"";
+            default -> body.group(1);
+        };
+        return Map.of("app",key,"name",MobileDeviceService.app(key).name(),"body",html,"bodyAttributes",attributes,"path",screen.path,
             "styles",screen.styles,"libraries",screen.libraries,"module","screen-modules/"+key+".js?v="+LanSecurity.sha256(module(key)));
     }
     static String asset(String route) {
@@ -72,9 +84,13 @@ final class DeckersScreens {
             return MobileDeviceService.routeApps("mobile",child,body).contains(app);
         }
         return switch(app) {
-            case "ORDERS" -> Set.of("orders/dashboard","orders/details","orders/assign","orders/lookup").contains(route);
+            case "ORDERS" -> Set.of("orders/dashboard","orders/details","orders/assign","orders/lookup","orders/intake","orders/cross-store").contains(route);
             case "INVENTORY" -> route.equals("inventory/search");
-            case "CUSTOMERS" -> Set.of("customers/list","customers/details","customers/history","customers/transaction","customers/order-file","customers/payment-options","customers/record-adjustment","customers/save").contains(route);
+            case "EMPLOYEES" -> route.equals("staff");
+            case "WEB_STATUS" -> route.equals("web/status");
+            case "OVERRIDE_CODES" -> Set.of("overrides/list","overrides/issue","overrides/revoke").contains(route);
+            case "INVENTORY_EXPENSE" -> Set.of("inventory-expense/search","inventory-expense/photo","inventory-expense/post").contains(route);
+            case "CUSTOMERS" -> Set.of("customers/list","customers/details","customers/history","customers/transaction","customers/files","customers/order-file","customers/payment-options","customers/record-adjustment","customers/save").contains(route);
             case "PHONE_MINUTES" -> Set.of("minutes/bootstrap","minutes/history","minutes/create","minutes/reverse").contains(route);
             case "PAYROLL" -> Set.of("payroll/dashboard","payroll/pay").contains(route);
             case "BALANCE_SHEET" -> route.equals("balance-sheet");

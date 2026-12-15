@@ -45,14 +45,18 @@ final class BannerImageResolution {
     }
 
     static List<Picture> belowTarget(Publication banner) throws IOException {
+        return belowTarget(banner, index -> true);
+    }
+
+    static List<Picture> belowTarget(Publication banner, java.util.function.IntPredicate included) throws IOException {
         var dimensions = new HashMap<String, Dimension>();
         var pictures = new ArrayList<Picture>();
         for (int i = 0; i < banner.pages.size(); i++) {
             var page = banner.pages.get(i);
-            if (page.reference) continue;
+            if (page.reference || !included.test(i)) continue;
             for (int j = 0; j < page.objects.size(); j++) {
                 var layer = page.objects.get(j);
-                if (!"IMAGE".equals(layer.type)) continue;
+                if (layer.hidden || !"IMAGE".equals(layer.type) || (layer.photoPlaceholder && layer.asset.isBlank())) continue;
                 Dimension size = dimensions.get(layer.asset);
                 if (size == null) {
                     size = readSize(banner, layer.asset);

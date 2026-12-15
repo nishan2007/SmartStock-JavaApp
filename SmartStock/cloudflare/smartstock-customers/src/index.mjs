@@ -1,5 +1,5 @@
 const HOST='customermanagement.deckers.gy';
-const API=/^\/employees\/api\/v1\/(?:auth\/(?:session|login|verify|logout)|activate|customers\/(?:list|details|history|transaction|order-file|payment-options|record-adjustment|save)|minutes\/(?:bootstrap|history|create|reverse))$/;
+const API=/^\/employees\/api\/v1\/(?:auth\/(?:session|login|verify|logout)|activate|customers\/(?:list|details|history|transaction|files|order-file|payment-options|record-adjustment|save)|minutes\/(?:bootstrap|history|create|reverse))$/;
 const MOBILE=/^\/employees\/mobile-management\/(?:app\.(?:js|css)|screens\.js|device-info\.js|screen-modules\/[A-Z_]+\.js|screen-assets\/[a-zA-Z0-9_./-]+|signin\.css|reconnect\.js|repair-qr(?:\.js|-LICENSE\.txt)|manifest\.webmanifest|icons\.ttf|icons-LICENSE\.txt|(?:logo|icon-(?:180|192|512)|network|home|account)\.png|icons\/[A-Z_]+\.(?:png|svg)|pair|repair|redeem|state|open|screen|screen-api|network-challenge|link-request|link-status|link-info|approve-link)?$/;
 async function mobileManagement(request,env,url){
   const route=url.pathname.split('/').pop();
@@ -8,7 +8,7 @@ async function mobileManagement(request,env,url){
   if(!asset&&request.headers.get('Origin')!==`https://${HOST}`)return error(403,'ORIGIN_DENIED','This web origin is not allowed.');
   const headers=new Headers(request.headers);
   for(const name of ['Forwarded','X-Forwarded-Host','X-Forwarded-For'])headers.delete(name);
-  url.hostname=env.EMPLOYEE_TUNNEL_HOST;
+  url.hostname=employeeOriginHost(env);
   try{const upstream=await fetch(new Request(url,{method:request.method,headers,body:asset?undefined:request.body,duplex:'half',redirect:'manual'}),{cf:{cacheTtl:0,cacheEverything:false}});const response=secured(upstream);const policy=upstream.headers.get('Content-Security-Policy');if(policy)response.headers.set('Content-Security-Policy',policy);return response;}
   catch{return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');}
 }
@@ -61,7 +61,7 @@ export default {async fetch(request,env){
   }
   if(url.pathname==='/employees/health'&&request.method==='GET'){
     try{
-      const response=await fetch(`https://${env.EMPLOYEE_TUNNEL_HOST}/employees/customers-health`,{redirect:'manual',cf:{cacheTtl:0,cacheEverything:false}});
+      const response=await fetch(`https://${employeeOriginHost(env)}/employees/customers-health`,{redirect:'manual',cf:{cacheTtl:0,cacheEverything:false}});
       if(response.status===404)return error(503,'SERVER_UPDATE_REQUIRED','The store server needs the Customer Management gateway update.');
       if(!response.ok)return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');
       return secured(Response.json({ok:true}));
@@ -72,10 +72,11 @@ export default {async fetch(request,env){
   if(request.headers.get('Origin')!==`https://${HOST}`)return error(403,'ORIGIN_DENIED','This web origin is not allowed.');
   const headers=new Headers(request.headers);
   for(const name of ['Forwarded','X-Forwarded-Host','X-Forwarded-For'])headers.delete(name);
-  headers.set('Origin',env.EMPLOYEE_ORIGIN);url.hostname=env.EMPLOYEE_TUNNEL_HOST;
+  headers.set('Origin',env.EMPLOYEE_ORIGIN);url.hostname=employeeOriginHost(env);
   try{
     const upstream=await fetch(new Request(url,{method:'POST',headers,body:request.body,duplex:'half',redirect:'manual'}),{cf:{cacheTtl:0,cacheEverything:false}});
     if((url.pathname.includes('/customers/')||url.pathname.includes('/minutes/'))&&upstream.status===404)return error(503,'SERVER_UPDATE_REQUIRED','The store server needs the Customer Management gateway update.');
     return secured(upstream);
   }catch{return error(503,'STORE_UNAVAILABLE','The store server is unavailable. Please try again.');}
 }};
+import {employeeOriginHost} from '../../employee-origin.mjs';

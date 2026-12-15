@@ -1,0 +1,5 @@
+SmartStock 1.1.195
+- Scan a barcode or enter a SKU beside Order items to add a custom or inventory item directly to the cart. Scan again for another piece.
+- Find individual sizes and colours by code in the item pickers. Choose the correct variation when a code has multiple matches.
+- Open Quick Picks from the main Custom Orders screen.
+- Use the full window height for order items and print instructions on larger screens.

@@ -1,6 +1,7 @@
 package Receipt;
 
 import utils.CurrencyFormatter;
+import utils.SalesDocumentCurrency;
 import data.DB;
 import managers.ServerCompanyCustomizationRepository;
 
@@ -40,7 +41,7 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                     SELECT quotation_number, customer_name, customer_phone, customer_email,
                            status, issue_date, valid_until, quotation_notes,
                            subtotal_amount, discount_amount, vat_amount, vat_rate_percent, vat_mode, total_amount,
-                           location_id, location_name, created_by_name
+                           location_id, location_name, created_by_name, usd_exchange_rate
                     FROM quotations
                     WHERE quotation_id = ?
                     """)) {
@@ -69,7 +70,7 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                     SELECT invoice_number, quotation_number, customer_name, customer_phone, customer_email,
                            status, invoice_date, invoice_notes, subtotal_amount, discount_amount, vat_amount,
                            total_amount, amount_paid, balance_due, payment_status, vat_rate_percent, vat_mode,
-                           payment_method, payment_reference, location_id, location_name, created_by_name
+                           payment_method, payment_reference, location_id, location_name, created_by_name, usd_exchange_rate
                     FROM invoices
                     WHERE invoice_id = ?
                     """)) {
@@ -102,7 +103,7 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         throw new IllegalStateException("Unclosed document table.");
     }
 
-    private static String compactDocument(String html) {
+    private static String compactDocument(String html, boolean usd) {
         java.util.regex.Pattern grid = java.util.regex.Pattern.compile("<table class='document-grid'");
         java.util.regex.Matcher grids = grid.matcher(html);
         StringBuilder result = new StringBuilder();
@@ -126,7 +127,7 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                         .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(values.get(2))
                         .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(values.get(4))
                         .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(values.get(0))
-                        .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(esc(priceText(each)))
+                        .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(esc(usd ? SalesDocumentCurrency.formatUsd(each) : priceText(each)))
                         .append("</td><td class='num' style='font-size:8px; padding:1px 3px'>").append(values.get(5)).append("</td></tr>");
             }
             table.append("</table>");
@@ -257,7 +258,7 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         return renderPagedDocument(receiptSettings, addressLine4, printSettings, printSettings.quotationTitle(), header.getString("quotation_number"), date(header, "issue_date"),
                 new String[][]{{"Quotation #", header.getString("quotation_number")}, {"Status", header.getString("status")}, {"Issue Date", date(header, "issue_date")}, {"Valid Until", date(header, "valid_until")}},
                 header.getString("customer_name"), header.getString("customer_phone"), header.getString("customer_email"), header.getString("customer_name"),
-                lines, false, printSettings.quotationValidityNote(), null, "GRAND TOTAL", header.getBigDecimal("total_amount"), false, false, null, compact);
+                lines, false, printSettings.quotationValidityNote(), null, "GRAND TOTAL", header.getBigDecimal("total_amount"), false, false, null, compact, header.getBigDecimal("usd_exchange_rate"));
     }
 
     private static String buildInvoiceHtml(Connection conn, long invoiceId, ResultSet header,
@@ -269,8 +270,8 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                 new String[][]{{"Invoice #", header.getString("invoice_number")}, {"Quotation #", header.getString("quotation_number")}, {"Status", header.getString("status")}, {"Invoice Date", date(header, "invoice_date")}},
                 header.getString("customer_name"), header.getString("customer_phone"), header.getString("customer_email"), header.getString("customer_name"),
                 lines, false, null, invoiceBalanceNote(header.getBigDecimal("amount_paid"), header.getBigDecimal("balance_due"),
-                        header.getString("payment_status"), header.getString("payment_method"), header.getString("payment_reference")),
-                "GRAND TOTAL", header.getBigDecimal("total_amount"), false, false, null, compact);
+                        header.getString("payment_status"), header.getString("payment_method"), header.getString("payment_reference"), header.getBigDecimal("usd_exchange_rate")),
+                "GRAND TOTAL", header.getBigDecimal("total_amount"), false, false, null, compact, header.getBigDecimal("usd_exchange_rate"));
     }
 
     private static String buildDeliveryHtml(Connection conn, long deliveryEventId, ResultSet header,
@@ -281,7 +282,8 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         return renderPagedDocument(receiptSettings, addressLine4, printSettings, (header.getBoolean("cancelled") ? "CANCELLED — " : "") + printSettings.deliveryTitle(), header.getString("delivery_number"), date(header, "created_at"),
                 new String[][]{{"Delivery #", header.getString("delivery_number")}, {"Invoice #", header.getString("invoice_number")}, {"Method", header.getString("delivery_method")}, {"Delivered At", date(header, "created_at")}},
                 header.getString("customer_name"), header.getString("customer_phone"), header.getString("receiver_name"), header.getString("customer_name"),
-                lines, true, null, null, "REMAINING BALANCE", header.getBigDecimal("balance_due"), true, true, header.getString("receiver_name"), false);
+                lines, true, null, header.getString("delivery_notes"), "REMAINING BALANCE", header.getBigDecimal("balance_due"),
+                true, true, header.getString("receiver_name"), false);
     }
 
     private static List<DocumentLine> sampleLines(boolean includeDelivery) {
@@ -317,9 +319,31 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                                               String validityNote, String balanceNote,
                                               String totalLabel, BigDecimal total,
                                               boolean showDeliveredBy, boolean receiverLabel, String receiverName, boolean compact) {
+        return renderPagedDocument(receiptSettings, addressLine4, printSettings, documentTitle, documentNumber,
+                documentDate, docFields, customerName, customerPhone, customerEmailOrReceiver, billTo, lines,
+                includeDelivery, validityNote, balanceNote, totalLabel, total, showDeliveredBy, receiverLabel,
+                receiverName, compact, null);
+    }
+
+    private static String renderPagedDocument(ServerCompanyCustomizationRepository.ReceiptSettings receiptSettings,
+                                              String addressLine4,
+                                              ServerCompanyCustomizationRepository.QuotationInvoicePrintSettings printSettings,
+                                              String documentTitle, String documentNumber, String documentDate,
+                                              String[][] docFields, String customerName, String customerPhone,
+                                              String customerEmailOrReceiver, String billTo,
+                                              List<DocumentLine> lines, boolean includeDelivery,
+                                              String validityNote, String balanceNote, String totalLabel, BigDecimal total,
+                                              boolean showDeliveredBy, boolean receiverLabel, String receiverName, boolean compact,
+                                              BigDecimal usdExchangeRate) {
         int rowsPerPage = ROWS_PER_PAGE;
         List<List<DocumentLine>> pages = compact ? compactPages(lines) : gridPages(lines);
         int pageCount = pages.size();
+        BigDecimal subtotal = includeDelivery ? total : lines.stream().map(DocumentLine::discountedAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal originalTotal = lines.stream().map(DocumentLine::originalTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal usdSubtotal = usdExchangeRate == null ? null : lines.stream()
+                .map(line -> SalesDocumentCurrency.toUsd(line.discountedAmount(), usdExchangeRate))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         StringBuilder html = htmlStart();
         for (int pageIndex = 0; pageIndex < pageCount; pageIndex++) {
             List<DocumentLine> pageLines = pages.get(pageIndex);
@@ -333,14 +357,13 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                 appendDocumentCustomerInfo(html, docFields, customerName, customerPhone, customerEmailOrReceiver);
             }
             appendDocumentGrid(html, billTo, pageLines, includeDelivery, rowsPerPage, lastPage,
-                    validityNote, balanceNote, totalLabel, includeDelivery ? total : lines.stream().map(DocumentLine::discountedAmount).reduce(BigDecimal.ZERO, BigDecimal::add), printSettings,
-                    showDeliveredBy, receiverLabel, receiverName, pageIndex + 2,
-                    lines.stream().map(DocumentLine::originalTotal).reduce(BigDecimal.ZERO, BigDecimal::add));
+                    validityNote, balanceNote, totalLabel, subtotal, printSettings,
+                    showDeliveredBy, receiverLabel, receiverName, pageIndex + 2, originalTotal, total, usdSubtotal, usdExchangeRate);
             if (compact && lastPage) appendCompactBarcode(html, documentNumber);
             appendPageEnd(html);
         }
         String document = finishHtml(html);
-        return compact ? compactDocument(document) : document;
+        return compact ? compactDocument(document, usdExchangeRate != null) : document;
     }
 
     private static void appendCompactBarcode(StringBuilder html, String documentNumber) {
@@ -695,7 +718,8 @@ public final class ServerQuotationInvoiceDocumentBuilder {
                                            String totalLabel, BigDecimal total,
                                            ServerCompanyCustomizationRepository.QuotationInvoicePrintSettings settings,
                                            boolean showDeliveredBy, boolean receiverLabel, String receiverName,
-                                           int nextPage, BigDecimal originalTotal) {
+                                           int nextPage, BigDecimal originalTotal, BigDecimal payableTotal, BigDecimal usdSubtotal,
+                                           BigDecimal usdExchangeRate) {
         int columns = includeDelivery ? 4 : 6;
         int quantityWidth = includeDelivery ? 10 : 4;
         int unitPriceWidth = includeDelivery ? 8 : 12;
@@ -732,9 +756,9 @@ public final class ServerQuotationInvoiceDocumentBuilder {
             }
             html.append(includeDelivery ? "<td class='description' style='border-top:2px solid #111; border-left:2px solid #111'>" : "<td class='description' style='border-top:2px solid #111; border-left:2px solid #111'>").append(descriptionHtml(line.description())).append("</td>");
             if (!includeDelivery) {
-                html.append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(priceText(line.unitPrice()))).append("</td>")
-                        .append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(priceText(line.originalTotal()))).append("</td><td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(percentText(line.discountPercent()))).append("</td>")
-                        .append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(money(line.discountedAmount()))).append("</td>");
+                html.append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(priceText(line.unitPrice(), usdExchangeRate))).append("</td>")
+                        .append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(priceText(line.originalTotal(), usdExchangeRate))).append("</td><td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(percentText(line.discountPercent()))).append("</td>")
+                        .append("<td class='num' style='font-size:8px; padding:4px 1px; border-top:2px solid #111; border-left:2px solid #111'>").append(esc(documentMoney(line.discountedAmount(), usdExchangeRate))).append("</td>");
             }
             html.append("</tr>");
         }
@@ -753,10 +777,11 @@ public final class ServerQuotationInvoiceDocumentBuilder {
             }
             if (!includeDelivery) {
                 html.append("<tr class='signature-row'><td colspan='2' style='border-top:2px solid #111'></td>");
-                appendTotalRowCells(html, "TOTAL SAVED", money(totalSaved(originalTotal, total)));
+                appendTotalRowCells(html, "TOTAL SAVED", documentMoney(totalSaved(originalTotal, total), usdExchangeRate));
                 html.append("</tr>");
             }
-            appendGridSignatureRows(html, columns, totalLabel, total, settings.showSignatures(), showDeliveredBy, receiverLabel, receiverName);
+            appendGridSignatureRows(html, columns, totalLabel, total, settings.showSignatures(), showDeliveredBy, receiverLabel,
+                    receiverName, payableTotal, usdSubtotal, usdExchangeRate);
             appendGridNoteRow(html, columns, balanceNote);
             appendGridNoteRow(html, columns, validityNote);
 
@@ -777,7 +802,8 @@ public final class ServerQuotationInvoiceDocumentBuilder {
 
     private static void appendGridSignatureRows(StringBuilder html, int columns, String totalLabel, BigDecimal total,
                                                 boolean showSignatures, boolean showDeliveredBy,
-                                                boolean receiverLabel, String receiverName) {
+                                                boolean receiverLabel, String receiverName, BigDecimal payableTotal, BigDecimal usdSubtotal,
+                                                BigDecimal usdExchangeRate) {
         if (showDeliveredBy) {
             html.append("<tr class='signature-row'><td class='signature-label' width='10%' style='width:10%; border-top:2px solid #111'>Team Member Signature:</td>")
                     .append("<td style='border-top:2px solid #111; border-left:2px solid #111' colspan='").append(columns - 1).append("'></td></tr>")
@@ -788,10 +814,21 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         }
         html.append("<tr class='signature-row'>");
         appendSignatureCell(html, showSignatures, "RECEIVED BY:", "");
-        appendTotalRowCells(html, "SUBTOTAL", money(total));
-        html.append("</tr><tr class='signature-row'>");
+        appendTotalRowCells(html, "SUBTOTAL", usdSubtotal == null ? money(total) : SalesDocumentCurrency.formatUsd(usdSubtotal));
+        html.append("</tr>");
+        if (usdSubtotal != null) {
+            BigDecimal adjustment = SalesDocumentCurrency.toUsd(payableTotal, usdExchangeRate).subtract(usdSubtotal);
+            if (adjustment.signum() != 0) {
+                html.append("<tr class='signature-row'><td colspan='2'></td>");
+                appendTotalRowCells(html, "ROUNDING", SalesDocumentCurrency.formatUsd(adjustment));
+                html.append("</tr>");
+            }
+        }
+        html.append("<tr class='signature-row'>");
         appendSignatureCell(html, showSignatures, receiverLabel ? "RCVD BY:" : "Team Member Signature:", clean(receiverName));
-        appendTotalRowCells(html, "GRAND TOTAL", CurrencyFormatter.create(Locale.US).format(CurrencyFormatter.normalize(total)));
+        appendTotalRowCells(html, "GRAND TOTAL", usdExchangeRate == null
+                ? CurrencyFormatter.create(Locale.US).format(CurrencyFormatter.normalize(total))
+                : documentMoney(payableTotal, usdExchangeRate));
         html.append("</tr>");
     }
 
@@ -814,9 +851,14 @@ public final class ServerQuotationInvoiceDocumentBuilder {
     }
     private static String invoiceBalanceNote(BigDecimal paid, BigDecimal balance, String status,
                                              String paymentMethod, String paymentReference) {
-        StringBuilder note = new StringBuilder("Paid: ").append(money(paid));
+        return invoiceBalanceNote(paid, balance, status, paymentMethod, paymentReference, null);
+    }
+
+    private static String invoiceBalanceNote(BigDecimal paid, BigDecimal balance, String status,
+                                             String paymentMethod, String paymentReference, BigDecimal usdExchangeRate) {
+        StringBuilder note = new StringBuilder("Paid: ").append(documentMoney(paid, usdExchangeRate));
         if ((balance == null ? BigDecimal.ZERO : balance).signum() > 0) {
-            note.append("    Balance Due: ").append(money(balance));
+            note.append("    Balance Due: ").append(documentMoney(balance, usdExchangeRate));
         }
         if (!clean(status).isBlank()) {
             note.append("    Status: ").append(clean(status));
@@ -843,7 +885,8 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         html.append("<div class='note joined-note'>").append(esc(note)).append("</div>");
     }
 
-    private static void appendContinuedFooter(StringBuilder html, int nextPage, BigDecimal originalTotal) {
+    private static void appendContinuedFooter(StringBuilder html, int nextPage, BigDecimal originalTotal, BigDecimal payableTotal,
+                                           BigDecimal usdExchangeRate) {
         beginBottom(html);
         html.append("<div class='note joined-note'>Continued on page ").append(nextPage).append("</div>");
     }
@@ -909,6 +952,14 @@ public final class ServerQuotationInvoiceDocumentBuilder {
         return esc(value).replace("'", "&#39;");
     }
 
+    private static String documentMoney(BigDecimal value, BigDecimal usdExchangeRate) {
+        return usdExchangeRate == null ? money(value) : SalesDocumentCurrency.format(value, usdExchangeRate);
+    }
+
+    private static String priceText(BigDecimal value, BigDecimal usdExchangeRate) {
+        return usdExchangeRate == null ? priceText(value) : documentMoney(value, usdExchangeRate);
+    }
+
     private static String priceText(BigDecimal value) {
         NumberFormat format = quotationMoneyFormat();
         format.setMinimumFractionDigits(0);
@@ -933,13 +984,21 @@ public final class ServerQuotationInvoiceDocumentBuilder {
             String addressLine4, ServerCompanyCustomizationRepository.QuotationInvoicePrintSettings settings,
             String customer, String phone, String email, String validUntil, String productionDue,
             List<DocumentLine> lines, BigDecimal total, boolean compact) {
+        return renderDraftQuotation(receipt, addressLine4, settings, customer, phone, email, validUntil,
+                productionDue, lines, total, compact, null);
+    }
+
+    public static String renderDraftQuotation(ServerCompanyCustomizationRepository.ReceiptSettings receipt,
+            String addressLine4, ServerCompanyCustomizationRepository.QuotationInvoicePrintSettings settings,
+            String customer, String phone, String email, String validUntil, String productionDue,
+            List<DocumentLine> lines, BigDecimal total, boolean compact, BigDecimal usdExchangeRate) {
         return renderPagedDocument(receipt, addressLine4, settings, settings.quotationTitle(), "UNSAVED",
                 java.time.LocalDate.now().format(DATE),
                 new String[][]{{"Quotation #", "UNSAVED"}, {"Status", "DRAFT PREVIEW"},
                         {"Valid Until", validUntil}, {"Production Due", productionDue}},
                 customer, phone, email, customer, lines, false,
                 "Draft preview — save before issuing or printing. " + settings.quotationValidityNote(),
-                null, "GRAND TOTAL", total, false, false, null, compact);
+                null, "GRAND TOTAL", total, false, false, null, compact, usdExchangeRate);
     }
 
     private static void appendQuotationLines(StringBuilder out, Connection conn, long quotationId) throws SQLException {

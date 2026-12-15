@@ -66,8 +66,13 @@ final class CustomOrderDetailsPanel extends JPanel {
         }
         summary.add(label(join(text(s,"customer_name"),text(s,"customer_phone")),16,false));summary.add(label("Due: "+fallback(text(s,"due_date"),"Not set")+"     Assigned: "+fallback(text(s,"assigned_to_name"),"Unassigned"),13,false));
         JPanel totals=new JPanel(new GridLayout(1,3,12,0));totals.setOpaque(false);totals.add(metric("Order Total",pending?"Price pending":money(s,"total_amount")));totals.add(metric(pending?"Deposits":"Paid",money(s,"amount_paid")));totals.add(metric("Balance Due",pending?"Price pending":money(s,"balance_due")+(decimal(s,"balance_due").signum()==0?" · Paid":"")));summary.add(Box.createVerticalStrut(10));totals.setAlignmentX(Component.LEFT_ALIGNMENT);summary.add(totals);
-        summary.add(label(join(prefix("Payment: ",human(text(s,"payment_method"))),human(text(s,"payment_status")),prefix("Reference: ",text(s,"payment_reference"))),13,false));
-        boolean billed=Boolean.parseBoolean(text(s,"invoice_billed"));boolean due=decimal(s,"balance_due").signum()>0;paymentNotice.setText(pending?"Price pending — optional deposits accepted. Finalize pricing to calculate the balance.":billed?"Billed through the linked invoice — record payments in Quotations & Invoices.":due?"Balance due: "+money(s,"balance_due"):"Paid in full");canPay=(pending||due)&&!billed&&!"CANCELLED".equals(text(s,"status"));paymentEnabled.accept(canPay);
+        boolean storeExpense = "STORE_EXPENSE".equals(text(s,"payment_method"));
+        if (storeExpense) {
+            summary.add(label(join("Payment: Store Expense",prefix("Representative: ",text(s,"payment_reference"))),13,false));
+        } else {
+            summary.add(label(join(prefix("Payment: ",human(text(s,"payment_method"))),human(text(s,"payment_status")),prefix("Reference: ",text(s,"payment_reference"))),13,false));
+        }
+        boolean billed=Boolean.parseBoolean(text(s,"invoice_billed"));boolean due=decimal(s,"balance_due").signum()>0;paymentNotice.setText(pending?"Price pending — optional deposits accepted. Finalize pricing to calculate the balance.":billed?"Billed through the linked invoice — record payments in Quotations & Invoices.":due?"Balance due: "+money(s,"balance_due"):decimal(s,"balance_due").signum()<0?"Refund due "+money(s,"balance_due"):storeExpense?"Charged to store expense":"Paid in full");canPay=(pending||due)&&!billed&&!"CANCELLED".equals(text(s,"status"));paymentEnabled.accept(canPay);
         items.removeAll();for(var group:CustomOrderQuantityGroups.group(data)){
             JPanel destination=items;
             if(group.size()>1){
@@ -78,7 +83,13 @@ final class CustomOrderDetailsPanel extends JPanel {
                 wrapper.add(expand);addText(wrapper,join(text(first,"variant_name"),prefix("Size: ",text(first,"item_size")),prefix("Colour: ",text(first,"item_color"))));
                 addText(wrapper,text(first,"customization_details"));addText(wrapper,prefix("Instructions: ",text(first,"order_instructions")));
                 addText(wrapper,"Production: "+human(text(first,"production_status"))+" · Delivery: "+human(text(first,"delivery_status")));
-                for(JsonElement element:data.getAsJsonArray("addons")){JsonObject addon=element.getAsJsonObject();if(text(addon,"custom_order_line_id").equals(text(first,"custom_order_line_id")))addText(wrapper,"Add-on: "+join(text(addon,"print_material_name"),text(addon,"print_size_name"),text(addon,"print_description")));}
+                for(JsonElement element:data.getAsJsonArray("addons")){
+                    JsonObject addon=element.getAsJsonObject();
+                    if(text(addon,"custom_order_line_id").equals(text(first,"custom_order_line_id")))
+                        addText(wrapper,"Print on all "+group.size()+" pieces: "+join(text(addon,"print_material_name"),
+                                text(addon,"print_size_name"),text(addon,"print_description"),
+                                pending?"Price pending":money(addon,"print_charge")+" each"));
+                }
                 wrapper.add(children);items.add(wrapper);items.add(Box.createVerticalStrut(10));destination=children;
             }
             for(JsonObject line:group){JPanel card=column();card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(DeckersPalette.border()),new EmptyBorder(12,12,12,12)));
@@ -87,6 +98,7 @@ final class CustomOrderDetailsPanel extends JPanel {
             addProductionControl(card,s,line);
             if(!text(line,"return_status").isBlank()&&!text(line,"return_status").equals("NONE"))addText(card,"Return: "+human(text(line,"return_status"))+" · "+money(line,"returned_amount"));
             addText(card,text(line,"customization_details"));addText(card,prefix("Instructions: ",text(line,"order_instructions")));
+            CustomOrderLinePhotos.addTo(card, s, line, data.getAsJsonArray("files"));
             for(JsonElement a:data.getAsJsonArray("addons")){JsonObject addon=a.getAsJsonObject();if(text(addon,"custom_order_line_id").equals(text(line,"custom_order_line_id")))addText(card,"Add-on: "+join(text(addon,"print_material_name"),text(addon,"print_size_name"),text(addon,"print_description"),pending?"Price pending":money(addon,"print_charge")));}destination.add(card);destination.add(Box.createVerticalStrut(10));}}
         if(!text(s,"order_notes").isBlank()){items.add(label("Order Notes",16,true));addText(items,text(s,"order_notes"));}
         for(JsonElement entry:data.getAsJsonArray("authorization")){JsonObject a=entry.getAsJsonObject();items.add(label("Account Authorization",16,true));addText(items,join(text(a,"representative_name"),"true".equals(text(a,"has_signature"))?"Signature captured":!text(a,"signature_purged_at").isBlank()?"Signature image expired":prefix("Unsigned: ",text(a,"unsigned_reason")),date(text(a,"captured_at"))));}

@@ -14,7 +14,7 @@ class CustomOrderTwentyDollarRoundingArchitectureTest {
         String api = source("src/services/LanApiServer.java");
         String quotation = source("src/services/ServerQuotationInvoiceService.java");
 
-        assertTrue(screen.contains("CurrencyFormatter.customOrderTotal(lines.stream()"),
+        assertTrue(screen.contains("CurrencyFormatter.customOrderTotal(subtotal, roundToNearestTwenty)"),
                 "The custom-order cart must honor the company rounding preference.");
         assertTrue(api.contains("customOrderTotal(total,roundToNearestTwenty)"),
                 "The authenticated server must enforce the preference independently of the register.");

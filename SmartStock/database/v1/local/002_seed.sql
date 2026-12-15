@@ -384,12 +384,13 @@ ON CONFLICT(role_id,permission_id) DO NOTHING;
 
 SELECT pg_catalog.setval(pg_get_serial_sequence('public.permissions','permission_id'),GREATEST((SELECT MAX(permission_id) FROM public.permissions),1),TRUE);
 INSERT INTO public.permissions(permission_key,permission_name,description,permission_group,permission_subgroup)
-VALUES ('RESET_TEMPLATE_QUEUE_CODE','Reset template submission access codes','Reset organization submission codes and invalidate website sessions.','Administration','Studio'),
-('PROCESS_TEMPLATE_SUBMISSIONS','Process template submissions','Review and print organization template submissions.','Operations','Studio')
+VALUES ('RESET_TEMPLATE_QUEUE_CODE','Reset template submission access codes','Reset organization submission codes and invalidate website sessions.','SmartStudio','Submissions'),
+('PROCESS_TEMPLATE_SUBMISSIONS','Process template submissions','Review and print organization template submissions.','SmartStudio','Submissions'),
+('REPRINT_STUDIO_RECORDS','View and reprint saved records','Open saved badge records and portraits from shared SmartStudio templates the employee can access.','SmartStudio','Saved Records')
 ON CONFLICT(permission_key) DO NOTHING;
 INSERT INTO public.role_permissions(role_id,permission_id,updated_at)
 SELECT r.role_id,p.permission_id,CURRENT_TIMESTAMP FROM public.roles r CROSS JOIN public.permissions p
-WHERE upper(r.role_name)='ADMIN' AND p.permission_key IN ('RESET_TEMPLATE_QUEUE_CODE','PROCESS_TEMPLATE_SUBMISSIONS')
+WHERE upper(r.role_name)='ADMIN' AND p.permission_key IN ('RESET_TEMPLATE_QUEUE_CODE','PROCESS_TEMPLATE_SUBMISSIONS','REPRINT_STUDIO_RECORDS')
 ON CONFLICT(role_id,permission_id) DO NOTHING;
 
 SELECT pg_catalog.setval(pg_get_serial_sequence('public.permissions','permission_id'),GREATEST((SELECT MAX(permission_id) FROM public.permissions),1),TRUE);
@@ -463,3 +464,39 @@ FROM public.roles r CROSS JOIN public.permissions p
 WHERE upper(r.role_name)='ADMIN' AND p.permission_key IN
  ('CANCEL_QUOTATIONS','CANCEL_INVOICES','CANCEL_INVOICE_DELIVERIES','CANCEL_INVOICE_PAYMENTS')
 ON CONFLICT(role_id,permission_id) DO NOTHING;
+
+
+-- Order workflow permissions are assigned independently by role.
+INSERT INTO public.permissions(permission_key, permission_name, description, permission_group, permission_subgroup)
+VALUES
+        ('VIEW_SALES_TASKS', 'View Sales Tasks', 'Open Sales Tasks and review work, bills and payment history.', 'Sales Tasks', 'Access'),
+        ('MANAGE_SALES_TASKS', 'Manage Sales Tasks', 'Create, assign, edit, price, reopen and cancel tasks.', 'Sales Tasks', 'Work'),
+        ('SALES_TASK_PAYMENT', 'Take Sales Task Payments', 'Record advances and take outstanding payments on Sales Tasks.', 'Sales Tasks', 'Payments'),
+        ('SALES_TASK_REFUND', 'Refund Sales Task Payments', 'Refund payments held on a Sales Task.', 'Sales Tasks', 'Payments'),
+        ('SALES_TASK_COLLECT', 'Hand Over Sales Tasks', 'Complete pickup and issue the final sale receipt. A balance due also requires payment permission.', 'Sales Tasks', 'Collection'),
+        ('OVERSEAS_ORDERS_VIEW', 'View Overseas Orders', 'Open Overseas Orders and review quotes, receipts and shipment progress.', 'Overseas Orders', 'Access'),
+        ('OVERSEAS_ORDERS_QUOTE', 'Prepare Overseas Quotes', 'Create and edit quotes, including private costs and screenshots.', 'Overseas Orders', 'Quotes'),
+        ('OVERSEAS_ORDERS_ISSUE', 'Issue Overseas Quotes', 'Issue a saved quote so the store can accept payments.', 'Overseas Orders', 'Quotes'),
+        ('OVERSEAS_ORDERS_PAYMENT', 'Take Overseas Payments', 'Record payments at an authorized store register.', 'Overseas Orders', 'Payments'),
+        ('OVERSEAS_ORDERS_REFUND', 'Refund Overseas Payments', 'Refund overseas order payments at a register. Existing refund limits apply.', 'Overseas Orders', 'Payments'),
+        ('OVERSEAS_ORDERS_SHIP', 'Update Overseas Shipments', 'Record purchased, shipped and arrived quantities.', 'Overseas Orders', 'Fulfillment'),
+        ('OVERSEAS_ORDERS_COLLECT', 'Hand Over Overseas Orders', 'Record partial and final handovers. Taking money also requires payment permission.', 'Overseas Orders', 'Fulfillment'),
+        ('OVERSEAS_ORDERS_ADJUST', 'Adjust or Cancel Overseas Orders', 'Correct quantities and issued orders or cancel an order. Payments and refunds have separate permissions.', 'Overseas Orders', 'Corrections')
+ON CONFLICT(permission_key) DO UPDATE SET permission_name = EXCLUDED.permission_name,
+    description = EXCLUDED.description, permission_group = EXCLUDED.permission_group,
+    permission_subgroup = EXCLUDED.permission_subgroup;
+
+INSERT INTO public.role_permissions(role_id, permission_id, updated_at)
+SELECT r.role_id, p.permission_id, CURRENT_TIMESTAMP
+FROM public.roles r CROSS JOIN public.permissions p
+WHERE UPPER(r.role_name) = 'ADMIN' AND p.permission_group IN ('Sales Tasks', 'Overseas Orders')
+ON CONFLICT(role_id, permission_id) DO NOTHING;
+
+INSERT INTO public.permissions (permission_key, permission_name, description, permission_group, permission_subgroup)
+VALUES ('GENERATE_STUDIO_IMAGES', 'Generate images', 'Generate and edit images and access private Image Gen history.', 'SmartStudio', 'Image Gen')
+ON CONFLICT (permission_key) DO NOTHING;
+
+INSERT INTO public.role_permissions (role_id, permission_id, updated_at)
+SELECT r.role_id, p.permission_id, CURRENT_TIMESTAMP FROM public.roles r CROSS JOIN public.permissions p
+WHERE upper(r.role_name) = 'ADMIN' AND p.permission_key = 'GENERATE_STUDIO_IMAGES'
+ON CONFLICT (role_id, permission_id) DO NOTHING;

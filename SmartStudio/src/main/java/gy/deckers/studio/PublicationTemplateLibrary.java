@@ -12,6 +12,7 @@ import java.util.List;
 final class PublicationTemplateLibrary {
     private PublicationTemplateLibrary() {}
     static Path folder(boolean labels){return Path.of(System.getProperty("user.home"),"template-library",labels?"labels":"business-cards");}
+    static Path invitationsFolder(){return folder(false).resolveSibling("invitations");}
     static List<Path> files(boolean labels)throws java.io.IOException{
         String home=System.getProperty("smartstudio.register.home",System.getProperty("user.home"));
         List<Path> all=files(List.of(folder(labels),Path.of(home,"Documents","SmartStudio",labels?"Imported Labels":"Imported Business Cards")));
@@ -70,7 +71,11 @@ final class PublicationTemplateLibrary {
         return choose(owner,labels,shared,banners,false);
     }
     static BadgeTemplatePicker.Choice choose(Component owner,boolean labels,SharedPublicationLibrary shared,boolean banners,boolean billBooks)throws Exception{
-        List<BadgeTemplatePicker.Choice> choices=billBooks?billBookChoices(shared):banners?choices(false,null,BannerDocuments.files()):choices(labels,shared);
+        return choose(owner,labels,shared,banners,billBooks,false);
+    }
+    static BadgeTemplatePicker.Choice choose(Component owner,boolean labels,SharedPublicationLibrary shared,boolean banners,boolean billBooks,boolean invitations)throws Exception{
+        List<BadgeTemplatePicker.Choice> choices=invitations?choices(false,null,files(List.of(invitationsFolder()))):billBooks?billBookChoices(shared):banners?choices(false,null,BannerDocuments.files()):choices(labels,shared);
+        if(invitations)choices.set(1,new BadgeTemplatePicker.Choice("New invitation",BadgeTemplatePicker.Kind.BLANK,null));
         if(billBooks)choices.set(1,new BadgeTemplatePicker.Choice("New bill book",BadgeTemplatePicker.Kind.BLANK,null));
         if(banners)choices.set(1,new BadgeTemplatePicker.Choice("New banner",BadgeTemplatePicker.Kind.BLANK,null));
         SheetPreview preview=new SheetPreview();preview.setPreferredSize(new Dimension(460,360));JLabel detail=new JLabel(" ");
@@ -86,7 +91,7 @@ final class PublicationTemplateLibrary {
                 protected void done(){if(request!=generation[0])return;try{Publication p=get();loaded[0]=p;long text=p.pages.stream().flatMap(pg->pg.objects.stream()).filter(o->o.type.equals("TEXT")).count();detail.setText(String.format(Locale.ROOT,"<html>%.2f × %.2f mm · %d pages · %d text fields%s</html>",p.width,p.height,p.pages.size(),text,(text==0?"<br>Picture artwork; its lettering is not separately editable.":"")+(missingFonts(p).isBlank()?"":"<br>Missing source fonts: "+missingFonts(p)+". Appearance differs.")));for(int i=0;i<p.pages.size();i++)pages.addItem(i+1);}catch(Exception ex){detail.setText("Cannot open this template.");}}
             }.execute();
         });
-        JDialog dialog=new JDialog(SwingUtilities.getWindowAncestor(owner),billBooks?"Bill book templates":banners?"Banner templates":labels?"Label templates":"Business-card templates",Dialog.ModalityType.APPLICATION_MODAL);
+        JDialog dialog=new JDialog(SwingUtilities.getWindowAncestor(owner),invitations?"Invitation templates":billBooks?"Bill book templates":banners?"Banner templates":labels?"Label templates":"Business-card templates",Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);dialog.add(picker);JPanel actions=new JPanel(new FlowLayout(FlowLayout.RIGHT));JButton open=new JButton("Open selected"),cancel=new JButton("Cancel");ui.design.DeckersSwing.styleUtilityButton(open,ui.design.DeckersPalette.PURPLE);ui.design.DeckersSwing.styleUtilityButton(cancel,ui.design.DeckersPalette.PURPLE);actions.add(cancel);actions.add(open);dialog.add(actions,BorderLayout.SOUTH);
         if(shared!=null){JPanel storeTools=new JPanel(new FlowLayout(FlowLayout.LEFT));storeTools.add(new JLabel("Store folder"));storeTools.add(shared.stores.selector(()->{try{picker.replaceChoices(billBooks?billBookChoices(shared):choices(labels,shared));}catch(Exception ignored){}}));JButton assign=new JButton("Store ownership / sharing…");ui.design.DeckersSwing.styleUtilityButton(assign,ui.design.DeckersPalette.PURPLE);assign.addActionListener(e->{var selected=picker.selection();if(selected==null||selected.file()==null)return;JsonObjectHolder.assign(owner,shared,selected.file());});storeTools.add(assign);dialog.add(storeTools,BorderLayout.NORTH);}
         BadgeTemplatePicker.Choice[] result={null};open.addActionListener(e->{if(picker.selection()!=null){result[0]=picker.selection();dialog.dispose();}});cancel.addActionListener(e->dialog.dispose());
@@ -102,8 +107,8 @@ final class PublicationTemplateLibrary {
                 }.execute();
             });actions.add(delete,0);
         }
-        JButton create=StudioWorkspaceShell.button(billBooks?"Create new bill book template":banners?"Create new banner template":labels?"Create new label template":"Create new business card template",()->{
-            result[0]=new BadgeTemplatePicker.Choice(billBooks?"New bill book":banners?"New banner":labels?"New label":"New business card",BadgeTemplatePicker.Kind.BLANK,null);dialog.dispose();
+        JButton create=StudioWorkspaceShell.button(invitations?"Create new invitation":billBooks?"Create new bill book template":banners?"Create new banner template":labels?"Create new label template":"Create new business card template",()->{
+            result[0]=new BadgeTemplatePicker.Choice(invitations?"New invitation":billBooks?"New bill book":banners?"New banner":labels?"New label":"New business card",BadgeTemplatePicker.Kind.BLANK,null);dialog.dispose();
         });actions.add(create,0);
         picker.addPropertyChangeListener("selectionAvailable",e->open.setEnabled(picker.selection()!=null));dialog.getRootPane().setDefaultButton(open);dialog.setSize(900,580);dialog.setMinimumSize(new Dimension(700,440));dialog.setLocationRelativeTo(owner);picker.focusSearch();
         String[] previous={choices.toString()};javax.swing.Timer updates=new javax.swing.Timer(2000,e->{if(shared==null)return;libraryState.setText(shared.status+(shared.migrationProgress.isBlank()?"":" • "+shared.migrationProgress));try{var latest=billBooks?billBookChoices(shared):choices(labels,shared);String signature=latest.toString();if(!signature.equals(previous[0])){previous[0]=signature;picker.replaceChoices(latest);}}catch(Exception ignored){}});

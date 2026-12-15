@@ -36,7 +36,7 @@ public final class CloudRowMirrorService {
             "roles", "permissions", "role_permissions", "mobile_permissions",
             "role_mobile_permissions", "company_info", "locations", "users", "customer_types",
             "customer_accounts", "categories", "item_types", "item_brands", "vendors",
-            "customer_account_merges", "customer_phone_ownership",
+            "customer_account_merges", "customer_credit_holds", "customer_phone_ownership",
             "product_merges", "product_merge_applications",
             "product_stock_commands", "product_stock_command_results",
             "product_tag_definitions", "product_groups", "products", "product_lifecycle_audit", "product_barcodes", "product_tags", "custom_order_items",

@@ -25,6 +25,8 @@ public class ManagedDevice {
     private final boolean allowSales;
     private final boolean allowOrders;
     private final boolean allowStudio;
+    private final boolean autoLaunchSupported;
+    private final boolean autoLaunchEnabled;
     private final Timestamp firstSeen;
     private final Timestamp lastSeen;
     private final Timestamp approvedAt;
@@ -61,6 +63,8 @@ public class ManagedDevice {
             boolean allowSales,
             boolean allowOrders,
             boolean allowStudio,
+            boolean autoLaunchSupported,
+            boolean autoLaunchEnabled,
             Timestamp firstSeen,
             Timestamp lastSeen,
             Timestamp approvedAt,
@@ -96,6 +100,8 @@ public class ManagedDevice {
         this.allowSales = allowSales;
         this.allowOrders = allowOrders;
         this.allowStudio = allowStudio;
+        this.autoLaunchSupported = autoLaunchSupported;
+        this.autoLaunchEnabled = autoLaunchEnabled;
         this.firstSeen = firstSeen;
         this.lastSeen = lastSeen;
         this.approvedAt = approvedAt;
@@ -132,6 +138,8 @@ public class ManagedDevice {
     public boolean isAllowSales() { return allowSales; }
     public boolean isAllowOrders() { return allowOrders; }
     public boolean isAllowStudio() { return allowStudio; }
+    public boolean isAutoLaunchSupported() { return autoLaunchSupported; }
+    public boolean isAutoLaunchEnabled() { return autoLaunchEnabled; }
     public Timestamp getFirstSeen() { return firstSeen; }
     public Timestamp getLastSeen() { return lastSeen; }
     public Timestamp getApprovedAt() { return approvedAt; }

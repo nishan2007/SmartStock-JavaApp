@@ -69,4 +69,27 @@ class BadgeTemplateTest {
         BadgeTemplate t=BadgeTemplate.builtin();assertNotNull(t.render(Map.of("fullName","A very long pupil name that must fit inside the designated name area"),null,300));
         assertThrows(IOException.class,()->BadgeTemplate.read(new ByteArrayInputStream(new byte[BadgeTemplate.MAX_BYTES+1])));
     }
+    @Test void largerThanPageArtworkRetainsItsOriginalImageAndCropThroughSave() throws Exception {
+        var template = BadgeTemplate.builtin();
+        template.elements.clear();
+        var image = new BufferedImage(4, 2, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 2; y++) for (int x = 0; x < 4; x++)
+            image.setRGB(x, y, x < 2 ? 0xffff0000 : 0xff0000ff);
+        var picture = new BadgeTemplate.Element();
+        picture.label = "Test artwork";
+        picture.type = "IMAGE";
+        picture.image = java.util.Base64.getEncoder().encodeToString(ImageRecolour.png(image));
+        picture.x = -12;
+        picture.width = template.widthMm + 30;
+        picture.height = 20;
+        picture.cropX = .5;
+        picture.cropWidth = .5;
+        template.elements.add(picture);
+        Path path = temp.resolve("oversize.sstbadge");
+        template.save(path);
+        var loaded = BadgeTemplate.load(path);
+        assertEquals(picture.image, loaded.elements.get(0).image);
+        assertEquals(picture.crop(), loaded.elements.get(0).crop());
+        assertEquals(0xff0000ff, loaded.render(Map.of(),null,72).getRGB(10,10));
+    }
 }

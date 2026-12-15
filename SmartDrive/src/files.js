@@ -3,6 +3,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { studioPreview } from './studio-preview.js';
 import { templateIndex } from './template-index.js';
+import { isStudioTemplateKind } from './file-identity.js';
 
 const types = new Map([
     ['.pdf', 'application/pdf'],
@@ -40,7 +41,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
     const legacy = new Map();
     for (const record of migrationRecords) {
         const key = record.legacy;
-        if (!key || !['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS'].includes(key.kind) ||
+        if (!key || !isStudioTemplateKind(key.kind) ||
             !/^[1-9]\d*$/u.test(key.storageStoreId) || !/^[a-f0-9-]{36}$/u.test(key.id) ||
             !roots.has(record.store) || !Array.isArray(record.parts) || !record.parts.length ||
             !record.parts.every(safeName)) throw new Error('Invalid migrated template identity.');
@@ -135,7 +136,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
             return templateHead({ storeIds: [...roots.keys()] }, storageStoreId, templateId);
         },
         async desktopTemplates(identity, kind) {
-            if (!['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS'].includes(kind)) throw new FileUnavailable('Invalid template category.');
+            if (!isStudioTemplateKind(kind)) throw new FileUnavailable('Invalid template category.');
             const result = [];
             for (const record of (await indexTemplates(identity, kind)).values()) {
                 if (!record) continue;
@@ -154,7 +155,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
             return result.sort((a, b) => a.name.localeCompare(b.name));
         },
         async template(identity, kind, storageStoreId, templateId) {
-            if (!['BADGE', 'BUSINESS_CARDS', 'LABELS', 'BILL_BOOKS'].includes(kind)) throw new FileUnavailable('File unavailable.');
+            if (!isStudioTemplateKind(kind)) throw new FileUnavailable('File unavailable.');
             const record = (await indexTemplates(identity, kind)).get(JSON.stringify([kind, storageStoreId, templateId]));
             if (!record) throw new FileUnavailable('File unavailable.');
             const path = await locate(identity, [record.store, ...record.parts]);

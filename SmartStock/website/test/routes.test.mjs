@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {routeFromHash,routeFromLocation,projectFromHash,projectFromPath,productFromPath,serviceFromPath,editorialFromPath} from '../src/routes.mjs';
+import {routeFromHash,routeFromLocation,projectFromHash,projectFromPath,productFromPath,serviceFromPath,editorialFromPath,brandFromHash,brandShopUrl} from '../src/routes.mjs';
 test('deep links restore durable screens and reject unknown routes', () => {
   for (const route of ['shop','bag','account','login','stores','help']) assert.equal(routeFromHash('#'+route),route);
   assert.equal(routeFromHash('#unknown'),'home');
@@ -20,6 +20,16 @@ test('clean product URLs select a published product and store on reload',()=>{
   assert.equal(routeFromLocation('/shop/products/2/17',''),'product');
   assert.equal(productFromPath('/shop/products/0/17'),null);
   assert.equal(productFromPath('/shop/products/2/not-a-product'),null);
+});
+test('brand links restore the shop filter even with punctuation and accents',()=>{
+  for (const brand of ['Pen+Gear', "L’Oréal Paris", 'A/B']) {
+    const link = new URL(brandShopUrl(brand), 'https://example.test');
+    assert.equal(routeFromLocation(link.pathname, link.hash), 'shop');
+    assert.equal(brandFromHash(link.hash), brand);
+  }
+  assert.equal(brandFromHash('#shop/brand/%FF'), '');
+  assert.equal(brandFromHash('#shop/brand/a/b'), '');
+  assert.equal(brandShopUrl(''), '/shop/#shop');
 });
 test('discovery pages have durable clean URLs',()=>{
   for(const page of ['services','business','about']){

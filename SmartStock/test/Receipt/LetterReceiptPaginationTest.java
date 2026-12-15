@@ -33,5 +33,6 @@ class LetterReceiptPaginationTest {
         assertEquals(170, last.startLine() + last.lineCount());
         assertTrue(last.lastPage());
         assertNull(LetterReceiptPagination.slice(170, 720, 12, 92, 96, 4));
+        assertEquals(4, LetterReceiptPagination.pageCount(170, 720, 12, 92, 96));
     }
 }

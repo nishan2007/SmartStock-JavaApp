@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import services.LanApiClient;
 import javax.imageio.ImageIO;
 import javax.swing.*;
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.util.*;
@@ -36,11 +37,23 @@ class ProductAdReviewPanelTest {
         while(System.nanoTime()<end){var result=new java.util.concurrent.atomic.AtomicBoolean();SwingUtilities.invokeAndWait(()->result.set(ready.getAsBoolean()));if(result.get())return;Thread.sleep(20);}
         fail("Timed out waiting for the review UI");
     }
+    private static void shortcut(JComponent component,int condition,int keyCode) {
+        KeyStroke key=KeyStroke.getKeyStroke(keyCode,KeyEvent.CTRL_DOWN_MASK);
+        Action action=component.getActionMap().get(component.getInputMap(condition).get(key));
+        assertNotNull(action);
+        assertTrue(SwingUtilities.notifyAction(action,key,new KeyEvent(component,KeyEvent.KEY_PRESSED,
+                0,KeyEvent.CTRL_DOWN_MASK,keyCode,KeyEvent.CHAR_UNDEFINED),component,KeyEvent.CTRL_DOWN_MASK));
+    }
     @Test void approveAndRejectAdvanceAcrossEveryFormatUntilTheQueueIsEmpty() throws Exception {
         var fake=new Fake();var panel=panel(fake);
         for(String kind:List.of("ad_square","ad_portrait","ad_story","ad_landscape")) {
             await(()->panel.approve.isEnabled()&&kind.equals(panel.list.getSelectedValue().kind()));
-            SwingUtilities.invokeAndWait(()->{if("ad_portrait".equals(kind)){panel.rejectionReason.setText("Fix the product text");panel.reject.doClick();}else panel.approve.doClick();});
+            SwingUtilities.invokeAndWait(()->{
+                if("ad_portrait".equals(kind)){
+                    panel.rejectionReason.setText("Fix the product text");
+                    shortcut(panel.rejectionReason,JComponent.WHEN_FOCUSED,KeyEvent.VK_DELETE);
+                }else shortcut(panel,JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT,KeyEvent.VK_ENTER);
+            });
         }
         await(()->panel.model.isEmpty()&&!panel.isWorking());
         SwingUtilities.invokeAndWait(()->{
@@ -61,7 +74,7 @@ class ProductAdReviewPanelTest {
     }
     @Test void rejectionRequiresAReasonAndKeepsTheCurrentImageWhenMissing() throws Exception {
         var fake=new Fake();var panel=panel(fake);await(()->panel.reject.isEnabled());
-        SwingUtilities.invokeAndWait(()->panel.reject.doClick());
+        SwingUtilities.invokeAndWait(()->shortcut(panel,JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT,KeyEvent.VK_DELETE));
         SwingUtilities.invokeAndWait(()->{assertEquals(4,panel.model.size());assertTrue(panel.status.getText().contains("Enter a rejection reason"));});
         assertTrue(fake.decisions.isEmpty());
     }

@@ -15,7 +15,7 @@ public final class StudioPublicationTemplateStore {
         var cloud=new StudioTemplateStore.Cloud(){final OneDriveImageCloudProvider p=new OneDriveImageCloudProvider();
             public void upload(String id,Path file)throws Exception{p.uploadPrivateFile(id,file,"application/json");}
             public boolean download(String id,Path file)throws Exception{return p.downloadPrivateFile(id,file);}};
-        for(String kind:List.of("BUSINESS_CARDS","LABELS","BILL_BOOKS"))STORES.put(kind,new StudioPublicationTemplateStore(
+        for(String kind:List.of("BUSINESS_CARDS","LABELS","BILL_BOOKS","SUBLIMATION","DESIGN_SPACE","DOCUMENTS"))STORES.put(kind,new StudioPublicationTemplateStore(
                 EnvironmentProfile.active().file("studio-templates").resolve(kind.toLowerCase(Locale.ROOT)),cloud,kind));
         var backups=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"studio-publication-backup");t.setDaemon(true);return t;});
         backups.scheduleWithFixedDelay(()->{for(var store:STORES.values())try{store.backupPending();}catch(Exception ignored){}},10,60,TimeUnit.SECONDS);
@@ -32,8 +32,14 @@ public final class StudioPublicationTemplateStore {
     public synchronized Object execute(int location,int user,JsonObject request)throws Exception{
         if(location<=0||user<=0)throw new IllegalArgumentException("Authenticated store and staff are required.");
         String action=text(request,"action",12);
-        if(action.equals("LIST")){JsonObject catalog=store.execute(location,request);catalog.addProperty("kind",kind);return catalog;}
+        if(action.equals("LIST")){
+            JsonObject catalog=store.execute(location,request);
+            catalog.addProperty("kind",kind);
+            if(kind.equals("DOCUMENTS"))catalog.addProperty("documentRevisions",true);
+            return catalog;
+        }
         if(action.equals("GET")||action.equals("ASSIGN")||action.equals("DELETE"))return store.execute(location,request);
+        if(action.equals("HISTORY")&&kind.equals("DOCUMENTS"))return store.history(location,uuid(request,"id"));
         if(action.equals("READ"))return store.readChunk(location,uuid(request,"id"),text(request,"sha256",64),integer(request,"offset"));
         Path uploads=store.directory(location).resolve("uploads");Files.createDirectories(uploads);
         if(action.equals("BEGIN")){
@@ -45,8 +51,15 @@ public final class StudioPublicationTemplateStore {
             }}
             if(pending>=5)throw new IllegalArgumentException("Too many pending template uploads. Wait for expiry or retry later.");
             String id=uuid(request,"id"),expected=text(request,"expected",64),name=text(request,"name",200);int size=integer(request,"size");
-            if(name.isBlank()||(!expected.isEmpty()&&!expected.matches("[a-f0-9]{64}"))||size<1||size>PublicationFiles.MAX_BYTES)throw new IllegalArgumentException("Invalid template upload.");
+            boolean revision=kind.equals("DOCUMENTS")&&expected.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
+            if(name.isBlank()||(!expected.isEmpty()&&!revision&&!expected.matches("[a-f0-9]{64}"))||size<1||size>PublicationFiles.MAX_BYTES)throw new IllegalArgumentException("Invalid template upload.");
             String upload=UUID.randomUUID().toString();JsonObject meta=new JsonObject();meta.addProperty("user",user);meta.addProperty("id",id);meta.addProperty("expected",expected);meta.addProperty("name",name);meta.addProperty("size",size);meta.addProperty("expires",now+3600000);
+            if(kind.equals("DOCUMENTS")){
+                String digest=text(request,"sha256",64);
+                if(!digest.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid document checksum.");
+                meta.addProperty("sha256",digest);
+                meta.addProperty("template",request.has("template")&&request.get("template").getAsBoolean());
+            }
             Path staging=uploads.resolve(upload+".part"),manifest=uploads.resolve(upload+".json"),temp=Files.createTempFile(uploads,".upload-",".tmp");
             try{Files.write(staging,new byte[0],StandardOpenOption.CREATE_NEW);Files.writeString(temp,meta.toString());Files.move(temp,manifest,StandardCopyOption.ATOMIC_MOVE);}
             catch(Exception ex){Files.deleteIfExists(staging);throw ex;}finally{Files.deleteIfExists(temp);}return Map.of("uploadId",upload);
@@ -65,6 +78,13 @@ public final class StudioPublicationTemplateStore {
         }
         if(Files.size(part)!=meta.get("size").getAsInt())throw new IllegalArgumentException("Template upload is incomplete.");
         JsonObject save=new JsonObject();save.addProperty("kind",kind);save.addProperty("action","SAVE");save.addProperty("id",meta.get("id").getAsString());save.addProperty("name",meta.get("name").getAsString());save.addProperty("expected",meta.get("expected").getAsString());save.addProperty("contentBase64",Base64.getEncoder().encodeToString(Files.readAllBytes(part)));
+        if(kind.equals("DOCUMENTS")){
+            // The server assigned this ID at BEGIN. Clients can reconcile a lost FINISH reply.
+            save.addProperty("revision",upload);
+            save.add("sha256",meta.get("sha256"));
+            save.add("template",meta.get("template"));
+            save.addProperty("editorId",user);
+        }
         JsonObject result=store.execute(location,save);Files.deleteIfExists(part);Files.deleteIfExists(manifest);return result;
     }
     private static String text(JsonObject b,String key,int limit){if(!b.has(key)||!b.get(key).isJsonPrimitive()||!b.get(key).getAsJsonPrimitive().isString())throw new IllegalArgumentException("Missing "+key);String value=b.get(key).getAsString();if(value.length()>limit)throw new IllegalArgumentException("Invalid "+key);return value;}

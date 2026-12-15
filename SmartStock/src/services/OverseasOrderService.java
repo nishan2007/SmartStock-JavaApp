@@ -42,7 +42,7 @@ public final class OverseasOrderService {
     }
 
     public static boolean canView(Set<String> permissions) {
-        return permissions.stream().anyMatch(p -> p.startsWith("OVERSEAS_ORDERS_"));
+        return permissions.contains("OVERSEAS_ORDERS_VIEW");
     }
     /** Protect the shared image endpoint as well as the dedicated overseas endpoint. */
     public static void authorizeImageRead(Connection c,int user,int location,String reference)throws SQLException {
@@ -71,6 +71,10 @@ public final class OverseasOrderService {
         if (action.equals("CUSTOMER_PHONE")) {
             permit(actor,"QUOTE");return customerPhone(c,text(b,"phone",100,false));
         }
+        if (action.equals("PRODUCT_PREVIEW")) {
+            permit(actor,"QUOTE");
+            return OverseasProductPreview.lookup(text(b,"url",3000,true));
+        }
         if(action.equals("SELLERS")) {
             permit(actor,"QUOTE");JsonArray sellers=new JsonArray();
             try(var p=c.prepareStatement("SELECT min(l.seller) FROM overseas_order_lines l JOIN overseas_orders o USING(overseas_order_id) WHERE o.location_id=? AND l.seller<>'' GROUP BY lower(l.seller) ORDER BY lower(l.seller) LIMIT 500")) {
@@ -85,11 +89,13 @@ public final class OverseasOrderService {
             out.addProperty("data","data:"+image.contentType()+";base64,"+Base64.getEncoder().encodeToString(image.bytes()));return out;
         }
         String permission = switch(action) {
-            case "SAVE","ISSUE","UPLOAD" -> "QUOTE";
+            case "SAVE","UPLOAD" -> "QUOTE";
+            case "ISSUE" -> "ISSUE";
             case "PAYMENT" -> "PAYMENT";
             case "SHIPMENT","TRACK" -> "SHIP";
             case "COLLECT" -> "COLLECT";
-            case "REFUND","CANCEL" -> "ADJUST";
+            case "REFUND" -> "REFUND";
+            case "CANCEL" -> "ADJUST";
             default -> throw new IllegalArgumentException("Unknown overseas order action.");
         };
         permit(actor,permission);
@@ -116,7 +122,7 @@ public final class OverseasOrderService {
         if(before!=null && Set.of("COMPLETED","CANCELLED").contains(before.get("state").getAsString())) {
             if(before.get("state").getAsString().equals("CANCELLED"))throw new IllegalArgumentException("This order is cancelled.");
             if(!Set.of("REFUND","COLLECT").contains(action))throw new IllegalArgumentException("This order is complete. Use an authorized collection correction or refund.");
-            permit(actor,"ADJUST");text(b,"reason",2000,true);
+            if(action.equals("COLLECT"))permit(actor,"ADJUST");text(b,"reason",2000,true);
         }
         if(action.equals("SAVE")) id=save(c,actor,id,b,before);
         else {
@@ -174,28 +180,36 @@ public final class OverseasOrderService {
     }
 
     public static JsonObject customerPhone(Connection c,String supplied)throws SQLException {
+        return customerPhone(c, supplied, false);
+    }
+
+    static JsonObject customerPhone(Connection c,String supplied,boolean includeAdditional)throws SQLException {
         JsonObject out=new JsonObject();JsonArray customers=new JsonArray();out.add("customers",customers);
         String phone;
         try{phone=utils.CustomerPhoneNumber.normalize(supplied);if(phone.isBlank())throw new IllegalArgumentException();}
         catch(IllegalArgumentException e){out.addProperty("validPhone",false);out.addProperty("reserved",false);return out;}
         out.addProperty("validPhone",true);out.addProperty("phone",phone);
-        try(var p=c.prepareStatement("SELECT EXISTS(SELECT 1 FROM customer_accounts WHERE public.customer_phone_key(phone)=public.customer_phone_key(?) AND customer_id=public.canonical_customer_id(customer_id))")) {
-            p.setString(1,phone);try(var r=p.executeQuery()){r.next();out.addProperty("reserved",r.getBoolean(1));}
-        }
+        String matches = includeAdditional
+                ? "public.customer_phone_key(?) = ANY(ARRAY[public.customer_phone_key(phone), public.customer_phone_key(additional_phone_1), public.customer_phone_key(additional_phone_2)])"
+                : "public.customer_phone_key(phone)=public.customer_phone_key(?)";
         try(var p=c.prepareStatement("""
             SELECT customer_id,name,COALESCE(phone,''),COALESCE(account_number,''),is_active,
-              COALESCE(email,''),require_charge_authorization,custom_order_discount_enabled,custom_order_discount_percent,custom_order_deposit_exempt
-            FROM customer_accounts WHERE public.customer_phone_key(phone)=public.customer_phone_key(?)
+              COALESCE(email,''),require_charge_authorization,custom_order_discount_enabled,custom_order_discount_percent,
+              custom_order_deposit_exempt,
+              COALESCE((SELECT h.credit_on_hold FROM customer_credit_holds h WHERE h.customer_uuid=customer_accounts.sync_uuid),FALSE)
+            FROM customer_accounts WHERE %s
               AND customer_id=public.canonical_customer_id(customer_id)
             ORDER BY customer_id LIMIT 100
-            """)) {
+            """.formatted(matches))) {
             p.setString(1,phone);try(var r=p.executeQuery()){while(r.next()){
                 JsonObject customer=new JsonObject();customer.addProperty("customerId",r.getInt(1));customer.addProperty("name",r.getString(2));
                 customer.addProperty("phone",r.getString(3));customer.addProperty("accountNumber",r.getString(4));customer.addProperty("active",r.getBoolean(5));
                 customer.addProperty("email",r.getString(6));customer.addProperty("requireChargeAuthorization",r.getBoolean(7));
-                customer.addProperty("customOrderDiscountEnabled",r.getBoolean(8));customer.addProperty("customOrderDiscountPercent",r.getBigDecimal(9));customer.addProperty("customOrderDepositExempt",r.getBoolean(10));customers.add(customer);
+                customer.addProperty("customOrderDiscountEnabled",r.getBoolean(8));customer.addProperty("customOrderDiscountPercent",r.getBigDecimal(9));customer.addProperty("customOrderDepositExempt",r.getBoolean(10));customer.addProperty("creditOnHold",r.getBoolean(11));customers.add(customer);
             }}
-        }return out;
+        }
+        out.addProperty("reserved", !customers.isEmpty());
+        return out;
     }
 
     private static JsonObject list(Connection c,Actor a,JsonObject b)throws SQLException {
@@ -211,13 +225,15 @@ public final class OverseasOrderService {
                   WHEN EXISTS(SELECT 1 FROM overseas_order_lines l WHERE l.overseas_order_id=o.overseas_order_id AND l.purchased>0) THEN 'PARTIALLY_ORDERED'
                   WHEN COALESCE(f.amount_paid,0)>0 OR o.total=0 THEN 'PROCESSING' ELSE 'WAITING_FOR_PAYMENT' END
             FROM overseas_orders o LEFT JOIN custom_orders f ON f.custom_order_id=o.custom_order_id
-            WHERE o.location_id=? AND (?='' OR o.customer_name ILIKE ? OR o.customer_phone ILIKE ? OR f.order_number ILIKE ?)
+            WHERE o.location_id=? AND (?='' OR o.customer_name ILIKE ? OR o.customer_phone ILIKE ? OR f.order_number ILIKE ?
+                OR (? ~ '^[+0-9(). -]+$' AND public.customer_phone_key(o.customer_phone)=public.customer_phone_key(?)))
             AND (?='' OR ?='ALL' OR (?='UNPAID' AND o.state='ISSUED' AND COALESCE(f.amount_paid,0)=0)
               OR (?='ACTIVE' AND o.state IN ('DRAFT','ISSUED')) OR (?='COMPLETED' AND o.state='COMPLETED')
               OR (?='ARRIVED' AND o.state='ISSUED' AND EXISTS(SELECT 1 FROM overseas_order_lines l WHERE l.overseas_order_id=o.overseas_order_id AND l.arrived>l.collected)))
             ORDER BY o.updated_at DESC LIMIT 250
             """)) {
-            p.setInt(1,a.locationId);p.setString(2,search);for(int i=3;i<=5;i++)p.setString(i,"%"+search+"%");for(int i=6;i<=11;i++)p.setString(i,filter);
+            p.setInt(1,a.locationId);p.setString(2,search);for(int i=3;i<=5;i++)p.setString(i,"%"+search+"%");
+            p.setString(6,search);p.setString(7,search);for(int i=8;i<=13;i++)p.setString(i,filter);
             try(var r=p.executeQuery()){while(r.next()){JsonObject row=new JsonObject();String[]keys={"id","customerName","customerPhone","state","total","revision","paid","balance","number","expectedDate","storeName","tracking"};for(int i=0;i<keys.length;i++)row.addProperty(keys[i],r.getString(i+1));rows.add(row);}}
         }
         JsonObject out=new JsonObject();out.add("rows",rows);out.add("permissions",JSON.toJsonTree(a.permissions));return out;
@@ -376,15 +392,20 @@ public final class OverseasOrderService {
         try(var p=c.prepareStatement("UPDATE overseas_orders SET state='CANCELLED',total=0 WHERE overseas_order_id=?")){p.setObject(1,id);p.executeUpdate();}
     }
     private static JsonObject uploadResult(Connection c,Actor a,JsonObject b,UUID id,JsonObject before,UUID requestId,String hash)throws Exception {
-        byte[] bytes=Base64.getDecoder().decode(text(b,"base64",2800000,true));if(bytes.length==0||bytes.length>2000000)throw new IllegalArgumentException("Screenshot must be under 2 MB.");
+        byte[] bytes=Base64.getDecoder().decode(text(b,"base64",2800000,true));
+        String type=photoType(bytes);
+        String ref=ServerImageAssetService.storeUpload(c,"OVERSEAS_ORDER","custom-order-files",a.locationId+"/overseas/"+id+"/"+UUID.randomUUID()+(type.equals("image/png")?".png":".jpg"),type,"Screenshot","AUTHENTICATED",bytes);
+        try(var p=c.prepareStatement("INSERT INTO overseas_order_images(overseas_order_id,asset_reference) VALUES(?,?)")){p.setObject(1,id);p.setString(2,ref);p.executeUpdate();}
+        event(c,a,id,"UPLOAD","Screenshot attached",null,null);JsonObject out=new JsonObject();out.addProperty("reference",ref);remember(c,a,requestId,hash,out);return out;
+    }
+    static String photoType(byte[] bytes)throws IOException {
+        if(bytes.length==0||bytes.length>2000000)throw new IllegalArgumentException("Screenshot must be under 2 MB.");
         String type;
         try(var in=ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             Iterator<ImageReader> readers=ImageIO.getImageReaders(in);if(!readers.hasNext())throw new IllegalArgumentException("Upload a PNG or JPEG screenshot.");ImageReader reader=readers.next();
             try {reader.setInput(in);String format=reader.getFormatName().toLowerCase(Locale.ROOT);if(!Set.of("png","jpeg","jpg").contains(format))throw new IllegalArgumentException("Upload a PNG or JPEG screenshot.");if(reader.getWidth(0)>6000||reader.getHeight(0)>6000||(long)reader.getWidth(0)*reader.getHeight(0)>20000000)throw new IllegalArgumentException("Screenshot dimensions are too large.");type=format.equals("png")?"image/png":"image/jpeg";} finally{reader.dispose();}
         }
-        String ref=ServerImageAssetService.storeUpload(c,"OVERSEAS_ORDER","custom-order-files",a.locationId+"/overseas/"+id+"/"+UUID.randomUUID()+(type.equals("image/png")?".png":".jpg"),type,"Screenshot","AUTHENTICATED",bytes);
-        try(var p=c.prepareStatement("INSERT INTO overseas_order_images(overseas_order_id,asset_reference) VALUES(?,?)")){p.setObject(1,id);p.setString(2,ref);p.executeUpdate();}
-        event(c,a,id,"UPLOAD","Screenshot attached",null,null);JsonObject out=new JsonObject();out.addProperty("reference",ref);remember(c,a,requestId,hash,out);return out;
+        return type;
     }
     private static void requireImage(Connection c,UUID id,String ref)throws SQLException {try(var p=c.prepareStatement("SELECT 1 FROM overseas_order_images WHERE overseas_order_id=? AND asset_reference=?")){p.setObject(1,id);p.setString(2,ref);try(var r=p.executeQuery()){if(!r.next())throw new SecurityException("Screenshot does not belong to this order.");}}}
     private static void event(Connection c,Actor a,UUID id,String action,String reason,JsonObject before,JsonObject after)throws SQLException {

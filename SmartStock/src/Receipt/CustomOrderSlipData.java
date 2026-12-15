@@ -31,6 +31,7 @@ public record CustomOrderSlipData(
     public CustomOrderSlipData withLoyaltySummary(String summary){return new CustomOrderSlipData(orderNumber,customerName,customerPhone,customerAccountNumber,dueDate,createdAt,takenByName,locationName,deviceName,paymentMethod,paymentReference,paymentStatus,totalAmount,amountPaid,balanceDue,orderNotes,lines,summary);}
 
     public boolean pricePending(){return "PRICE_PENDING".equals(paymentStatus);}
+    public boolean storeExpense(){return "STORE_EXPENSE".equals(paymentMethod);}
     /** Presentation only: retain stored unit lines and their individual identities. */
     public List<PrintLine> printLines() {
         record Key(String item, String variant, String details, String instructions, BigDecimal price) {}

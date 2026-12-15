@@ -24,4 +24,23 @@ class CanvasImageInsertTest {
    int before=panel.output().pages.get(0).objects.size();panel.insertImageLayer(loaded);var result=panel.output();assertEquals(before+1,result.pages.get(0).objects.size());var added=result.pages.get(0).objects.get(before);assertEquals("IMAGE",added.type);assertTrue(result.assets.containsKey(added.asset));assertEquals(2,added.width/added.height,.0001);
   }catch(Exception ex){throw new RuntimeException(ex);}finally{try{var timer=BusinessCardsPanel.class.getDeclaredField("refresh");timer.setAccessible(true);((Timer)timer.get(panel)).stop();}catch(Exception ex){throw new RuntimeException(ex);}}});
  }
+ @Test void publicationBatchGivesEachPhotoItsOwnLayerAndSpace()throws Exception{
+  var document=new publishing.Publication();
+  var page=document.pages.get(0);
+  var existing=new publishing.Publication.Element();
+  page.objects.add(existing);
+  var loaded=image();
+  BusinessCardsPanel.placeImageLayers(document,0,java.util.List.of(loaded,loaded,loaded),false);
+  assertEquals(4,page.objects.size());
+  assertSame(existing,page.objects.get(0));
+  var first=page.objects.get(1);var second=page.objects.get(2);var third=page.objects.get(3);
+  assertTrue(first.x+first.width<second.x);
+  assertTrue(first.y+first.height<third.y);
+  assertEquals(3,document.assets.size());
+  for(var inserted:page.objects.subList(1,4)){
+   assertEquals("IMAGE",inserted.type);
+   assertEquals(2,inserted.width/inserted.height,.0001);
+   assertTrue(document.assets.containsKey(inserted.asset));
+  }
+ }
 }

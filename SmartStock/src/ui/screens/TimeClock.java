@@ -534,6 +534,7 @@ public class TimeClock extends JFrame {
 
         ManagerApprovalService.ApprovalResult approval = ManagerApprovalService.requestApproval(
                 this,
+                new ManagerApprovalService.OverrideContext("TIME_CLOCK"),
                 TimeClockManager.MULTIPLE_SESSION_OVERRIDE_PERMISSION,
                 "Time Clock Multiple Session Override",
                 "Reason for allowing another time clock session today:"

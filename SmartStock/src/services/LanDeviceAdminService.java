@@ -12,14 +12,33 @@ import java.util.Map;
 /** Server-only approved-device administration. */
 final class LanDeviceAdminService{
     private static final Gson GSON=new Gson();private LanDeviceAdminService(){}
-    static Map<String,Object>list(Connection c,int userId)throws Exception{require(c,userId);return map("devices",DeviceManagementService.getAllDevices(c));}
+    static Map<String,Object>list(Connection c,int userId)throws Exception{require(c,userId);return map("devices",DeviceManagementService.getAllDevices(c),"lanSupport",LanSupportService.status(c));}
     static Map<String,Object>sessions(Connection c,JsonObject b,int userId)throws Exception{require(c,userId);return map("sessions",DeviceManagementService.getDeviceSessionHistory(c,required(b,"deviceId"),25));}
+    static Map<String,Object>support(Connection c,JsonObject b,int userId,java.util.UUID currentDevice)throws Exception{
+        require(c,userId);
+        try {
+            switch (required(b,"action")) {
+                case "LAN_SUPPORT_OPERATOR" -> LanSupportService.registerOperator(c,currentDevice,required(b,"publicKey"));
+                case "LAN_SUPPORT_CLEAR_OPERATOR" -> LanSupportService.clearOperator(c,java.util.UUID.fromString(required(b,"deviceId")));
+                case "LAN_SUPPORT_ASSIGN" -> {
+                    String operator=text(b,"maintenanceDeviceId");
+                    LanSupportService.assign(c,java.util.UUID.fromString(required(b,"deviceId")),
+                            operator.isBlank()?null:java.util.UUID.fromString(operator));
+                }
+                default -> throw rule(400,"VALIDATION_ERROR","LAN support action is invalid.");
+            }
+        } catch (IllegalArgumentException ex) {
+            throw rule(400,"VALIDATION_ERROR","LAN support device ID is invalid.");
+        }
+        return map("updated",true);
+    }
     static Map<String,Object>update(Connection c,JsonObject b,int userId)throws Exception{require(c,userId);String action=required(b,"action"),id=required(b,"deviceId");
         switch(action){
             case "ACCESS"->{DeviceManagementService.updateDeviceApproval(c,id,userId,
                     bool(b,"approved"),bool(b,"persistentLoginAllowed"),
                     bool(b,"autoLogoutEnabled"),autoLogoutMinutes(b),
-                    bool(b,"allowSales"),bool(b,"allowOrders"),text(b,"notes"));
+                    bool(b,"allowSales"),bool(b,"allowOrders"),text(b,"notes"),
+                    b.has("autoLaunchEnabled") && !b.get("autoLaunchEnabled").isJsonNull() ? bool(b,"autoLaunchEnabled") : null);
                 if(b.has("allowStudio")&&!b.get("allowStudio").isJsonNull()) {
                     boolean studio=bool(b,"allowStudio");
                     try(var p=c.prepareStatement("UPDATE devices SET allow_studio=? WHERE device_id=?::uuid")){p.setBoolean(1,studio);p.setString(2,id);p.executeUpdate();}
@@ -27,7 +46,7 @@ final class LanDeviceAdminService{
                     SyncOutboxService.recordEvent(c,"DEVICE_STUDIO_ACCESS_UPDATED",Map.of("device_id",id,"allow_studio",studio));
                 }
             }
-            case "BLOCK"->{DeviceManagementService.blockDevice(c,id,userId,text(b,"notes"));DeviceCredentialService.revokeCredential(c,id,userId);}
+            case "BLOCK"->{DeviceManagementService.blockDevice(c,id,userId,text(b,"notes"));DeviceCredentialService.revokeCredential(c,id,userId);LanSupportService.revokeDevice(c,java.util.UUID.fromString(id));}
             case "NAME"->DeviceManagementService.updateDeviceFriendlyName(c,id,required(b,"deviceName"));
             case "RECEIPT_CODE"->DeviceManagementService.updateDeviceReceiptCode(c,id,required(b,"receiptCode"));
             case "ROTATE"->DeviceCredentialService.requestRotation(c,id,userId);

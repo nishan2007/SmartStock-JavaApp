@@ -1,0 +1,3 @@
+Sublimation now uses only the selected product's shared template for Open Template and New Design.
+Open Template reports when no shared template exists. New Design starts the first page or adds a page to the latest shared version. Save to share the new page.
+Local files and separately named copies remain available through Open template file and Shared library.

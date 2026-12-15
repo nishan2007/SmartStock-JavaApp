@@ -643,7 +643,7 @@ final class LanRefundService {
             ps.setLong(3, returnId);
             setLong(ps, 4, returnItemId);
             setInteger(ps, 5, sale.customerId());
-            setInteger(ps, 6, line == null ? null : line.productId());
+            setInteger(ps, 6, line == null || line.productId() <= 0 ? null : line.productId());
             ps.setString(7, action);
             ps.setString(8, scope);
             if (amount == null) ps.setNull(9, Types.NUMERIC); else ps.setBigDecimal(9, amount);

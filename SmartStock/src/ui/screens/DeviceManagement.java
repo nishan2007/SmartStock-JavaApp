@@ -84,6 +84,7 @@ public class DeviceManagement extends JFrame {
             new JLabel("Stay Signed In overrides automatic logout on this device.");
     private final JCheckBox allowSalesBox = new JCheckBox("Allow Sales");
     private final JCheckBox allowOrdersBox = new JCheckBox("Allow Orders");
+    private final JCheckBox autoLaunchBox = new JCheckBox("Open SmartStock at Windows sign-in and 7:00 AM");
     private final JCheckBox allowStudioBox = new JCheckBox("Allow Studio");
     private final JLabel summaryLabel = new JLabel("Loading devices...");
     private final JButton saveApprovalButton = new JButton("Save Access Settings");
@@ -95,6 +96,7 @@ public class DeviceManagement extends JFrame {
     private final JButton serversButton = new JButton("Servers");
     private final JButton rotateCredentialButton = new JButton("Rotate Device Credential");
     private final JButton moveRegisterButton = new JButton("Move This Register");
+    private final JButton lanSupportButton = new JButton("LAN Support");
     private final JButton closeButton = new JButton("Close");
 
     private final List<ManagedDevice> allDevices = new ArrayList<>();
@@ -186,10 +188,19 @@ public class DeviceManagement extends JFrame {
         allowOrdersBox.setFont(new Font("SansSerif", Font.BOLD, 13));
         allowStudioBox.setOpaque(false);
         allowStudioBox.setFont(new Font("SansSerif", Font.BOLD, 13));
+        autoLaunchBox.setOpaque(false);
+        autoLaunchBox.setFont(allowStudioBox.getFont());
+        autoLaunchBox.setToolTipText("Opens the Welcome screen on approved Windows computers with the startup task installed.");
 
         JPanel detailsPanel = new JPanel(new BorderLayout(10, 10));
         detailsPanel.setBorder(BorderFactory.createTitledBorder("Device Details"));
         detailsPanel.add(new JScrollPane(detailsArea), BorderLayout.CENTER);
+        JPanel supportPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+        supportPanel.setOpaque(false);
+        supportPanel.add(lanSupportButton);
+        if (System.getProperty("os.name", "").startsWith("Windows")) {
+            detailsPanel.add(supportPanel, BorderLayout.NORTH);
+        }
 
         JPanel notesPanel = new JPanel(new BorderLayout(0, 8));
         notesPanel.setOpaque(false);
@@ -230,6 +241,8 @@ public class DeviceManagement extends JFrame {
         noteHeaderPanel.add(allowOrdersBox);
         noteHeaderPanel.add(Box.createVerticalStrut(6));
         noteHeaderPanel.add(allowStudioBox);
+        noteHeaderPanel.add(Box.createVerticalStrut(6));
+        noteHeaderPanel.add(autoLaunchBox);
         noteHeaderPanel.add(Box.createVerticalStrut(8));
         noteHeaderPanel.add(notesLabel);
         notesPanel.add(noteHeaderPanel, BorderLayout.NORTH);
@@ -277,6 +290,9 @@ public class DeviceManagement extends JFrame {
         serversButton.addActionListener(e -> loadServerManagement());
         rotateCredentialButton.addActionListener(e -> rotateSelectedCredential());
         moveRegisterButton.addActionListener(e -> moveThisRegister());
+        lanSupportButton.addActionListener(e -> {
+            if (selectedDevice != null) ManagedLanSupportDialog.open(this, selectedDevice);
+        });
         closeButton.addActionListener(e -> NavigationManager.showMainMenu(this));
         saveApprovalButton.addActionListener(e -> saveApprovalSetting());
         approvedBox.addActionListener(e -> setButtonState());
@@ -359,6 +375,7 @@ public class DeviceManagement extends JFrame {
             allowSalesBox.setSelected(false);
             allowOrdersBox.setSelected(false);
             allowStudioBox.setSelected(false);
+            autoLaunchBox.setSelected(false);
             sessionTableModel.setRowCount(0);
         }
 
@@ -433,6 +450,7 @@ public class DeviceManagement extends JFrame {
             allowSalesBox.setSelected(false);
             allowOrdersBox.setSelected(false);
             allowStudioBox.setSelected(false);
+            autoLaunchBox.setSelected(false);
             sessionTableModel.setRowCount(0);
             setButtonState();
             return;
@@ -454,6 +472,7 @@ public class DeviceManagement extends JFrame {
         allowSalesBox.setSelected(device.isAllowSales() && !device.isBlocked());
         allowOrdersBox.setSelected(device.isAllowOrders() && !device.isBlocked());
         allowStudioBox.setSelected(device.isAllowStudio() && !device.isBlocked());
+        autoLaunchBox.setSelected(device.isAutoLaunchEnabled() && device.isApproved() && !device.isBlocked());
         loadSessionHistory(device.getDeviceId());
         setButtonState();
     }
@@ -517,6 +536,7 @@ public class DeviceManagement extends JFrame {
         int autoLogoutMinutes = ((Number) autoLogoutMinutesSpinner.getValue()).intValue();
         boolean allowSales = allowSalesBox.isSelected();
         boolean allowOrders = allowOrdersBox.isSelected();
+        boolean autoLaunch = approved && autoLaunchBox.isSelected();
         String message = "Save device access settings?\n\n"
                 + "Device Approved: " + yesNo(approved) + "\n"
                 + "Employee Stays Signed In: " + yesNo(allowStaySignedIn) + "\n"
@@ -525,7 +545,8 @@ public class DeviceManagement extends JFrame {
                 + (allowStaySignedIn && autoLogoutEnabled ? " (overridden by Stay Signed In)" : "") + "\n"
                 + "Allow Sales: " + yesNo(allowSales) + "\n"
                 + "Allow Orders: " + yesNo(allowOrders) + "\n"
-                + "Allow Studio: " + yesNo(allowStudioBox.isSelected()) + "\n\n";
+                + "Allow Studio: " + yesNo(allowStudioBox.isSelected()) + "\n"
+                + "Open SmartStock Automatically: " + yesNo(autoLaunch) + "\n\n";
 
         int result = JOptionPane.showConfirmDialog(
                 this,
@@ -542,7 +563,8 @@ public class DeviceManagement extends JFrame {
         String targetDeviceId=selectedDevice.getDeviceId();
         LanApiClient.DeviceAdminUpdate request=new LanApiClient.DeviceAdminUpdate(
                 "ACCESS",targetDeviceId,approved,allowStaySignedIn,autoLogoutEnabled,
-                autoLogoutMinutes,allowSales,allowOrders,notesArea.getText(),null,null,allowStudioBox.isSelected());
+                autoLogoutMinutes,allowSales,allowOrders,notesArea.getText(),null,null,allowStudioBox.isSelected(),
+                selectedDevice.isAutoLaunchSupported() ? autoLaunch : null);
         updateDeviceAsync("devices.save-access",request,()->{
             if (targetDeviceId != null && targetDeviceId.equals(SessionManager.getCurrentDeviceId())) {
                 if (approved && allowStaySignedIn) {
@@ -803,6 +825,7 @@ public class DeviceManagement extends JFrame {
 
     private void setButtonState() {
         boolean hasSelection = selectedDevice != null;
+        lanSupportButton.setEnabled(hasSelection);
         approvedBox.setEnabled(hasSelection && !selectedDevice.isBlocked());
         staySignedInBox.setEnabled(hasSelection && approvedBox.isSelected() && !selectedDevice.isBlocked());
         autoLogoutBox.setEnabled(hasSelection && !selectedDevice.isBlocked());
@@ -813,6 +836,9 @@ public class DeviceManagement extends JFrame {
         allowSalesBox.setEnabled(hasSelection && !selectedDevice.isBlocked());
         allowOrdersBox.setEnabled(hasSelection && !selectedDevice.isBlocked());
         allowStudioBox.setEnabled(hasSelection && !selectedDevice.isBlocked());
+        autoLaunchBox.setVisible(hasSelection && selectedDevice.isAutoLaunchSupported());
+        autoLaunchBox.setEnabled(hasSelection && selectedDevice.isAutoLaunchSupported()
+                && approvedBox.isSelected() && !selectedDevice.isBlocked());
         saveApprovalButton.setEnabled(hasSelection && !selectedDevice.isBlocked());
         deviceNameField.setEnabled(hasSelection && !selectedDevice.isBlocked());
         saveNameButton.setEnabled(hasSelection && !selectedDevice.isBlocked());

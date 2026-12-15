@@ -42,6 +42,8 @@ public final class DeviceManagementService {
                        COALESCE(d.allow_sales, true) AS allow_sales,
                        COALESCE(d.allow_orders, true) AS allow_orders,
                        COALESCE(d.allow_studio, false) AS allow_studio,
+                       (d.access_mode <> 'DISPLAY' AND COALESCE(d.os_name, '') ILIKE 'Windows%') AS auto_launch_supported,
+                       d.auto_launch_enabled,
                        d.first_seen,
                        d.last_seen,
                        d.approved_at,
@@ -108,6 +110,8 @@ public final class DeviceManagementService {
                         rs.getBoolean("allow_sales"),
                         rs.getBoolean("allow_orders"),
                         rs.getBoolean("allow_studio"),
+                        rs.getBoolean("auto_launch_supported"),
+                        rs.getBoolean("auto_launch_enabled"),
                         rs.getTimestamp("first_seen"),
                         rs.getTimestamp("last_seen"),
                         rs.getTimestamp("approved_at"),
@@ -176,7 +180,8 @@ public final class DeviceManagementService {
             int autoLogoutMinutes,
             boolean allowSales,
             boolean allowOrders,
-            String notes
+            String notes,
+            Boolean autoLaunchEnabled
     ) throws SQLException {
         String sql = """
                 UPDATE devices
@@ -191,10 +196,15 @@ public final class DeviceManagementService {
                     approved_by_user_id = ?,
                     blocked_at = NULL,
                     blocked_by_user_id = NULL,
-                    status_notes = ?
+                    status_notes = ?,
+                    auto_launch_enabled = CASE
+                        WHEN ? AND access_mode <> 'DISPLAY' AND COALESCE(os_name, '') ILIKE 'Windows%'
+                        THEN COALESCE(?, auto_launch_enabled) ELSE FALSE END
                 WHERE device_id = ?
+                RETURNING auto_launch_enabled
                 """;
 
+        boolean savedAutoLaunch = false;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             validateAutoLogoutMinutes(autoLogoutMinutes);
             ps.setBoolean(1, approved);
@@ -215,8 +225,12 @@ public final class DeviceManagementService {
                 ps.setInt(8, actingUserId);
             }
             ps.setString(9, normalizeNotes(notes));
-            ps.setObject(10, UUID.fromString(deviceId));
-            ps.executeUpdate();
+            ps.setBoolean(10, approved);
+            ps.setObject(11, autoLaunchEnabled, Types.BOOLEAN);
+            ps.setObject(12, UUID.fromString(deviceId));
+            try (ResultSet rows = ps.executeQuery()) {
+                if (rows.next()) savedAutoLaunch = rows.getBoolean(1);
+            }
         }
 
         SyncOutboxService.recordEvent(conn, "DEVICE_ACCESS_UPDATED", Map.of(
@@ -227,8 +241,21 @@ public final class DeviceManagementService {
                 "auto_logout_minutes", autoLogoutMinutes,
                 "is_blocked", false,
                 "allow_sales", allowSales,
-                "allow_orders", allowOrders
+                "allow_orders", allowOrders,
+                "auto_launch_enabled", savedAutoLaunch
         ));
+    }
+
+    static boolean isAutoLaunchEnabled(Connection connection, UUID deviceId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT 1 FROM devices WHERE device_id = ? AND is_approved AND NOT is_blocked
+                    AND auto_launch_enabled AND access_mode <> 'DISPLAY' AND os_name ILIKE 'Windows%'
+                """)) {
+            statement.setObject(1, deviceId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
     }
 
     public static void blockDevice(Connection conn, String deviceId, Integer actingUserId, String notes) throws SQLException {
@@ -241,6 +268,7 @@ public final class DeviceManagementService {
                     allow_sales = FALSE,
                     allow_orders = FALSE,
                     allow_studio = FALSE,
+                    auto_launch_enabled = FALSE,
                     blocked_at = CURRENT_TIMESTAMP,
                     blocked_by_user_id = ?,
                     status_notes = ?
@@ -278,7 +306,8 @@ public final class DeviceManagementService {
                 "auto_logout_enabled", false,
                 "is_blocked", true,
                 "allow_sales", false,
-                "allow_orders", false
+                "allow_orders", false,
+                "auto_launch_enabled", false
         ));
         DeviceCredentialService.revokeCredential(conn, deviceId, actingUserId);
     }

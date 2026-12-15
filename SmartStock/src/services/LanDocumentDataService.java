@@ -82,7 +82,7 @@ final class LanDocumentDataService {
                        col.order_instructions,col.line_total
                 FROM custom_orders co
                 LEFT JOIN customer_accounts ca ON ca.customer_id=co.customer_id
-                LEFT JOIN custom_order_lines col ON col.custom_order_id=co.custom_order_id
+                LEFT JOIN custom_order_lines col ON col.custom_order_id=co.custom_order_id AND COALESCE(col.return_status,'NONE')<>'FULL'
                 WHERE co.order_number=? AND co.location_id=?
                 ORDER BY col.sort_order,col.custom_order_line_id
                 """;

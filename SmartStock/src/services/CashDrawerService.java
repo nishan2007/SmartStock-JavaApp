@@ -467,6 +467,7 @@ public final class CashDrawerService {
         }
 
         BigDecimal expectedCash = calculateExpectedCash(conn, sessionId);
+        CrossStoreOrderTill.requireDrawerSettled(conn,sessionId);
         BigDecimal cleanCountedCash = defaultZero(countedCash);
         CashDrawerHandover waiting=CashDrawerHandoverService.pending(conn,sessionId);
         if(unattended) {
@@ -549,6 +550,7 @@ public final class CashDrawerService {
             throw new SQLException("This draw session is already closed.");
         }
 
+        CrossStoreOrderTill.requireDrawerSettled(conn,sessionId);
         BigDecimal expectedCash = calculateExpectedCash(conn, sessionId);
         BigDecimal cleanCountedCash = defaultZero(countedCash);
         BigDecimal openingCash = defaultZero(session.openingCash());
@@ -793,6 +795,12 @@ public final class CashDrawerService {
                   AND payment_method = 'CASH'
                   AND COALESCE(payment_reference, '') NOT LIKE 'Account payment transaction #%'
                 """, sessionId));
+        total = total.add(sum(conn,"""
+                SELECT COALESCE(SUM(CASE WHEN result->>'paymentAction' IN ('REFUND','REVERSAL')
+                    THEN -(result->>'amount')::numeric ELSE (result->>'amount')::numeric END),0)
+                FROM cross_store_order_till_requests WHERE drawer_session_id=?
+                    AND posted_at IS NOT NULL AND result->>'method'='CASH'
+                """,sessionId));
         total = total.add(sum(conn, """
                 SELECT COALESCE(SUM(CASE
                     WHEN COALESCE(payment_action, 'PAYMENT') IN ('REFUND', 'REVERSAL') THEN -payment_amount
@@ -822,6 +830,11 @@ public final class CashDrawerService {
         total=total.add(sum(conn,"SELECT COALESCE(SUM(refund_amount),0) FROM sale_returns WHERE cash_drawer_session_id=? AND refund_method='CASH'",sessionId));
         total=total.add(sum(conn,"SELECT COALESCE(SUM(refund_amount),0) FROM cross_store_refund_requests WHERE cash_drawer_session_id=? AND refund_method='CASH' AND status NOT IN ('REJECTED','CANCELLED')",sessionId));
         total=total.add(sum(conn,"SELECT COALESCE(SUM(payment_amount),0) FROM custom_order_payments WHERE NOT overseas_cash_separate AND cash_drawer_session_id=? AND payment_method='CASH' AND COALESCE(payment_action,'PAYMENT') IN ('REFUND','REVERSAL')",sessionId));
+        total=total.add(sum(conn,"""
+                SELECT COALESCE(SUM((result->>'amount')::numeric),0)
+                FROM cross_store_order_till_requests WHERE drawer_session_id=? AND posted_at IS NOT NULL
+                    AND result->>'method'='CASH' AND result->>'paymentAction' IN ('REFUND','REVERSAL')
+                """,sessionId));
         total=total.add(sum(conn,"SELECT COALESCE(SUM(payment_amount),0) FROM invoice_payments WHERE cash_drawer_session_id=? AND payment_method='CASH' AND COALESCE(payment_action,'PAYMENT') IN ('REFUND','REVERSAL')",sessionId));
         return total;
     }
@@ -907,6 +920,10 @@ public final class CashDrawerService {
                   AND payment_method = 'CASH'
                   AND COALESCE(payment_reference, '') NOT LIKE 'Account payment transaction #%'
                 """, sessionId);
+        addNamesFromQuery(conn,names,"""
+                SELECT actor_name AS name FROM cross_store_order_till_requests
+                WHERE drawer_session_id=? AND posted_at IS NOT NULL AND result->>'method'='CASH'
+                """,sessionId);
         addNamesFromQuery(conn, names, """
                 SELECT taken_by_name AS name
                 FROM invoice_payments

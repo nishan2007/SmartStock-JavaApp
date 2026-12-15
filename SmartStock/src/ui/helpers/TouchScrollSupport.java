@@ -24,7 +24,9 @@ public final class TouchScrollSupport {
         worker.start();
         Toolkit.getDefaultToolkit().getSystemEventQueue().push(new EventQueue() {
             private final Gesture gesture = new Gesture(detector::consumeTouch);
+            private final WindowsTouchInput input = new WindowsTouchInput(gesture);
             @Override protected void dispatchEvent(AWTEvent event) {
+                if (event instanceof WindowEvent window) input.windowEvent(window);
                 if (event instanceof WindowEvent window
                         && (window.getID() == WindowEvent.WINDOW_DEACTIVATED
                         || window.getID() == WindowEvent.WINDOW_CLOSED)) gesture.cancel();
@@ -41,16 +43,64 @@ public final class TouchScrollSupport {
         private Point lastPointer;
         private boolean dragging;
         private Component suppressedClick;
+        private final java.util.Map<Integer, Point> contacts = new java.util.HashMap<>();
+        private JViewport target;
+        private Point midpoint;
+        private boolean multiTouch;
+        private boolean suppressMouse;
 
         Gesture(BooleanSupplier touchPress) { this.touchPress = touchPress; }
 
+        // Windows may promote the primary finger to a mouse press before or after
+        // the second contact arrives. Keep that stream separate from the pan.
+        void down(int id, boolean primary, Component source, Point point) {
+            if (primary) {
+                contacts.clear();
+                target = findViewport(source);
+                multiTouch = false;
+                midpoint = null;
+            }
+            if (target == null || (!primary && contacts.isEmpty())) return;
+            contacts.put(id, point);
+            if (contacts.size() == 2) {
+                multiTouch = true;
+                suppressMouse |= press != null;
+                midpoint = center();
+            }
+        }
+
+        private Point center() {
+            var points = contacts.values().iterator();
+            Point a = points.next(), b = points.next();
+            return new Point(Math.floorDiv(a.x + b.x, 2), Math.floorDiv(a.y + b.y, 2));
+        }
+
+        void move(int id, Point point) {
+            if (contacts.replace(id, point) == null || contacts.size() != 2) return;
+            Point next = center();
+            if (midpoint != null && target.getParent() instanceof JScrollPane) {
+                scrollBy(target, midpoint.x - next.x, midpoint.y - next.y);
+            }
+            midpoint = next;
+        }
+
+        void up(int id) {
+            if (contacts.remove(id) == null) return;
+            midpoint = contacts.size() == 2 ? center() : null;
+            if (contacts.isEmpty()) target = null;
+            // Keep multiTouch until the promoted press/release or next primary down.
+        }
+
         boolean handle(MouseEvent event, Consumer<AWTEvent> dispatch) {
             if (event.getID() == MouseEvent.MOUSE_PRESSED) {
-                cancel();
+                resetMouse();
                 boolean touch = touchPress.getAsBoolean();
                 if (!touch || !SwingUtilities.isLeftMouseButton(event) || event.isPopupTrigger()
                         || event.isControlDown() || event.isShiftDown() || event.isAltDown() || event.isMetaDown()) return false;
-                viewport = findViewport(event.getComponent());
+                suppressMouse = multiTouch;
+                if (suppressMouse) return true;
+                // Before Swing retargets a press, its source can still be the frame.
+                viewport = target != null ? target : findViewport(event.getComponent());
                 if (viewport == null) return false;
                 press = event;
                 lastPointer = new Point(event.getXOnScreen(), event.getYOnScreen());
@@ -59,6 +109,14 @@ public final class TouchScrollSupport {
             if (event.getID() == MouseEvent.MOUSE_CLICKED && event.getComponent() == suppressedClick) {
                 suppressedClick = null;
                 return true;
+            }
+            if (suppressMouse) {
+                if (event.getID() == MouseEvent.MOUSE_DRAGGED) return true;
+                if (event.getID() == MouseEvent.MOUSE_RELEASED && SwingUtilities.isLeftMouseButton(event)) {
+                    resetMouse();
+                    suppressedClick = event.getComponent();
+                    return true;
+                }
             }
             if (press == null) return false;
             if (event.getID() == MouseEvent.MOUSE_DRAGGED) {
@@ -73,7 +131,7 @@ public final class TouchScrollSupport {
             if (event.getID() == MouseEvent.MOUSE_RELEASED) {
                 MouseEvent pending = press;
                 boolean scrolled = dragging;
-                cancel();
+                resetMouse();
                 if (scrolled) {
                     suppressedClick = event.getComponent();
                     return true;
@@ -85,6 +143,15 @@ public final class TouchScrollSupport {
         }
 
         void cancel() {
+            contacts.clear();
+            target = null;
+            midpoint = null;
+            multiTouch = false;
+            resetMouse();
+        }
+
+        private void resetMouse() {
+            suppressMouse = false;
             press = null;
             viewport = null;
             lastPointer = null;

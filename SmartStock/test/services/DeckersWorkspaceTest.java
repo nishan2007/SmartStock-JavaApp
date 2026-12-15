@@ -14,6 +14,14 @@ class DeckersWorkspaceTest {
         assertFalse(DeckersWorkspace.allowedProbeOrigin(DeckersWorkspace.ORIGIN+".evil.example","https://store.local:8444"));
     }
 
+    @Test void branchCallsAllowOnlyExactDeckersWorkspaceOrigins() {
+        assertTrue(DeckersWorkspace.storeWorkspaceOrigin(DeckersWorkspace.ORIGIN));
+        assertTrue(DeckersWorkspace.storeWorkspaceOrigin("https://store-2-web.deckers.gy"));
+        for(String origin:List.of("https://www.deckers.gy","https://store-2-lan.deckers.gy","https://store-2-web.deckers.gy.evil.example",
+                "https://store-2-web.deckers.gy:444","http://store-2-web.deckers.gy","https://store-02-web.deckers.gy"))
+            assertFalse(DeckersWorkspace.storeWorkspaceOrigin(origin),origin);
+    }
+
     @Test void appVisibilityIsTheIntersectionOfRoleAndDeviceGrants() throws Exception {
         var grants=List.of("ORDERS","INVENTORY","MOBILE_ITEMS","RECEIVING","CUSTOMERS");
         var permissions=Set.of("VIEW_INVENTORY","NEW_ITEM","CUSTOMER_ACCOUNTS","BALANCE_SHEET");
@@ -78,8 +86,9 @@ class DeckersWorkspaceTest {
                 assertNotNull(input,resource);
                 var image=javax.imageio.ImageIO.read(input);
                 assertNotNull(image,resource);
-                assertEquals(192,image.getWidth(),resource);
-                assertEquals(192,image.getHeight(),resource);
+                int size=icon.getKey().equals("WEB_STATUS")?256:192;
+                assertEquals(size,image.getWidth(),resource);
+                assertEquals(size,image.getHeight(),resource);
             }
         }
     }

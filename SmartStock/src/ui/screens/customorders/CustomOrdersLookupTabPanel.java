@@ -199,10 +199,11 @@ class CustomOrdersLookupTabPanel extends JPanel {
             if(id==null){JOptionPane.showMessageDialog(this,"Select an order first.");return;}
             int row=table.convertRowIndexToModel(table.getSelectedRow());
             BigDecimal paid=handler.parseNullableMoneyValue(model.getValueAt(row,model.findColumn("Paid")));
+            boolean storeExpense = CustomOrderListColumns.STORE_EXPENSE_LABEL.equals(model.getValueAt(row,model.findColumn("Payment")));
             cancelButton.setEnabled(false);
             handler.loadCancellationLines(id,lines->{
                 if(lines==null){cancelButton.setEnabled(handler.canCancelOrders());return;}
-                CancellationRequest request=promptCancellation(lines,paid==null?BigDecimal.ZERO:paid);
+                CancellationRequest request=promptCancellation(lines,paid==null?BigDecimal.ZERO:paid,storeExpense);
                 if(request==null){cancelButton.setEnabled(handler.canCancelOrders());return;}
                 handler.cancelOrder(id,request,success->{cancelButton.setEnabled(handler.canCancelOrders());if(success)refreshAfterMutation(handler,id);});
             });
@@ -213,10 +214,15 @@ class CustomOrdersLookupTabPanel extends JPanel {
                 JOptionPane.showMessageDialog(this, "Select an order first.");
                 return;
             }
+            if (overpayment().signum()>0) {
+                promptOverpaymentRefund(handler,orderId);
+                return;
+            }
             int row=table.convertRowIndexToModel(table.getSelectedRow());
             if("Price pending".equals(model.getValueAt(row,model.findColumn("Total")))) {
                 handler.refundPendingDeposit(orderId,methodBox.getSelectedItem().toString(),referenceField.getText().trim(),success->{if(success)refreshAfterMutation(handler,orderId);});return;
             }
+            boolean storeExpense = CustomOrderListColumns.STORE_EXPENSE_LABEL.equals(model.getValueAt(row,model.findColumn("Payment")));
             refundButton.setEnabled(false);
             handler.loadReturnableLines(orderId, lines -> {
                 if (lines == null) {
@@ -228,14 +234,14 @@ class CustomOrdersLookupTabPanel extends JPanel {
                     JOptionPane.showMessageDialog(this, "There are no refundable order lines left on this order.");
                     return;
                 }
-                RefundRequest refundRequest = promptLineRefund(lines);
+                RefundRequest refundRequest = promptLineRefund(lines, storeExpense);
                 if (refundRequest == null) {
                     refundButton.setEnabled(true);
                     return;
                 }
                 handler.applyLookupLineRefund(orderId, refundRequest.lines(),
-                        methodBox.getSelectedItem().toString(), referenceField.getText().trim(),
-                        refundRequest.reason(), this, success -> {
+                        storeExpense ? "STORE_EXPENSE" : methodBox.getSelectedItem().toString(),
+                        storeExpense ? "" : referenceField.getText().trim(), refundRequest.reason(), this, success -> {
                             refundButton.setEnabled(true);
                             if (success) refreshAfterMutation(handler, orderId);
                         });
@@ -358,6 +364,25 @@ class CustomOrdersLookupTabPanel extends JPanel {
         JPanel toolbar=OrdersDesign.panel(new OrderDetailsWrapLayout());
         for(JButton b:List.of(productionButton,mediaButton,deliveredButton,previewSlipButton,printMenu)){OrdersDesign.style(b,b==productionButton);b.setFont(OrdersDesign.font(Font.PLAIN,16));b.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(OrdersDesign.line()),new EmptyBorder(10,8,10,8)));toolbar.add(b);}
         OrdersIcons.install(productionButton,"production",true);OrdersIcons.install(mediaButton,"file",false);OrdersIcons.install(deliveredButton,"delivery",false);OrdersIcons.install(previewSlipButton,"print",false);OrdersIcons.install(printMenu,"print",false);
+        if (handler.canEditOrder()) {
+            JButton edit = OrdersDesign.button("Edit Order",false);
+            workspace.showEditAction(edit);
+            edit.addActionListener(e -> {
+                JsonObject details = workspace.selected();
+                Long id = handler.selectedLookupOrderId(table,model);
+                if (details!=null && id!=null) handler.loadEditDraft(id,draft -> chooseEditScope(handler,id,details,draft));
+            });
+            toolbar.add(edit);
+        }
+        if (handler.canRefundPayments()) {
+            JButton refund = OrdersDesign.button("Process Refund",true);
+            workspace.showOverpaymentAction(refund);
+            refund.addActionListener(e -> {
+                Long id=handler.selectedLookupOrderId(table,model);
+                if (id!=null) promptOverpaymentRefund(handler,id);
+            });
+            toolbar.add(refund);
+        }
         JButton more=OrdersDesign.button("More",false);more.setFont(OrdersDesign.font(Font.PLAIN,16));more.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(OrdersDesign.line()),new EmptyBorder(10,8,10,8)));JPopupMenu moreOptions=new JPopupMenu();
         moreOptions.add(menuAction("Item details / loyalty / account authorization",this::showDetailedOrder));
         if(handler.canExchangeItems())moreOptions.add(menuButton(exchangeButton));
@@ -376,6 +401,116 @@ class CustomOrdersLookupTabPanel extends JPanel {
     private JPanel paymentField(String title,JComponent field){JPanel p=OrdersDesign.panel(new BorderLayout(0,6));JLabel label=OrdersDesign.label(title,15,false);label.setLabelFor(field);p.add(label,BorderLayout.NORTH);OrdersDesign.field(field);p.add(field);return p;}
     private JMenuItem menuAction(String text,Runnable action){JMenuItem item=new JMenuItem(text);item.addActionListener(e->action.run());return item;}
     private JMenuItem menuButton(JButton button){JMenuItem item=menuAction(button.getText(),button::doClick);item.setEnabled(button.isEnabled());button.addPropertyChangeListener("enabled",e->item.setEnabled(button.isEnabled()));return item;}
+    record EditChoice(String label,List<Long> ids,boolean selectable) {
+        @Override public String toString() { return label; }
+    }
+
+    static List<EditChoice> editChoices(JsonObject details,JsonObject draft) {
+        var remaining = new java.util.LinkedHashMap<Long,JsonObject>();
+        for (var element : draft.getAsJsonArray("lines")) {
+            var line = element.getAsJsonObject();
+            remaining.put(line.get("id").getAsLong(),line);
+        }
+        List<EditChoice> choices = new java.util.ArrayList<>();
+        var detailGroups = details.has("lines") && details.has("addons")
+                ? CustomOrderQuantityGroups.group(details) : List.<List<JsonObject>>of();
+        for (var group : detailGroups) {
+            var members = group.stream()
+                    .map(line -> remaining.remove(line.get("custom_order_line_id").getAsLong()))
+                    .filter(java.util.Objects::nonNull).toList();
+            if (!members.isEmpty()) addEditChoices(choices,members);
+        }
+        var draftGroups = new java.util.LinkedHashMap<JsonObject,List<JsonObject>>();
+        for (var line : remaining.values()) {
+            draftGroups.computeIfAbsent(line.getAsJsonObject("request"),request -> new ArrayList<>()).add(line);
+        }
+        draftGroups.values().forEach(group -> addEditChoices(choices,group));
+        return choices;
+    }
+
+    private static void addEditChoices(List<EditChoice> choices,List<JsonObject> members) {
+        var request = members.get(0).getAsJsonObject("request");
+        String item = CustomOrderDetailsPanel.text(request,"itemName");
+        String variant = CustomOrderDetailsPanel.text(request,"variantName");
+        String label = variant.isBlank()?item:item+" / "+variant;
+        if (members.size()>1 && members.stream().allMatch(line -> line.get("editable").getAsBoolean())
+                && members.stream().map(line -> line.getAsJsonObject("request").get("printAddons")).distinct().count()==1) {
+            var ids = members.stream().map(line -> line.get("id").getAsLong()).toList();
+            choices.add(new EditChoice(label+" — Edit all "+ids.size(),ids,true));
+        }
+        for (int i=0; i<members.size(); i++) {
+            var line = members.get(i);
+            boolean editable = line.get("editable").getAsBoolean();
+            String reason = CustomOrderDetailsPanel.text(line,"editBlock");
+            String number = members.size()==1?"":" — Line "+(i+1)+" of "+members.size();
+            String restriction = editable?"":" — Locked"+(reason.isBlank()?"":" ("+reason+")");
+            choices.add(new EditChoice(label+number+restriction,List.of(line.get("id").getAsLong()),editable));
+        }
+    }
+
+    private void chooseEditScope(Handler handler,long id,JsonObject details,JsonObject draft) {
+        var choices = editChoices(details,draft);
+        var orderDetails = new EditChoice("Add items or change due date and notes",List.of(),true);
+        choices.add(orderDetails);
+        EditChoice selected = choices.stream().filter(choice -> choice.selectable() && !choice.ids().isEmpty())
+                .findFirst().orElse(choices.get(0));
+        while (true) {
+            var choice = (EditChoice)JOptionPane.showInputDialog(this,"Choose a line or group to change its item, quantity or add-ons.",
+                    "Edit Custom Order",JOptionPane.PLAIN_MESSAGE,null,choices.toArray(),selected);
+            if (choice==null) return;
+            if (choice.selectable()) {
+                handler.editOrder(id,draft,choice.ids(),success -> {
+                    if (success) refreshAfterMutation(handler,id);
+                });
+                return;
+            }
+            selected=choice;
+            JOptionPane.showMessageDialog(this,choice.label(),"Line unavailable for editing",JOptionPane.INFORMATION_MESSAGE);
+        }
+    }
+
+    private BigDecimal overpayment() {
+        JsonObject details=workspace.selected();
+        if (details==null) return BigDecimal.ZERO;
+        var balance=details.getAsJsonObject("summary").get("balance_due");
+        return balance==null || balance.isJsonNull()?BigDecimal.ZERO:balance.getAsBigDecimal().negate().max(BigDecimal.ZERO);
+    }
+
+    private void promptOverpaymentRefund(Handler handler,long orderId) {
+        BigDecimal due = overpayment();
+        if (due.signum()==0) return;
+        JTextField amount = new JTextField(due.stripTrailingZeros().toPlainString());
+        JComboBox<String> method = new JComboBox<>(new String[]{"Cash","Card","Cheque","MMG"});
+        JTextField reference = new JTextField();
+        JTextField reason = new JTextField();
+        JPanel panel = new JPanel(new GridLayout(0,2,8,8));
+        panel.add(new JLabel("Refund due"));
+        panel.add(new JLabel(utils.CurrencyFormatter.format(due)));
+        panel.add(new JLabel("Refund amount"));
+        panel.add(amount);
+        panel.add(new JLabel("Refund method"));
+        panel.add(method);
+        panel.add(new JLabel("Transaction reference"));
+        panel.add(reference);
+        panel.add(new JLabel("Reason"));
+        panel.add(reason);
+        reference.setEnabled(false);
+        method.addActionListener(e -> reference.setEnabled(method.getSelectedIndex()!=0));
+        while (JOptionPane.showConfirmDialog(this,panel,"Process Refund",JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE)==JOptionPane.OK_OPTION) {
+            BigDecimal value = handler.parseNullableMoneyValue(amount.getText());
+            if (value==null || value.signum()<=0 || value.compareTo(due)>0
+                    || value.stripTrailingZeros().scale()>0 || reason.getText().isBlank()
+                    || (method.getSelectedIndex()!=0 && reference.getText().isBlank())) {
+                JOptionPane.showMessageDialog(this,"Enter a whole-dollar amount up to the refund due, a reason, and a reference for non-cash refunds.");
+                continue;
+            }
+            handler.refundOverpayment(orderId,value,method.getSelectedItem().toString(),reference.getText().trim(),
+                    reason.getText().trim(),success -> { if (success) refreshAfterMutation(handler,orderId); });
+            return;
+        }
+    }
+
     private void showDetailedOrder(){if(table.getSelectedRow()<0){JOptionPane.showMessageDialog(this,"Select an order first.");return;}Window owner=SwingUtilities.getWindowAncestor(this);JDialog dialog=new JDialog(owner,"Order details",Dialog.ModalityType.APPLICATION_MODAL);dialog.setContentPane(orderDetails);dialog.setSize(900,680);dialog.setLocationRelativeTo(this);dialog.setVisible(true);}
 
     static JPanel detailsHeader(JPanel controls) {
@@ -405,7 +540,7 @@ class CustomOrdersLookupTabPanel extends JPanel {
         if (orderId.equals(handler.selectedLookupOrderId(table, model))) handler.loadStructuredOrderDetails(orderId, orderDetails);
     }
 
-    private CancellationRequest promptCancellation(List<LineReturnOption> lines,BigDecimal paid) {
+    private CancellationRequest promptCancellation(List<LineReturnOption> lines,BigDecimal paid,boolean storeExpense) {
         DefaultTableModel rows=new DefaultTableModel(new Object[]{"Item","Variant","Amount cancelled","Stock action"},0){
             public boolean isCellEditable(int row,int column){return column==3;}
         };
@@ -417,17 +552,20 @@ class CustomOrdersLookupTabPanel extends JPanel {
         method.setSelectedItem(methodBox.getSelectedItem());
         JTextField reference=new JTextField(20);
         JPanel fields=new JPanel(new GridLayout(0,2,8,8));
-        fields.add(new JLabel("Refund to customer: "+paid.toPlainString()));fields.add(new JLabel("All remaining lines will be returned."));
-        fields.add(new JLabel("Refund method:"));fields.add(method);
-        fields.add(new JLabel("Refund reference:"));fields.add(reference);
+        fields.add(new JLabel(storeExpense ? "The store expense will be reversed." : "Refund to customer: "+paid.toPlainString()));
+        fields.add(new JLabel("All remaining lines will be returned."));
+        if (!storeExpense) {
+            fields.add(new JLabel("Refund method:"));fields.add(method);
+            fields.add(new JLabel("Refund reference:"));fields.add(reference);
+        }
         method.setEnabled(paid.signum()>0);reference.setEnabled(paid.signum()>0);
         fields.add(new JLabel("Cancellation reason:"));fields.add(new JScrollPane(reason));
         JPanel panel=new JPanel(new BorderLayout(8,8));panel.add(new JScrollPane(items),BorderLayout.CENTER);panel.add(fields,BorderLayout.SOUTH);
         panel.setPreferredSize(new Dimension(780,380));
-        while(JOptionPane.showConfirmDialog(this,panel,"Cancel Order — Return & Refund",JOptionPane.OK_CANCEL_OPTION,JOptionPane.WARNING_MESSAGE)==JOptionPane.OK_OPTION){
+        while(JOptionPane.showConfirmDialog(this,panel,storeExpense ? "Cancel Store Expense Order" : "Cancel Order — Return & Refund",JOptionPane.OK_CANCEL_OPTION,JOptionPane.WARNING_MESSAGE)==JOptionPane.OK_OPTION){
             if(items.isEditing()&&!items.getCellEditor().stopCellEditing())continue;
             if(reason.getText().isBlank()){JOptionPane.showMessageDialog(this,"A cancellation reason is required.");continue;}
-            String selected=paid.signum()>0?method.getSelectedItem().toString():"Account";
+            String selected=storeExpense?"STORE_EXPENSE":paid.signum()>0?method.getSelectedItem().toString():"Account";
             if(List.of("Card","Cheque","MMG").contains(selected)&&reference.getText().isBlank()){JOptionPane.showMessageDialog(this,"Enter a refund reference.");continue;}
             List<LineReturnRequest> returns=new ArrayList<>();
             for(int i=0;i<lines.size();i++)returns.add(new LineReturnRequest(lines.get(i).lineId(),lines.get(i).remainingAmount(),false,restockCode(rows.getValueAt(i,3))));
@@ -438,7 +576,7 @@ class CustomOrdersLookupTabPanel extends JPanel {
 
     record CancellationRequest(List<LineReturnRequest> lines,String method,String reference,String reason){}
 
-    private RefundRequest promptLineRefund(List<LineReturnOption> lines) {
+    private RefundRequest promptLineRefund(List<LineReturnOption> lines, boolean storeExpense) {
         JComboBox<String> reasonBox = new JComboBox<>(new String[]{
                 "Returned Order",
                 "Customer Cancelled",
@@ -446,12 +584,13 @@ class CustomOrdersLookupTabPanel extends JPanel {
                 "Payment Mistake",
                 "Other"
         });
+        if (storeExpense) reasonBox.removeItem("Payment Mistake");
         JTextArea notesArea = new JTextArea(3, 38);
         notesArea.setLineWrap(true);
         notesArea.setWrapStyleWord(true);
 
         DefaultTableModel refundModel = new DefaultTableModel(
-                new Object[]{"Return", "Line ID", "Item", "Variant", "Line Total", "Returned", "Remaining", "Partial", "Refund Amount", "Restock"},
+                new Object[]{"Return", "Line ID", "Item", "Variant", "Line Total", "Returned", "Remaining", "Partial", storeExpense ? "Expense Reduction" : "Refund Amount", "Restock"},
                 0
         ) {
             @Override
@@ -496,7 +635,8 @@ class CustomOrdersLookupTabPanel extends JPanel {
         reasonRow.add(reasonBox, BorderLayout.CENTER);
         reasonPanel.add(reasonRow, BorderLayout.NORTH);
         reasonPanel.add(new JScrollPane(notesArea), BorderLayout.CENTER);
-        JLabel hint = new JLabel("Check each returned line. Use Partial when the customer is only refunded part of that line.");
+        JLabel hint = new JLabel(storeExpense ? "The return reduces the store expense. Restock only a full line."
+                : "Check each returned line. Use Partial when the customer is only refunded part of that line.");
         hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
         reasonPanel.add(hint, BorderLayout.SOUTH);
 
@@ -505,7 +645,7 @@ class CustomOrdersLookupTabPanel extends JPanel {
         panel.add(reasonPanel, BorderLayout.SOUTH);
         panel.setPreferredSize(new Dimension(900, 420));
 
-        int choice = JOptionPane.showConfirmDialog(this, panel, "Refund Order Lines", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+        int choice = JOptionPane.showConfirmDialog(this, panel, storeExpense ? "Return Store Expense Items" : "Refund Order Lines", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
         if (choice != JOptionPane.OK_OPTION) {
             return null;
         }
@@ -801,6 +941,10 @@ class CustomOrdersLookupTabPanel extends JPanel {
         default boolean canExchangeItems(){return false;}
         default void exchangeItem(Long id,Consumer<Boolean> completion){completion.accept(false);}
         default void finalizePrice(Long id,Consumer<Boolean> completion){completion.accept(false);}
+        default boolean canEditOrder() { return false; }
+        default void loadEditDraft(Long id,Consumer<JsonObject> completion) {}
+        default void editOrder(Long id,JsonObject draft,List<Long> scope,Consumer<Boolean> completion) { completion.accept(false); }
+        default void refundOverpayment(Long id,BigDecimal amount,String method,String reference,String reason,Consumer<Boolean> completion) { completion.accept(false); }
         default void refundPendingDeposit(Long id,String method,String reference,Consumer<Boolean> completion){completion.accept(false);}
         default boolean canReversePayments(){return false;}
         default void reversePayment(Long id,JsonObject payment,Consumer<Boolean> completion){completion.accept(false);}

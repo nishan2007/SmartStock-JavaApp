@@ -14,7 +14,7 @@ class OverseasOrderDatabaseTest {
     private Connection c;
     private final OverseasOrderService.Actor actor=new OverseasOrderService.Actor(900001,"Order tester",900001,
             "00000000-0000-0000-0000-000000000001","Test register",Set.of("OVERSEAS_ORDERS_VIEW","OVERSEAS_ORDERS_QUOTE",
-            "OVERSEAS_ORDERS_PAYMENT","OVERSEAS_ORDERS_SHIP","OVERSEAS_ORDERS_COLLECT","OVERSEAS_ORDERS_ADJUST","CUSTOM_ORDER_REFUND_APPROVAL"),false);
+            "OVERSEAS_ORDERS_ISSUE","OVERSEAS_ORDERS_REFUND","OVERSEAS_ORDERS_PAYMENT","OVERSEAS_ORDERS_SHIP","OVERSEAS_ORDERS_COLLECT","OVERSEAS_ORDERS_ADJUST","CUSTOM_ORDER_REFUND_APPROVAL"),false);
 
     @BeforeAll static void schema()throws Exception {
         String selected=System.getProperty("smartstock.overseas.test.jdbc","");assumeTrue(!selected.isBlank());
@@ -39,6 +39,19 @@ class OverseasOrderDatabaseTest {
         if(detail!=null){JsonObject o=detail.getAsJsonObject("order");b.add("id",o.get("overseas_order_id"));b.add("revision",o.get("revision"));}
         return OverseasOrderService.execute(c,actor,b);
     }
+
+    private JsonObject actWith(String action, JsonObject detail, JsonObject extra, String... permissions) throws Exception {
+        JsonObject request = extra == null ? new JsonObject() : extra.deepCopy();
+        request.addProperty("action", action);
+        request.addProperty("requestId", UUID.randomUUID().toString());
+        JsonObject order = detail.getAsJsonObject("order");
+        request.add("id", order.get("overseas_order_id"));
+        request.add("revision", order.get("revision"));
+        var limited = new OverseasOrderService.Actor(actor.userId(), actor.name(), actor.locationId(),
+                actor.deviceId(), actor.deviceName(), Set.of(permissions), false);
+        return OverseasOrderService.execute(c, limited, request);
+    }
+
     private JsonObject draft()throws Exception {
         JsonObject line=new JsonObject();line.addProperty("description","Customer shoes");line.addProperty("quantity",2);line.addProperty("unit_price","1000");line.addProperty("usd_cost","0.01");line.addProperty("exchange_rate","1");
         line.addProperty("product_url","https://example.com/shoes");JsonArray lines=new JsonArray();lines.add(line);
@@ -89,6 +102,11 @@ class OverseasOrderDatabaseTest {
         for(String format:List.of(phone,phone.substring(4),"00"+phone.substring(1),phone.substring(0,4)+" "+phone.substring(4,7)+"-"+phone.substring(7))) {
             JsonObject match=OverseasOrderService.customerPhone(c,format);assertTrue(match.get("reserved").getAsBoolean());
             assertTrue(match.getAsJsonArray("customers").asList().stream().anyMatch(e->e.getAsJsonObject().get("customerId").getAsInt()==id));
+            JsonObject search=new JsonObject();search.addProperty("search",format);search.addProperty("filter","ALL");
+            assertTrue(execute("CUSTOMERS",null,search).getAsJsonArray("customers").asList().stream()
+                    .anyMatch(e->e.getAsJsonObject().get("customerId").getAsInt()==id));
+            assertTrue(execute("LIST",null,search).getAsJsonArray("rows").asList().stream()
+                    .anyMatch(e->e.getAsJsonObject().get("id").equals(o.get("overseas_order_id"))));
         }
         JsonObject input=o.deepCopy();input.remove("customer_id");JsonObject b=new JsonObject();b.add("order",input);
         assertThrows(SQLException.class,()->execute("SAVE",null,b));
@@ -128,6 +146,25 @@ class OverseasOrderDatabaseTest {
         assertThrows(IllegalArgumentException.class,()->execute("PAYMENT",d,payment("100")));
         b.addProperty("amount","101");assertThrows(IllegalArgumentException.class,()->OverseasOrderService.execute(c,actor,b));
     }
+    @Test void issuePaymentAndRefundPermissionsAreIndependent() throws Exception {
+        JsonObject draft = draft();
+        assertThrows(SecurityException.class, () -> actWith("ISSUE", draft, null,
+                "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_QUOTE"));
+        assertThrows(SecurityException.class, () -> actWith("ISSUE", draft, null, "OVERSEAS_ORDERS_ISSUE"));
+        JsonObject issued = actWith("ISSUE", draft, null, "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_ISSUE");
+        assertEquals("ISSUED", issued.getAsJsonObject("order").get("state").getAsString());
+
+        assertThrows(SecurityException.class, () -> actWith("PAYMENT", issued, payment("100"),
+                "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_ISSUE"));
+        JsonObject paid = actWith("PAYMENT", issued, payment("100"), "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_PAYMENT");
+        JsonObject refund = payment("100");
+        refund.addProperty("reason", "Test refund");
+        assertThrows(SecurityException.class, () -> actWith("REFUND", paid, refund,
+                "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_ADJUST", "OVERSEAS_ORDERS_PAYMENT"));
+        JsonObject refunded = actWith("REFUND", paid, refund, "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_REFUND");
+        assertEquals(0, refunded.getAsJsonObject("order").get("paid").getAsBigDecimal().signum());
+    }
+
     @Test void permissionStoreAndPaymentBoundariesAreServerEnforced()throws Exception {
         JsonObject d=issued();JsonObject b=payment("1");b.addProperty("action","PAYMENT");b.addProperty("requestId",UUID.randomUUID().toString());b.add("id",d.getAsJsonObject("order").get("overseas_order_id"));b.add("revision",d.getAsJsonObject("order").get("revision"));
         var viewer=new OverseasOrderService.Actor(actor.userId(),actor.name(),actor.locationId(),actor.deviceId(),actor.deviceName(),Set.of("OVERSEAS_ORDERS_VIEW"),false);
@@ -142,7 +179,7 @@ class OverseasOrderDatabaseTest {
         JsonObject d=issued();assertThrows(SQLException.class,()->execute("PAYMENT",d,payment("2101")));
         assertThrows(IllegalArgumentException.class,()->quantities(d,0,1,true));
         JsonObject paid=execute("PAYMENT",d,payment("100")),edit=new JsonObject();edit.add("order",paid.get("order").deepCopy());
-        var quoteOnly=new OverseasOrderService.Actor(actor.userId(),actor.name(),actor.locationId(),actor.deviceId(),actor.deviceName(),Set.of("OVERSEAS_ORDERS_QUOTE"),false);
+        var quoteOnly=new OverseasOrderService.Actor(actor.userId(),actor.name(),actor.locationId(),actor.deviceId(),actor.deviceName(),Set.of("OVERSEAS_ORDERS_VIEW","OVERSEAS_ORDERS_QUOTE"),false);
         edit.addProperty("action","SAVE");edit.addProperty("requestId",UUID.randomUUID().toString());edit.add("id",paid.getAsJsonObject("order").get("overseas_order_id"));edit.add("revision",paid.getAsJsonObject("order").get("revision"));
         assertThrows(SecurityException.class,()->OverseasOrderService.execute(c,quoteOnly,edit));
     }

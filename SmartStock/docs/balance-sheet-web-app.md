@@ -62,6 +62,13 @@ Changing an accounting payload after an uncertain save requires checking that
 save first. Queues are scoped to the signed-in employee and retained across
 session expiry; private screens close on expiry/revocation.
 
+Submission notes and both cash checkers are shared by employees with access to
+the same store, dates and matched drawers. A new sheet opens with its own draft.
+Each saved field updates independently, so employees can count different
+denominations at the same time. Use
+**Keep draft** to leave an unfinished entry and reopen it from **Captured entries**
+on the web or **Open drafts** on the desktop.
+
 Desktop captures are serialized off the Swing event thread and retained in the
 open window's retry queue. An unavailable journal blocks the associated financial
 save. Status labels distinguish saved input from unsent input. Do not close an
@@ -82,9 +89,9 @@ the role permission only; no browser account receives database/server credential
 
 Financial changes and their audit event commit in the same transaction.
 Retries check employee/device, request key and payload hash. Stale workspace or
-form revisions fail explicitly. Permission, active account, store membership,
-admin restrictions and drawer ownership are checked server-side. Draft captures
-do not overwrite another employee/device's form.
+entry revisions fail explicitly. Permission, active account, store membership,
+admin restrictions and drawer ownership are checked server-side. Resuming a shared
+entry uses its current revision and records the employee making each change.
 
 Event and snapshot tables reject update/delete/truncate, and ordinary server
 role grants exclude those operations. Snapshot descriptors reference deduplicated

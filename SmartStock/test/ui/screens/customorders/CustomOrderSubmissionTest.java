@@ -49,8 +49,9 @@ class CustomOrderSubmissionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings={"CUSTOMER_PHONE_IN_USE","CUSTOMER_NOT_FOUND","CUSTOM_ORDER_REJECTED","VALIDATION_ERROR"})
-    void rejectedOrderCanBeCorrectedToUseAnExistingAccount(String code)throws Exception {
+    @ValueSource(strings={"CUSTOMER_PHONE_IN_USE","CUSTOMER_NOT_FOUND","CUSTOM_ORDER_REJECTED","VALIDATION_ERROR",
+            "CREDIT_ON_HOLD","CUSTOM_ORDER_DEPOSIT_REQUIRED"})
+    void rejectedOrderCanBeCorrectedAndSubmittedAgain(String code)throws Exception {
         var state=new CustomOrderSubmission<String>();
         assertTrue(state.begin());
         String rejectedKey=state.key();
@@ -59,7 +60,7 @@ class CustomOrderSubmissionTest {
         assertTrue(state.failed(rejection));
         assertFalse(state.unresolved());
         assertNull(state.pending());
-        // Selecting the existing account now builds a fresh request, rather than retrying the rejected one.
+        // Correcting the order builds a fresh request with a new key.
         assertTrue(state.begin());
         assertNotEquals(rejectedKey,state.key());
         state.prepare(()->"Existing account 42");

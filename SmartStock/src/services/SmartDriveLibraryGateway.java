@@ -34,7 +34,7 @@ final class SmartDriveLibraryGateway {
     static JsonObject catalog(Set<Integer> stores,String kind)throws Exception {
         String origin=System.getenv("SMARTDRIVE_STUDIO_ORIGIN");
         if(origin==null || origin.isBlank()) { JsonObject off=new JsonObject();off.addProperty("enabled",false);return off; }
-        if(!Set.of("BADGE","BUSINESS_CARDS","LABELS","BILL_BOOKS").contains(kind)) throw new IllegalArgumentException("Invalid template category.");
+        if(!Set.of("BADGE","BUSINESS_CARDS","LABELS","BILL_BOOKS","SUBLIMATION").contains(kind)) throw new IllegalArgumentException("Invalid template category.");
         JsonObject body=new JsonObject();body.addProperty("kind",kind);
         var ids=new com.google.gson.JsonArray();stores.stream().sorted().forEach(id->ids.add(Integer.toString(id)));body.add("storeIds",ids);
         JsonObject result=send(body,"catalog",MAX_CATALOG_BYTES);

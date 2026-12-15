@@ -10,6 +10,7 @@ import services.EmailOutboxService;
 import ui.components.AppMenuBar;
 import ui.components.LoadingStatePanel;
 import ui.helpers.CachedUiLoader;
+import ui.helpers.LetterPrintDialog;
 import ui.helpers.SessionDataCache;
 import ui.helpers.UiTaskRunner;
 import ui.helpers.ResponsiveTask;
@@ -29,6 +30,7 @@ import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.print.PrinterException;
 import java.io.IOException;
 import java.util.List;
 
@@ -190,9 +192,19 @@ public class AccountPaymentReceiptPreview extends JFrame {
     private void printReceipt() {
         try {
             PrinterOption selected = (PrinterOption) printerBox.getSelectedItem();
-            AccountPaymentReceiptPrinter.printToPosPrinter(receiptData, selected == null ? null : selected.printer, getSelectedPrintFormat());
-            JOptionPane.showMessageDialog(this, "Receipt sent to " + (selected == null ? "the printer" : selected) + ".");
-        } catch (PrintException ex) {
+            HardwareSettingsManager.PosPrinter printer = selected == null ? null : selected.printer;
+            HardwareSettingsManager.PrintFormat format = getSelectedPrintFormat();
+            if (format == HardwareSettingsManager.PrintFormat.LETTER) {
+                var job = AccountPaymentReceiptPrinter.createLetterPrintJob(receiptData, receiptSettings);
+                var service = printer == null ? null : HardwareSettingsManager.findPrintService(printer.systemName());
+                if (service != null) job.setPrintService(service);
+                if (!LetterPrintDialog.print(this, job, AccountPaymentReceiptPrinter.letterPageFormat())) return;
+                JOptionPane.showMessageDialog(this, "Receipt sent to " + job.getPrintService().getName() + ".");
+            } else {
+                AccountPaymentReceiptPrinter.printToPosPrinter(receiptData, printer, format);
+                JOptionPane.showMessageDialog(this, "Receipt sent to " + (selected == null ? "the printer" : selected) + ".");
+            }
+        } catch (PrintException | PrinterException ex) {
             JOptionPane.showMessageDialog(
                     this,
                     "Failed to print receipt.\n\n" + ex.getMessage(),

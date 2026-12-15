@@ -1,0 +1,8 @@
+SmartStock 1.1.197
+- Save artwork and documents with a customer account and reuse files for custom orders.
+- Adjust customer profile and card photos separately while keeping the original image.
+- Manage employees in the Deckers workspace.
+- Issued quotations expire automatically after their valid-until date.
+- Includes updates to the balance sheet, device approval and Studio document handling.
+
+Update the store server first, then the registers.

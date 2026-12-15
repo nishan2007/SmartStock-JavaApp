@@ -249,7 +249,7 @@ public final class OverseasOrders extends JFrame {
         shipping.setText(s(order, "shipping")); notes.setText(s(order, "notes"));
         lineValues.clear(); for (JsonElement e : order.getAsJsonArray("lines")) lineValues.add(e.getAsJsonObject().deepCopy());
         savedDraft = draft().deepCopy(); editingIssued = false; itemBaseline = null; loading = false;
-        if ("DRAFT".equals(s(order, "state"))) showQuote(); else showOrder();
+        if ("DRAFT".equals(s(order, "state")) && permissions.contains("OVERSEAS_ORDERS_QUOTE")) showQuote(); else showOrder();
     }
     private void showOrder() {
         buttons.clear(); page = Page.DETAIL; renderLines();
@@ -313,12 +313,13 @@ public final class OverseasOrders extends JFrame {
     private JButton moreButton() {
         JButton b = button("More actions", () -> {}); b.setIcon(SalesTaskVisuals.icon("down", DeckersPalette.muted(), 12));
         b.addActionListener(e -> { if (working) return; JPopupMenu menu = new JPopupMenu();
-            menuItem(menu, "Edit quote", "QUOTE", () -> { editingIssued = true; showQuote(); });
+            menuItem(menu, "Edit quote", "QUOTE", () -> { editingIssued = "ISSUED".equals(s(order,"state")); showQuote(); });
+            if ("DRAFT".equals(s(order,"state"))) menuItem(menu, "Issue saved quote", "ISSUE", () -> finishSave(true));
             menuItem(menu, "Arrived at Deckers", "SHIP", () -> track("ARRIVED"));
             menuItem(menu, "Shipment quantities", "SHIP", () -> quantities(false));
             menuItem(menu, "Collect items", "COLLECT", () -> quantities(true));
             menuItem(menu, "Print slip / receipt", null, this::print);
-            menu.addSeparator(); menuItem(menu, "Refund payment", "ADJUST", () -> payment(true, false));
+            menu.addSeparator(); menuItem(menu, "Refund payment", "REFUND", () -> payment(true, false));
             menuItem(menu, "Cancel order", "ADJUST", () -> change("CANCEL", reason(), false)); menu.show(b, 0, b.getHeight()); }); return b;
     }
     private void menuItem(JPopupMenu menu, String title, String permission, Runnable action) {
@@ -338,7 +339,7 @@ public final class OverseasOrders extends JFrame {
         JPanel itemActions = row(20);itemActions.setBorder(new EmptyBorder(8,0,8,0));itemActions.setOpaque(true);itemActions.setBackground(DeckersPalette.tileFill(DeckersPalette.PURPLE)); itemActions.add(actionLink("Edit item","edit","QUOTE", () -> editLine(selectedLine()))); itemActions.add(actionLink("Remove","trash","QUOTE",this::removeLine)); itemActions.add(link("View screenshot", "image", this::preview)); itemActions.add(link("Product link", "external-link", this::openProductLink)); itemPanel.add(itemActions, BorderLayout.SOUTH);
         JPanel left = stack(22, section("Customer", customer), disclosure("Delivery & notes (optional)", delivery), section("Items", itemPanel,action("Add item","QUOTE",()->editLine(-1))));
         JPanel shippingRow = columns(label("Extra shipping (optional)", 15, false), shipping, .65, 8);
-        JPanel summary = stack(20, amountRow("Items", quoteItems, false), shippingRow, wrap("Item prices already include shipping.", 15), amountRow("Total", totals, true), wrap(editingIssued ? "Save your changes to update this quote." : "Issue this quote when ready. Payment is recorded separately at the register.", 16), primary(editingIssued ? "Save changes" : "Issue quote", "save", "QUOTE", editingIssued ? this::save : this::issue), action("Save draft", "QUOTE", this::save));
+        JPanel summary = stack(20, amountRow("Items", quoteItems, false), shippingRow, wrap("Item prices already include shipping.", 15), amountRow("Total", totals, true), wrap(editingIssued ? "Save your changes to update this quote." : "Issue this quote when ready. Payment is recorded separately at the register.", 16), primary(editingIssued ? "Save changes" : "Issue quote", "save", editingIssued ? "QUOTE" : "ISSUE", editingIssued ? this::save : this::issue), action("Save draft", "QUOTE", this::save));
         if (editingIssued) summary.getComponent(summary.getComponentCount() - 1).setVisible(false);
         JPanel right = panel(new BorderLayout()); right.add(section("Quote summary", summary), BorderLayout.CENTER);
         content.add(columns(left, right, .725, 22)); showPage(Page.QUOTE, content); updateTotals();

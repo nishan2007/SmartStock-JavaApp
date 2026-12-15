@@ -22,7 +22,7 @@ final class ImageFormattingToolbar extends JPanel {
         angle.addChangeListener(e->{if(!updating&&selection.get()!=null){rotatePicture.accept(normalized(((Number)angle.getValue()).doubleValue()));refresh();}});refresh();
     }
     private void turn(double degrees){var picture=selection.get();if(picture!=null&&rotatePicture!=null){rotatePicture.accept(normalized(picture.rotation()+degrees));refresh();}}
-    final JCheckBox locked=new JCheckBox("Lock aspect ratio",true);
+    final JToggleButton locked=new JToggleButton("",true);
     final JComboBox<String> units=new JComboBox<>(new String[]{"mm","inches"});
     private final Supplier<Picture> selection;private final Consumer<Size> apply;private Object key;private boolean updating;
     private double maximumMm=2000;
@@ -34,9 +34,25 @@ final class ImageFormattingToolbar extends JPanel {
         super(new FlowLayout(FlowLayout.LEFT,6,2));setOpaque(false);this.selection=selection;this.apply=apply;units.setSelectedIndex(1);units.setPreferredSize(new Dimension(92,40));
         add(new JLabel("Picture size"));add(new JLabel("Width"));add(width);add(new JLabel("Height"));add(height);add(units);add(locked);locked.setOpaque(false);
         for(var spinner:new JSpinner[]{width,height}){spinner.setPreferredSize(new Dimension(100,28));spinner.setEditor(new JSpinner.NumberEditor(spinner,"0.###"));}
-        locked.setToolTipText("Locked: changing either size adjusts the other to preserve this picture's current proportions.");
+        locked.setIcon(StudioVisuals.icon("unlock aspect ratio",19));
+        locked.setSelectedIcon(StudioVisuals.icon("lock aspect ratio",19));
+        locked.setPreferredSize(new Dimension(40,40));
+        locked.addItemListener(e -> describeLock());
+        describeLock();
         width.addChangeListener(e->resize(true));height.addChangeListener(e->resize(false));units.addActionListener(e->refresh());refresh();
         if(recolour!=null){JButton button=StudioWorkspaceShell.button("Recolour picture…",recolour);add(button);refresh();}
+    }
+
+    void setCropEditor(Runnable action) {
+        add(StudioWorkspaceShell.button("Crop picture…", action));
+        refresh();
+    }
+
+    private void describeLock() {
+        String state = locked.isSelected() ? "locked" : "unlocked";
+        locked.getAccessibleContext().setAccessibleName("Picture aspect ratio " + state);
+        locked.setToolTipText(locked.isSelected() ? "Aspect ratio locked. Click to resize width and height independently."
+                : "Aspect ratio unlocked. Click to preserve the picture’s proportions.");
     }
     void refresh(){Picture picture=selection.get();putClientProperty("studio.selection.available",picture!=null);updating=true;try{
         for(Component c:getComponents())c.setEnabled(picture!=null);if(picture==null)return;

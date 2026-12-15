@@ -208,6 +208,7 @@ public final class ScheduleExportService {
     }
 
     private static String exportShift(Assignment a) {
+        if (a.workingAtStore() != null) return "Working at " + a.workingAtStore();
         return a.shiftStartTime() == null || a.shiftEndTime() == null ? "Shift not assigned"
                 : shortTime(a.shiftStartTime()) + " – " + shortTime(a.shiftEndTime());
     }
@@ -329,8 +330,9 @@ public final class ScheduleExportService {
     }
 
     private static String lunchLine(Assignment assignment) {
+        if (assignment.workingAtStore() != null) return "";
         if (assignment.lunchStartTime() == null) return "Lunch not set";
-        return "Lunch " + shortTime(assignment.lunchStartTime());
+        return "Lunch " + shortTime(assignment.lunchStartTime()) + " – " + shortTime(assignment.lunchEndTime());
     }
 
     private static String shortTime(LocalTime time) {

@@ -25,6 +25,37 @@ exact standard release artifacts and checksums remain intact. The normal
 all-in-one installer also supports register setup. Neither build installs or
 updates the running store.
 
+### Faster Windows update releases
+
+From the repository root, use a checkout prepared for the release and an
+isolated Windows app fixture running the previous release:
+
+```powershell
+./SmartStock/tools/release-windows-update.ps1 -AcceptanceFixture C:/ReleaseFixtures/SmartStock -ArchiveDirectory D:/SmartStockReleases -Publish
+```
+
+The fixture is a disposable native SmartStock app directory containing
+`SmartStock.exe`, `app`, and `runtime`. Prepare it from a verified installation
+of the previous release. Keep its JAR, dependencies, and both launcher configs
+in sync. Each run copies the fixture and launches against a fresh Development
+profile. The fixture can be reused for retries of the same version.
+
+The script creates a unique run under `%LOCALAPPDATA%/SmartStock/release-runs`.
+Pass `-WorkRoot` to choose another fast local drive. Pinned DirectML downloads
+are reused from `%LOCALAPPDATA%/SmartStock/release-cache/directml`, with SHA-256
+checks on reuse. Maven packages and runs Java tests once while the browser
+tests run alongside it. With `-ArchiveDirectory`, the tool copies the accepted
+ZIP and model migration bridge with their sidecars to a new versioned directory
+after acceptance, then checks the copied files against the originals. Local
+artifacts and logs remain available under the run directory.
+
+With `-Publish`, the hosted catalogue check and exact ZIP upload and download
+verification run alongside the isolated Windows update, native launch, and
+rollback checks. The release row is created after both checks pass. A failed
+acceptance can leave a staged, unlisted ZIP. Omit `-Publish` for a local-only
+acceptance run. This workflow covers the Windows updater and desktop launch.
+Live server, store hardware, and platform-specific checks still apply.
+
 On macOS, run `bash SmartStock/tools/package-macos-release.sh`. Inspect the app
 bundle, update ZIP, and DMG. Build/install validation must take place on macOS;
 a Windows build or Bash syntax check does not validate a Mac release. If signing
@@ -50,6 +81,12 @@ When testing an Inno Setup updater with an isolated `/DIR`, preserve and restore
 the existing desktop and Start Menu shortcuts and verify their targets afterward.
 `/NOICONS` does not prevent every existing shortcut from being refreshed to the
 isolated path. Keep the live application files and service configuration untouched.
+
+An elevated Windows install in Program Files also provisions `SmartStockDeviceAutoLaunch`.
+In **Admin → Device Management**, select an approved Windows device, enable **Open SmartStock at Windows sign-in and 7:00 AM**, and save its access settings.
+The option starts off. The task runs at Windows sign-in and at 7:00 AM local computer time in an interactive Windows session.
+Each run checks the current device permission with the store server before opening Welcome.
+For installed acceptance, verify both triggers with an approved standard Windows user, then disable and block the device and confirm scheduled launches leave Welcome closed.
 
 ## Publish models separately
 

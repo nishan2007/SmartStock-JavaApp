@@ -52,7 +52,14 @@ class ServerSupabaseMigrationRunnerTest {
 
     @Test
     void v1ManifestContainsOnlyTheCanonicalBaselineAndImmutablePostV1Chain() {
-        assertEquals(48, ServerSupabaseMigrationRunner.migrationResources().size());
+        assertEquals(53, ServerSupabaseMigrationRunner.migrationResources().size());
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains(
+                "database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql"));
+        assertFalse(ServerSupabaseMigrationRunner.migrationResources().contains(
+                "database/migrations/v1_after/20261209140000_studio_image_gen.sql"));
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261202130000_device_auto_launch.sql"));
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261202120000_display_power_schedule.sql"));
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261125180100_customer_order_history_snapshot_cloud.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261123120000_product_tags.sql"));
@@ -64,6 +71,7 @@ class ServerSupabaseMigrationRunnerTest {
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261030120000_display_devices.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261025160100_balance_sheet_history_permission.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261025120100_sales_task_permissions.sql"));
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261201120000_order_workflow_permissions.sql"));
         assertFalse(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261025120000_sales_tasks.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261022180000_custom_order_inventory_products.sql"));
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261021190100_loyalty_refund_metadata_cloud.sql"));

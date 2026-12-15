@@ -1,0 +1,7 @@
+SmartStock 1.1.201
+- The Windows updater checks that the background task and SmartStock server processes have stopped before replacing files.
+- If another program holds the server folder open, the updater can replace the application JAR when every installed library matches the download.
+- Recovery avoids a second attempt to replace an unchanged, locked service folder.
+- Includes the Custom Order Spoils photo and Record spoil fix from 1.1.200.
+
+Update the store server first, then the registers. Reload the Deckers workspace after the server restarts.

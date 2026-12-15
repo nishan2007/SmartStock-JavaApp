@@ -18,6 +18,12 @@ The footer reports progress, an up-to-date result, or the failure and any requir
 Overflowing lanes scroll automatically after 15 seconds without pointer interaction, pause at the bottom for four seconds, and restart.
 Closing the window stops refresh and scrolling. OS startup is configured separately.
 
+In **Company Preferences → Display Schedule**, set the daily on and off times for the selected store.
+Each store defaults to `07:00` on and `17:30` off in the store's time zone. Enter times in 24-hour format.
+Paired Windows displays receive changes with the next successful queue refresh. After receiving a schedule, a display continues following it during a network outage.
+The schedule controls all monitors attached to the Windows session. Leave SmartStock Display Mode running and the computer powered on.
+SmartStock keeps the computer awake and continues refreshing the queue with the monitors off. A keyboard or mouse can wake the monitors early.
+
 The server must run this version before pairing a Display device. Local/cloud schema contracts and the ordered migration include DISPLAY.
 Display credentials authorize only their store queue, images referenced by that queue, and device credential maintenance.
 No PostgreSQL or Supabase credentials are provisioned to the display.
@@ -25,6 +31,7 @@ No PostgreSQL or Supabase credentials are provisioned to the display.
 Manual acceptance: on an installed Windows app, pair and approve a screen, restart without login, toggle fullscreen on each monitor,
 check long/empty queues and pointer pauses, disconnect/reconnect the LAN, block the device and verify data clears, then close the app.
 Repeat fullscreen checks on macOS. No live-store installation or service changes are part of implementation validation.
+On Windows, set off and on times a few minutes apart for a test store and confirm that its paired monitors go into standby and wake to the refreshed queue. Check that a display paired to a different store keeps its own times. Reopen Display Mode and confirm it loads the saved store schedule.
 
 Display mode checks updates at startup and hourly. On Windows, run the new standard installer once as administrator to register the protected `SmartStockDisplayUpdates` maintenance task. Later automatic updates run without UAC: the SYSTEM task downloads only the official selected Windows installer, verifies its size and SHA-256 against the HTTPS portal manifest, rejects downgrades, then installs silently. The interactive user's separate watcher reopens SmartStock after completion or failure. Registers and servers retain their existing update behavior.
 

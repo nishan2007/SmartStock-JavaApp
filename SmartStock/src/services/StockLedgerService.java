@@ -25,7 +25,7 @@ final class StockLedgerService {
         if(!List.of("Company Use","Donation").contains(category)) throw invalid("Choose Company Use or Donation.");
         byte[] signature=validateSignature(required(body,"signaturePngBase64",400000));
         UUID id = postExpense(c, type, item, qty, category, description, reason, device, user, name,
-                location, signature, null, null).id();
+                location, signature, null, null, null, null).id();
         return Map.of("entryId", id.toString());
     }
 
@@ -99,17 +99,56 @@ final class StockLedgerService {
                 id = Math.toIntExact(item.customItemId());
             }
             ExpensePosting posting = postExpense(c, type, id, line.getValue(), "Company Use",
-                    account, "Company use at checkout", device, user, name, location, signature, checkoutId, representative);
+                    account, "Company use at checkout", device, user, name, location, signature, checkoutId, representative, null, null);
             total = total.add(posting.value());
         }
         return Map.of("checkoutId", checkoutId.toString(), "accountName", account, "total", total);
     }
 
+    static Map<String,Object> postFromWorkspace(Connection c, JsonObject body, UUID device, int user,
+                                                String name, int location, UUID entryId) throws Exception {
+        LanInventoryService.requirePermission(c,user,"RECORD_STOCK_EXPENSE");
+        String type = required(body,"itemType",40);
+        int item = integer(body,"itemId"), qty = integer(body,"quantity"), expected = integer(body,"expectedStock");
+        if (item <= 0 || qty < 1 || qty > 1_000_000 || expected < qty) throw invalid("Enter a valid inventory quantity.");
+        String reason = required(body,"reason",2000);
+        byte[] signature = validateSignature(required(body,"signaturePngBase64",400000));
+        // Serialize duplicate submissions before looking for the persisted ledger entry.
+        try (var lock = c.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
+            lock.setLong(1,entryId.getMostSignificantBits());
+            lock.execute();
+        }
+        try (var p = c.prepareStatement("""
+                SELECT item_type,item_id,quantity,system_quantity,reason,signature_png
+                FROM stock_ledger_entries WHERE entry_id=? AND location_id=? AND user_id=? AND device_id=?
+                """)) {
+            p.setObject(1,entryId);
+            p.setInt(2,location);
+            p.setInt(3,user);
+            p.setObject(4,device);
+            try (var r = p.executeQuery()) {
+                if (r.next()) {
+                    if (!type.equals(r.getString(1)) || item != r.getInt(2) || qty != r.getInt(3)
+                            || expected != r.getInt(4) || !reason.equals(r.getString(5))
+                            || !Arrays.equals(signature,r.getBytes(6)))
+                        throw new LanInventoryService.RuleViolation(409,"RETRY_KEY_USED","This retry key belongs to a different inventory expense.");
+                    return Map.of("entryId",entryId.toString(),"remaining",expected-qty);
+                }
+            }
+        }
+        StorefrontService.lock(c,location);
+        postExpense(c,type,item,qty,"Company Use",expenseAccountName(c,location),reason,device,user,name,
+                location,signature,entryId,name,expected,entryId);
+        return Map.of("entryId",entryId.toString(),"remaining",expected-qty);
+    }
+
     private static ExpensePosting postExpense(Connection c, String type, int item, int qty, String category,
                                                String description, String reason, UUID device, int user, String name,
                                                int location, byte[] signature, UUID checkoutId,
-                                               String representative) throws Exception {
+                                               String representative, Integer expectedStock, UUID entryId) throws Exception {
         var stock = LanInventoryService.lockStock(c, type, item, location);
+        if (expectedStock != null && expectedStock != stock.currentStock())
+            throw new LanInventoryService.RuleViolation(409,"STOCK_CHANGED","Stock changed at this store. Find the item again and review the current quantity.");
         if (stock.currentStock() < qty) throw invalid("There is not enough stock for " + stock.name() + ".");
         if (checkoutId != null && "PRODUCT".equals(type)) {
             try {
@@ -120,7 +159,7 @@ final class StockLedgerService {
         }
         BigDecimal[] price = prices(c, stock);
         UUID id = insert(c, stock, "EXPENSE", qty, stock.currentStock() - qty, category, description, reason,
-                user, name, device, location, null, signature, null, price);
+                user, name, device, location, null, signature, null, price, entryId);
         if (checkoutId != null) {
             try (var ps = c.prepareStatement("""
                     UPDATE stock_ledger_entries SET expense_checkout_id=?,representative_name=? WHERE entry_id=?
@@ -152,8 +191,15 @@ final class StockLedgerService {
     private static UUID insert(Connection c,LanInventoryService.LockedStock stock,String kind,int qty,int counted,String category,
                                String description,String reason,int user,String name,UUID device,int location,String receive,
                                byte[] signature,UUID reversal,BigDecimal[] originalPrices) throws Exception {
+        return insert(c,stock,kind,qty,counted,category,description,reason,user,name,device,location,receive,
+                signature,reversal,originalPrices,null);
+    }
+
+    private static UUID insert(Connection c,LanInventoryService.LockedStock stock,String kind,int qty,int counted,String category,
+                               String description,String reason,int user,String name,UUID device,int location,String receive,
+                               byte[] signature,UUID reversal,BigDecimal[] originalPrices,UUID entryId) throws Exception {
         BigDecimal[] prices=originalPrices==null?prices(c,stock):originalPrices;
-        UUID id=UUID.randomUUID();
+        UUID id=entryId==null?UUID.randomUUID():entryId;
         try(var p=c.prepareStatement("""
                 INSERT INTO stock_ledger_entries(entry_id,location_id,ledger_type,item_type,item_id,item_name,quantity,
                 system_quantity,counted_quantity,selling_price,unit_cost,category,description,reason,user_id,user_name,

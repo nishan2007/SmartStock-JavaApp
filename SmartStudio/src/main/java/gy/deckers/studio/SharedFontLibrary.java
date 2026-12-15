@@ -10,6 +10,8 @@ import javax.swing.*;
 
 /** Verified server font snapshots, retained for offline editing. */
 final class SharedFontLibrary {
+    private static volatile java.util.List<Path> documentFonts=java.util.List.of();
+    static java.util.List<Path> documentFonts(){return documentFonts;}
     interface Transport {JsonObject call(JsonObject request)throws Exception;}
     private final Path root;private final Transport transport;
     private java.util.function.BooleanSupplier active=()->true;
@@ -20,6 +22,9 @@ final class SharedFontLibrary {
     private int activate(JsonObject catalog)throws Exception{
         var fonts=new ArrayList<Font>();for(var value:catalog.getAsJsonArray("fonts")){var row=value.getAsJsonObject();byte[] bytes=Files.readAllBytes(root.resolve(hash(row)+".font"));verify(row,bytes);fonts.addAll(Arrays.asList(StudioFontLibrary.validate(bytes)));}
         if(!active.getAsBoolean())throw new java.io.IOException("Font session changed.");
+        var paths=new ArrayList<Path>();
+        for(var value:catalog.getAsJsonArray("fonts"))paths.add(root.resolve(hash(value.getAsJsonObject())+".font").toAbsolutePath());
+        documentFonts=java.util.List.copyOf(paths);
         PublicationFonts.sharedFonts(fonts);return fonts.size();
     }
     private static String hash(JsonObject row){String hash=row.get("sha256").getAsString();if(!hash.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid shared font hash.");return hash;}
@@ -52,7 +57,7 @@ final class SharedFontLibrary {
     private static javax.swing.Timer timer;
     private static volatile long generation;
     static void start(boolean offline){stop();long session=generation;SharedFontLibrary library=current();library.active=()->generation==session;var busy=new java.util.concurrent.atomic.AtomicBoolean();Runnable update=()->{if(!busy.compareAndSet(false,true))return;background(null,()->{try{try{library.cached();}catch(Exception ignored){}if(!offline&&library.active.getAsBoolean()){library.sync();if(library.importPending(Path.of(System.getProperty("user.home"),"font-import-pending"))>0)library.sync();}}finally{busy.set(false);}return null;});};update.run();if(!offline){timer=new javax.swing.Timer(60000,e->update.run());timer.start();}}
-    static void stop(){generation++;if(timer!=null){timer.stop();timer=null;}PublicationFonts.sharedFonts(java.util.List.of());}
+    static void stop(){generation++;if(timer!=null){timer.stop();timer=null;}documentFonts=java.util.List.of();PublicationFonts.sharedFonts(java.util.List.of());}
     static void show(Component owner){SharedFontLibrary library=current();JPanel panel=new JPanel(new BorderLayout(8,8));JLabel status=new JLabel("Fonts are shared through this store server and cached for offline use.");panel.add(status,BorderLayout.NORTH);JTextArea names=new JTextArea(18,55);names.setEditable(false);names.setText(library.sharedNames());panel.add(new JScrollPane(names));JPanel buttons=new JPanel();JButton sync=new JButton("Sync now"),add=new JButton("Add font files…");ui.design.DeckersSwing.styleUtilityButton(sync,ui.design.DeckersPalette.PURPLE);ui.design.DeckersSwing.styleUtilityButton(add,ui.design.DeckersPalette.PURPLE);buttons.add(sync);buttons.add(add);JButton batch=new JButton("Import downloaded batch");ui.design.DeckersSwing.styleUtilityButton(batch,ui.design.DeckersPalette.PURPLE);batch.addActionListener(e->background(owner,()->{int count=library.importPending(Path.of(System.getProperty("user.home"),"font-import-pending"));library.sync();SwingUtilities.invokeLater(()->{names.setText(library.sharedNames());status.setText(count+" downloaded font files imported and verified.");owner.repaint();});return null;}));buttons.add(batch);JButton notices=new JButton("Font notices…");ui.design.DeckersSwing.styleUtilityButton(notices,ui.design.DeckersPalette.PURPLE);notices.addActionListener(e->background(owner,()->{var catalog=JsonParser.parseString(Files.readString(library.root.resolve("catalog.json")));String text=new GsonBuilder().setPrettyPrinting().create().toJson(catalog);SwingUtilities.invokeLater(()->{JTextArea details=new JTextArea(text,22,70);details.setEditable(false);details.setCaretPosition(0);JOptionPane.showMessageDialog(owner,new JScrollPane(details),"Shared font notices",JOptionPane.PLAIN_MESSAGE);});return null;}));buttons.add(notices);panel.add(buttons,BorderLayout.SOUTH);
         Runnable refresh=()->background(owner,()->{int count=library.sync();SwingUtilities.invokeLater(()->{names.setText(library.sharedNames());status.setText(count+" shared font faces verified. Administrators can add fonts.");owner.repaint();});return null;});sync.addActionListener(e->refresh.run());add.addActionListener(e->{JFileChooser chooser=new JFileChooser();chooser.setMultiSelectionEnabled(true);chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Font files (TTF, OTF, TTC)","ttf","otf","ttc"));if(chooser.showOpenDialog(owner)!=JFileChooser.APPROVE_OPTION)return;background(owner,()->{for(var file:chooser.getSelectedFiles())library.add(file.toPath());refresh.run();return null;});});JOptionPane.showMessageDialog(owner,panel,"Shared fonts",JOptionPane.PLAIN_MESSAGE);
     }

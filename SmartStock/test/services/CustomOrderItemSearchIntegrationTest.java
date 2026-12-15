@@ -31,12 +31,15 @@ class CustomOrderItemSearchIntegrationTest {
                 var blue=ServerCustomOrderDataService.searchCustomItems(c,"large blue shirt");
                 assertEquals(1,blue.size());
                 assertEquals(12L,blue.get(0).customVariantId());
+                assertFalse(blue.get(0).exactCode());
                 assertEquals("blue.png",blue.get(0).imageUrl());
                 assertTrue(blue.get(0).label().contains("Blue"));
                 assertTrue(blue.get(0).label().contains("Large"));
                 assertTrue(blue.get(0).label().contains("BLUE-L"));
                 var barcode=ServerCustomOrderDataService.searchCustomItems(c,"123456789");
                 assertEquals(1,barcode.size());
+                assertTrue(barcode.get(0).exactCode());
+                assertTrue(ServerCustomOrderDataService.searchCustomItems(c,"blue-l").get(0).exactCode());
                 assertEquals(11L,barcode.get(0).customVariantId());
                 assertEquals("parent.png",barcode.get(0).imageUrl());
                 assertEquals(11L,ServerCustomOrderDataService.lookupCustomItem(c,"123456789").customVariantId());

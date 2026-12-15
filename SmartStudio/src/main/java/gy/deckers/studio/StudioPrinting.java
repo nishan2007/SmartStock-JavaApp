@@ -1,6 +1,8 @@
 package gy.deckers.studio;
 
 import javax.swing.*;
+import javax.print.attribute.PrintRequestAttributeSet;
+import javax.print.attribute.standard.Destination;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.print.*;
@@ -22,12 +24,8 @@ final class StudioPrinting {
                 width = image.getWidth() * scale;
                 height = image.getHeight() * scale;
             }
-            boolean rotate = actualSize
-                    && (width > page.getImageableWidth() + .5 || height > page.getImageableHeight() + .5)
-                    && height <= page.getImageableWidth() + .5 && width <= page.getImageableHeight() + .5;
+            boolean rotate = actualSize && rotateToFit(width,height,page);
             double occupiedWidth = rotate ? height : width, occupiedHeight = rotate ? width : height;
-            if (occupiedWidth > page.getImageableWidth() + .5 || occupiedHeight > page.getImageableHeight() + .5)
-                throw new PrinterException("The badge does not fit the printable area. Choose larger paper or change the printer orientation/margins.");
             Graphics2D draw = (Graphics2D) graphics.create();
             try {
                 draw.translate(page.getImageableX() + (page.getImageableWidth() - occupiedWidth) / 2,
@@ -45,23 +43,24 @@ final class StudioPrinting {
         };
     }
 
-    static void print(Component owner, BufferedImage image, String title, double widthPoints,
-                      double heightPoints, Consumer<String> status) {
-        print(owner,image,null,title,widthPoints,heightPoints,status);
+    static boolean rotateToFit(double width,double height,PageFormat page) throws PrinterException {
+        double availableWidth=page.getImageableWidth()+.5, availableHeight=page.getImageableHeight()+.5;
+        if(width<=availableWidth&&height<=availableHeight)return false;
+        if(height<=availableWidth&&width<=availableHeight)return true;
+        throw new PrinterException("The badge does not fit the printable area. Choose larger paper or change the printer orientation/margins.");
     }
 
-    static void print(Component owner, BufferedImage image, BufferedImage back, String title, double widthPoints,
+    static void print(Component owner, BufferedImage image, String title, double widthPoints,
                       double heightPoints, Consumer<String> status) {
-        print(owner,image,back,title,widthPoints,heightPoints,status,()->{});
+        print(owner,image,null,false,title,widthPoints,heightPoints,status,()->{},()->{});
     }
-    static void print(Component owner,BufferedImage image,BufferedImage back,String title,double widthPoints,double heightPoints,Consumer<String> status,Runnable accepted) {
-        print(owner,image,back,title,widthPoints,heightPoints,status,accepted,()->{});
-    }
-    static void print(Component owner,BufferedImage image,BufferedImage back,String title,double widthPoints,double heightPoints,Consumer<String> status,Runnable accepted,Runnable sent) {
+
+    static void print(Component owner, BufferedImage image, BufferedImage back, boolean manualFlip, String title,
+                      double widthPoints, double heightPoints, Consumer<String> status, Runnable accepted, Runnable sent) {
         if(printing)throw new IllegalStateException("Wait for the current print job before starting another card.");
         prepare(owner,status,()->{
             PrinterJob job = PrinterJob.getPrinterJob();
-            job.setJobName(title);
+            job.setJobName(back == null || manualFlip ? title : title + " — front");
             javax.print.attribute.PrintRequestAttributeSet settings = new javax.print.attribute.HashPrintRequestAttributeSet();
             // Keep the selected printer's paper and tray defaults.
             settings.add(javax.print.attribute.standard.Sides.ONE_SIDED);
@@ -69,11 +68,23 @@ final class StudioPrinting {
             if (!job.printDialog(settings)) return null;
             PrintMargins.apply(job,settings);
             if(back!=null) {
-                settings.add(new javax.print.attribute.standard.Copies(1));
+                if (manualFlip) settings.add(new javax.print.attribute.standard.Copies(1));
+                else if (settings.get(Destination.class) != null) {
+                    throw new PrinterException("Choose a printer for separate front and back jobs. Use Export PDF to save both sides to a file.");
+                }
                 settings.add(javax.print.attribute.standard.Sides.ONE_SIDED);
             }
-            job.setPrintable(printable(image, widthPoints, heightPoints), job.getPageFormat(settings));
-            return ()->send(owner,job,settings,title,back,widthPoints,heightPoints,status,sent,accepted);
+            PageFormat actual=job.getPageFormat(settings);
+            if(widthPoints>0&&heightPoints>0)rotateToFit(widthPoints,heightPoints,actual);
+            job.setPrintable(printable(image, widthPoints, heightPoints),actual);
+            Printable backPage = back == null ? null : printable(back, widthPoints, heightPoints);
+            var media=widthPoints>0&&heightPoints>0?null:PrintCheck.imageMedia(image,actual);
+            return () -> {
+                if(media!=null&&!media.warnings().isEmpty()&&!PrintCheck.review(owner,"Continue to printer…",()->media)){
+                    printing=false;status.accept("Printing cancelled.");return;
+                }
+                send(owner,job,settings,title,backPage,manualFlip,status,sent,accepted);
+            };
         });
     }
 
@@ -81,6 +92,12 @@ final class StudioPrinting {
         printPassport(owner,printable,status,()->{});
     }
     static void printPassport(Component owner, Printable printable, Consumer<String> status,Runnable sent) {
+        printPassport(owner,printable,status,sent,page->{});
+    }
+
+    @FunctionalInterface interface CheckPage {void check(PageFormat page) throws PrinterException;}
+
+    static void printPassport(Component owner, Printable printable, Consumer<String> status,Runnable sent,CheckPage check) {
         if(printing)throw new IllegalStateException("Wait for the current print job to finish.");
         prepare(owner,status,()->{
             PrinterJob job=PrinterJob.getPrinterJob();job.setJobName("Passport photos — 4 × 6");
@@ -93,8 +110,10 @@ final class StudioPrinting {
             if(!job.printDialog(settings))return null;
             // Discard inherited application margins, then ask the selected driver for its hardware area.
             PrintMargins.apply(job,settings);
-            job.setPrintable(printable,job.getPageFormat(settings));
-            return ()->send(owner,job,settings,"Passport photos",null,0,0,status,sent);
+            PageFormat actual=job.getPageFormat(settings);
+            check.check(actual);
+            job.setPrintable(printable,actual);
+            return () -> send(owner, job, settings, "Passport photos", null, false, status, sent, () -> {});
         });
     }
 
@@ -140,23 +159,36 @@ final class StudioPrinting {
         return service==null?PASSPORT_PAPER:null;
     }
 
-    private static void send(Component owner, PrinterJob job, javax.print.attribute.PrintRequestAttributeSet settings,
-                             String title, BufferedImage back, double widthPoints, double heightPoints, Consumer<String> status) {
-        send(owner,job,settings,title,back,widthPoints,heightPoints,status,()->{});
+    static void printJobs(PrinterJob job, PrintRequestAttributeSet settings, String title,
+                          Printable separateBack, Runnable beforePrint) throws PrinterException {
+        beforePrint.run();
+        job.print(settings);
+        if (separateBack == null) return;
+        try {
+            job.setJobName(title + " — back");
+            job.setPrintable(separateBack, job.getPageFormat(settings));
+            job.print(settings);
+        } catch (PrinterException | RuntimeException ex) {
+            var failure = new PrinterException("The front job was sent. The back job failed. " + ex.getMessage());
+            failure.initCause(ex);
+            throw failure;
+        }
     }
-    private static void send(Component owner, PrinterJob job, javax.print.attribute.PrintRequestAttributeSet settings,
-                             String title, BufferedImage back, double widthPoints, double heightPoints, Consumer<String> status,Runnable sent) {
-        send(owner,job,settings,title,back,widthPoints,heightPoints,status,sent,()->{});
-    }
-    private static void send(Component owner, PrinterJob job, javax.print.attribute.PrintRequestAttributeSet settings,
-                             String title, BufferedImage back, double widthPoints, double heightPoints, Consumer<String> status,Runnable sent,Runnable beforePrint) {
+
+    private static void send(Component owner, PrinterJob job, PrintRequestAttributeSet settings,
+                             String title, Printable back, boolean manualFlip, Consumer<String> status,
+                             Runnable sent, Runnable beforePrint) {
         status.accept("Sending to printer…");
         new SwingWorker<Void, Void>() {
-            protected Void doInBackground() throws PrinterException { beforePrint.run();job.print(settings); return null; }
+            protected Void doInBackground() throws PrinterException {
+                printJobs(job, settings, title, manualFlip ? null : back, beforePrint);
+                return null;
+            }
             protected void done() {
                 try {
-                    get(); status.accept("Print job sent: " + title);
-                    if(back!=null) {
+                    get();
+                    status.accept(back != null && !manualFlip ? "Front and back jobs sent: " + title : "Print job sent: " + title);
+                    if(back != null && manualFlip) {
                         int answer=JOptionPane.showOptionDialog(owner,
                                 "The front job has been sent. Wait until the front has physically printed and the card has ejected.\n"
                                 +"Flip the same card and reinsert it using the Magicard 300 hand-feed slot.\n"
@@ -166,8 +198,8 @@ final class StudioPrinting {
                                 null,new String[]{"Print back","Cancel"},"Cancel");
                         if(answer==0) {
                             job.setJobName(title+" — back");
-                            job.setPrintable(printable(back,widthPoints,heightPoints),job.getPageFormat(settings));
-                            send(owner,job,settings,title+" — back",null,widthPoints,heightPoints,status,sent);
+                            job.setPrintable(back,job.getPageFormat(settings));
+                            send(owner, job, settings, title + " — back", null, false, status, sent, () -> {});
                         } else {printing=false;status.accept("Back printing cancelled. The front job was already sent.");}
                     } else {printing=false;sent.run();}
                 }

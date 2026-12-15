@@ -1,7 +1,7 @@
-# Banners workspace
+# Large Format Printing workspace
 
-Choose **Banners** from SmartStudio's workspace chooser. **New banner** accepts
-width and height in FT, IN, CM or MM. Geometry is stored in millimetres. Use
+Choose **Large Format Printing** from SmartStudio's workspace chooser.
+**New banner** accepts width and height in FT, IN, CM or MM. Geometry is stored in millimetres. Use
 **Template size** to resize an existing design, optionally scaling artwork.
 Sizes must be positive and finite, up to 1,000,000 mm per side.
 
@@ -43,9 +43,9 @@ be rebuilt by reopening the saved templates.
 
 **Save**, Ctrl+S and **Save to template library** use the separate local
 `template-library/banners` folder. **Export template file** writes a portable
-.sspub to a chosen location. These large-template limits are local to Banners;
-server-shared card/label libraries retain their existing limits. Older Studio
-versions cannot open templates beyond their old size limits.
+.sspub to a chosen location. Large Format Printing applies these limits to its
+local templates. Server-shared card and label libraries use their own limits.
+Older Studio versions cannot open templates beyond their old size limits.
 
 Allow disk space for the saved template, its cached source assets and temporary
 save/export files. Saving over an existing 5 GiB template may require roughly
@@ -77,7 +77,7 @@ is required. Studio uses the native print dialog to retain the driver's temporar
 custom size. If Java's media list reports a default sheet instead of the temporary
 custom size, Studio reads the native print job's page dimensions and removes
 stale standard-media attributes. Paper that is genuinely too small is rejected.
-Roll width, maximum job length, tiling, finishing, colour profiles and printer
+Roll width, maximum job length, driver-side tiling, finishing, colour profiles and printer
 margins remain printer/RIP-specific physical acceptance steps.
 
 Windows banner jobs retain the native driver's resolution rather than replaying
@@ -87,6 +87,27 @@ banner jobs also record page dimensions and raster transforms locally; use
 **Copy print details** after sending a job when investigating driver scaling.
 The 44 x 72 inch regression checks all four corners through banded rendering;
 GP-4600S driver preview and physical output still require device verification.
+
+## Divide and Print
+
+In **Print Setup**, choose **Divide and Print…** to split a design across
+Letter, Legal, Ledger / Tabloid, or custom sheets in portrait or landscape.
+The grid shows the finished size, rows, columns, and sheet count. Use the
+sheet selector to inspect individual sections. You can tile the current
+design page or all printable pages.
+
+Use **Overlap** to repeat a strip of artwork at each seam. The default is
+¼ inch. Trim the leading margin off the next sheet, align its artwork to the
+preceding sheet's seam, and tape the repeated strip behind the join.
+**Edge-to-edge sections** omit repeated artwork. Trim the paper margins to
+bring those sections together. Optional trim marks and sheet labels print
+outside the artwork.
+
+**Printer setup…** updates the grid using the selected printer's printable
+area and shows the final layout before sending the sheets single-sided.
+**Save tiled PDF…** uses the PDF margin you enter and saves one page per sheet.
+In your PDF viewer, print these pages at **Actual size / 100%**. Choose a PDF
+margin that fits the destination printer and verify the first sheet with a ruler.
 
 ## Verification
 

@@ -43,7 +43,8 @@ final class LanCustomerAccountService {
                   COALESCE(ca.whatsapp_opt_in,FALSE),COALESCE(ca.whatsapp_consent_phone,''),COALESCE(ca.require_charge_authorization,FALSE),
                   COALESCE(ca.sales_discount_enabled,FALSE),COALESCE(ca.sales_discount_percent,0),
                   COALESCE(ca.invoice_discount_enabled,FALSE),COALESCE(ca.invoice_discount_percent,0),
-                  COALESCE(ca.custom_order_discount_enabled,FALSE),COALESCE(ca.custom_order_discount_percent,0),ca.custom_order_deposit_exempt,COALESCE(ca.additional_phone_1,''),COALESCE(ca.additional_phone_2,''),COALESCE(ca.phone_label,''),COALESCE(ca.additional_phone_1_label,''),COALESCE(ca.additional_phone_2_label,'')
+                  COALESCE(ca.custom_order_discount_enabled,FALSE),COALESCE(ca.custom_order_discount_percent,0),ca.custom_order_deposit_exempt,COALESCE(ca.additional_phone_1,''),COALESCE(ca.additional_phone_2,''),COALESCE(ca.phone_label,''),COALESCE(ca.additional_phone_1_label,''),COALESCE(ca.additional_phone_2_label,''),
+                  COALESCE((SELECT h.credit_on_hold FROM customer_credit_holds h WHERE h.customer_uuid=ca.sync_uuid),FALSE)
                 FROM customer_accounts ca LEFT JOIN customer_types ct ON ct.customer_type_id=ca.customer_type_id
                 WHERE NOT EXISTS(SELECT 1 FROM customer_account_merges m WHERE m.source_customer_id=ca.customer_id)
                   AND (ca.internal_expense_location_id IS NULL OR ca.internal_expense_location_id=?)
@@ -76,11 +77,26 @@ final class LanCustomerAccountService {
                   COALESCE(ca.whatsapp_opt_in,FALSE),COALESCE(ca.whatsapp_consent_phone,''),COALESCE(ca.require_charge_authorization,FALSE),
                   COALESCE(ca.sales_discount_enabled,FALSE),COALESCE(ca.sales_discount_percent,0),
                   COALESCE(ca.invoice_discount_enabled,FALSE),COALESCE(ca.invoice_discount_percent,0),
-                  COALESCE(ca.custom_order_discount_enabled,FALSE),COALESCE(ca.custom_order_discount_percent,0),ca.custom_order_deposit_exempt,COALESCE(ca.additional_phone_1,''),COALESCE(ca.additional_phone_2,''),COALESCE(ca.phone_label,''),COALESCE(ca.additional_phone_1_label,''),COALESCE(ca.additional_phone_2_label,'')
+                  COALESCE(ca.custom_order_discount_enabled,FALSE),COALESCE(ca.custom_order_discount_percent,0),ca.custom_order_deposit_exempt,COALESCE(ca.additional_phone_1,''),COALESCE(ca.additional_phone_2,''),COALESCE(ca.phone_label,''),COALESCE(ca.additional_phone_1_label,''),COALESCE(ca.additional_phone_2_label,''),
+                  COALESCE((SELECT h.credit_on_hold FROM customer_credit_holds h WHERE h.customer_uuid=ca.sync_uuid),FALSE)
                 FROM customer_accounts ca LEFT JOIN customer_types ct ON ct.customer_type_id=ca.customer_type_id
                 WHERE ca.customer_id=?
                 """)){ps.setInt(1,customerId);try(ResultSet rs=ps.executeQuery()){
             if(!rs.next())throw rule(404,"CUSTOMER_NOT_FOUND","Customer account was not found.");return withMinutes(c,account(rs));}}
+    }
+
+    static Map<String,Object> setCreditHold(Connection c, int customerId, boolean held, UUID deviceId,
+                                             int userId, int locationId) throws Exception {
+        require(c, userId, "CUSTOMER_ACCOUNTS");
+        require(c, userId, "SET_CREDIT_LIMIT");
+        requireVisible(c, customerId, locationId);
+        UUID account = CustomerCreditHold.lockEditableAccount(c, customerId);
+        if (account == null) throw rule(404, "CUSTOMER_NOT_FOUND", "Customer account was not found.");
+        if (CustomerCreditHold.set(c, account, held)) {
+            audit(c, held ? "CUSTOMER_CREDIT_HELD" : "CUSTOMER_CREDIT_RESUMED", deviceId, userId,
+                    GSON.toJson(Map.of("customer_id", customerId, "customer_uuid", account)));
+        }
+        return Map.of("creditOnHold", held);
     }
 
     static void requireVisible(Connection c, int customerId, Integer location) throws Exception {
@@ -247,7 +263,6 @@ final class LanCustomerAccountService {
     static Map<String,Object> adjust(Connection c,JsonObject body,UUID deviceId,int userId,String userName,int locationId,
                                      PhoneMinutesService.BrowserOrigin browser)throws Exception{
         require(c,userId,"CUSTOMER_ACCOUNTS");CustomerAccountLedgerService.ensureSchema(c);
-        CustomerAccountLedgerService.requireCurrentMultiStoreBalance(c,locationId);
         Adjustment r;
         try{r=GSON.fromJson(body,Adjustment.class);}catch(Exception ex){throw rule(400,"VALIDATION_ERROR","Account adjustment details are invalid.");}
         if(r==null||r.customerId()<=0)throw rule(400,"VALIDATION_ERROR","Select a customer account.");
@@ -263,6 +278,8 @@ final class LanCustomerAccountService {
         if(!charge&&requiresReference(method)&&reference.isBlank())throw rule(400,"VALIDATION_ERROR","Payment reference is required for card, cheque, and MMG payments.");
 
         PhoneMinutesService.lockCustomer(c,r.customerId(),true);
+        if (charge) CustomerCreditHold.requireCreditAvailable(c, r.customerId());
+        CustomerAccountLedgerService.requireCurrentMultiStoreBalance(c,locationId);
         CustomerAccountLedgerService.repairCustomerBalance(c,r.customerId());
         BigDecimal balance,limit;
         try(PreparedStatement ps=c.prepareStatement("SELECT COALESCE(current_balance,0),COALESCE(credit_limit,0),COALESCE(is_active,TRUE) FROM customer_accounts WHERE customer_id=? FOR UPDATE")){
@@ -618,7 +635,7 @@ final class LanCustomerAccountService {
             "whatsappOptIn",rs.getBoolean(21),"whatsappConsentPhone",rs.getString(22),"requireChargeAuthorization",rs.getBoolean(23),
             "salesDiscountEnabled",rs.getBoolean(24),"salesDiscountPercent",rs.getBigDecimal(25),
             "invoiceDiscountEnabled",rs.getBoolean(26),"invoiceDiscountPercent",rs.getBigDecimal(27),
-            "customOrderDiscountEnabled",rs.getBoolean(28),"customOrderDiscountPercent",rs.getBigDecimal(29),"customOrderDepositExempt",rs.getBoolean(30),"additionalPhone1",rs.getString(31),"additionalPhone2",rs.getString(32),"phoneLabel",rs.getString(33),"additionalPhone1Label",rs.getString(34),"additionalPhone2Label",rs.getString(35));}
+            "customOrderDiscountEnabled",rs.getBoolean(28),"customOrderDiscountPercent",rs.getBigDecimal(29),"customOrderDepositExempt",rs.getBoolean(30),"additionalPhone1",rs.getString(31),"additionalPhone2",rs.getString(32),"phoneLabel",rs.getString(33),"additionalPhone1Label",rs.getString(34),"additionalPhone2Label",rs.getString(35),"creditOnHold",rs.getBoolean(36));}
     private static Request parsed(JsonObject b)throws RuleViolation{try{Request r=GSON.fromJson(b,Request.class);if(r==null)throw rule(400,"VALIDATION_ERROR","Customer details are required.");return r;}catch(RuleViolation e){throw e;}catch(Exception e){throw rule(400,"VALIDATION_ERROR","Customer details are invalid.");}}
     private static void requireReference(Connection c,String table,String column,int id,String label)throws Exception{try(PreparedStatement ps=c.prepareStatement("SELECT 1 FROM "+table+" WHERE "+column+"=?")){ps.setInt(1,id);try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw rule(400,"VALIDATION_ERROR",label+" was not found.");}}}
     static void require(Connection c,int u,String p)throws Exception{if(!has(c,u,p))throw rule(403,"PERMISSION_DENIED","You do not have permission to manage customer accounts.");}

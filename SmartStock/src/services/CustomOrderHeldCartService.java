@@ -87,7 +87,7 @@ final class CustomOrderHeldCartService {
     }
     static void validate(String name,JsonObject payload)throws SQLException{
         if(name==null||name.isBlank()||name.length()>200)throw new SQLException("Enter a hold name of up to 200 characters.");
-        if(payload==null||!payload.has("lines")||!payload.get("lines").isJsonArray()||payload.getAsJsonArray("lines").isEmpty()||payload.getAsJsonArray("lines").size()>5000||payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1_500_000)throw new SQLException("The held custom cart is empty or too large.");
+        if(payload==null||!payload.has("lines")||!payload.get("lines").isJsonArray()||payload.getAsJsonArray("lines").isEmpty()||payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1_500_000)throw new SQLException("The held custom cart is empty or too large.");
         if(!payload.has("attachments")||!payload.get("attachments").isJsonArray()||payload.getAsJsonArray("attachments").size()>100)throw new SQLException("Invalid attachment list.");
         Set<String> ids=new HashSet<>();long total=0;
         for(var e:payload.getAsJsonArray("attachments")){

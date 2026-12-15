@@ -24,7 +24,7 @@ public final class CustomerAccountLedgerService {
                 WHEN COALESCE(transaction_type, '') IN ('RETURN', 'CUSTOM_ORDER_REFUND')
                     THEN -ABS(COALESCE(amount, 0))
                 WHEN COALESCE(transaction_type, '') IN ('SALE_PAID', 'CUSTOM_ORDER_PAID', 'CUSTOM_ORDER_BALANCE',
-                    'CUSTOM_ORDER_PAYMENT', 'CUSTOM_ORDER_DEPOSIT', 'CUSTOM_ORDER_DEPOSIT_REFUND', 'MINUTES_PAID')
+                    'CUSTOM_ORDER_PAYMENT', 'CUSTOM_ORDER_DEPOSIT', 'CUSTOM_ORDER_DEPOSIT_REFUND','CUSTOM_ORDER_OVERPAYMENT_REFUND', 'MINUTES_PAID')
                     THEN 0
                 WHEN COALESCE(amount, 0) < 0
                     THEN COALESCE(amount, 0)
@@ -52,7 +52,7 @@ public final class CustomerAccountLedgerService {
                         UNION ALL
                         SELECT customer_id,%s AS balance_delta FROM sync_cross_store_customer_history_cache
                         WHERE event_key LIKE 'LEDGER:%%'
-                        UNION ALL SELECT customer_id,COALESCE(balance_due,0) AS balance_delta FROM custom_orders WHERE payment_method='ACCOUNT' AND pricing_state='FINAL' AND status<>'CANCELLED' AND NOT COALESCE(invoice_billed,FALSE)
+                        UNION ALL SELECT customer_id,GREATEST(COALESCE(balance_due,0),0) AS balance_delta FROM custom_orders WHERE payment_method='ACCOUNT' AND pricing_state='FINAL' AND status<>'CANCELLED' AND NOT COALESCE(invoice_billed,FALSE)
                         UNION ALL SELECT customer_id,COALESCE(document_balance,0) AS balance_delta FROM sync_cross_store_customer_history_cache WHERE event_type='CUSTOM_ORDER' AND payment_method='ACCOUNT' AND cache_status='CURRENT' AND COALESCE(document_status,'')<>'CANCELLED'
                     ), ledger AS (
                         SELECT customer_id,COALESCE(SUM(balance_delta),0) AS balance FROM ledger_events GROUP BY customer_id
@@ -161,7 +161,7 @@ public final class CustomerAccountLedgerService {
                   UNION ALL
                   SELECT %s AS balance_delta FROM sync_cross_store_customer_history_cache
                   WHERE customer_id=? AND event_key LIKE 'LEDGER:%%'
-                  UNION ALL SELECT balance_delta FROM (SELECT customer_id,COALESCE(balance_due,0) AS balance_delta FROM custom_orders WHERE payment_method='ACCOUNT' AND pricing_state='FINAL' AND status<>'CANCELLED' AND NOT COALESCE(invoice_billed,FALSE)) account_orders WHERE customer_id=?
+                  UNION ALL SELECT balance_delta FROM (SELECT customer_id,GREATEST(COALESCE(balance_due,0),0) AS balance_delta FROM custom_orders WHERE payment_method='ACCOUNT' AND pricing_state='FINAL' AND status<>'CANCELLED' AND NOT COALESCE(invoice_billed,FALSE)) account_orders WHERE customer_id=?
                   UNION ALL SELECT balance_delta FROM (SELECT customer_id,COALESCE(document_balance,0) AS balance_delta FROM sync_cross_store_customer_history_cache WHERE event_type='CUSTOM_ORDER' AND payment_method='ACCOUNT' AND cache_status='CURRENT' AND COALESCE(document_status,'')<>'CANCELLED') account_orders WHERE customer_id=?
                 ) all_store_ledger
                 """.formatted(BALANCE_DELTA_CASE, remoteDelta);
@@ -191,7 +191,7 @@ public final class CustomerAccountLedgerService {
               WHEN COALESCE(event_type,'')='PAYMENT' THEN -ABS(COALESCE(credit_applied_amount,amount,0))
               WHEN COALESCE(event_type,'') IN ('RETURN','CUSTOM_ORDER_REFUND') THEN -ABS(COALESCE(amount,0))
               WHEN COALESCE(event_type,'') IN ('SALE_PAID','CUSTOM_ORDER_PAID','CUSTOM_ORDER_BALANCE',
-                  'CUSTOM_ORDER_PAYMENT','CUSTOM_ORDER_DEPOSIT','CUSTOM_ORDER_DEPOSIT_REFUND','MINUTES_PAID') THEN 0
+                  'CUSTOM_ORDER_PAYMENT','CUSTOM_ORDER_DEPOSIT','CUSTOM_ORDER_DEPOSIT_REFUND','CUSTOM_ORDER_OVERPAYMENT_REFUND','MINUTES_PAID') THEN 0
               WHEN COALESCE(amount,0)<0 THEN COALESCE(amount,0)
               ELSE COALESCE(amount,0)
             END
@@ -208,7 +208,7 @@ public final class CustomerAccountLedgerService {
               WHEN COALESCE(event_type,'')='PAYMENT' THEN -ABS(COALESCE(amount,0))
               WHEN COALESCE(event_type,'') IN ('RETURN','CUSTOM_ORDER_REFUND') THEN -ABS(COALESCE(amount,0))
               WHEN COALESCE(event_type,'') IN ('SALE_PAID','CUSTOM_ORDER_PAID','CUSTOM_ORDER_BALANCE',
-                  'CUSTOM_ORDER_PAYMENT','CUSTOM_ORDER_DEPOSIT','CUSTOM_ORDER_DEPOSIT_REFUND','MINUTES_PAID') THEN 0
+                  'CUSTOM_ORDER_PAYMENT','CUSTOM_ORDER_DEPOSIT','CUSTOM_ORDER_DEPOSIT_REFUND','CUSTOM_ORDER_OVERPAYMENT_REFUND','MINUTES_PAID') THEN 0
               WHEN COALESCE(amount,0)<0 THEN COALESCE(amount,0)
               ELSE COALESCE(amount,0)
             END

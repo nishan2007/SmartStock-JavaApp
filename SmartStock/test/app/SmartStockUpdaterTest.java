@@ -284,7 +284,9 @@ class SmartStockUpdaterTest {
                 Path.of("C:\\Users\\test\\.smartstock\\sync-service\\app"));
 
         assertTrue(command.get(0).endsWith("WindowsPowerShell\\v1.0\\powershell.exe"));
-        String script = command.get(6);
+        assertEquals("-EncodedCommand", command.get(5));
+        String script = new String(java.util.Base64.getDecoder().decode(command.get(6)),
+                java.nio.charset.StandardCharsets.UTF_16LE);
         assertTrue(script.contains("Get-CimInstance Win32_Process"));
         assertTrue(script.contains("Name='cloudflared.exe'"));
         assertTrue(script.contains("C:\\Users\\test\\.smartstock\\sync-service\\app\\dependency\\cloudflared\\windows-amd64\\cloudflared.exe"));
@@ -305,6 +307,8 @@ class SmartStockUpdaterTest {
         assertEquals(List.of("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-Command"), command.subList(1, 6));
         String script = command.get(6);
+        assertTrue(script.contains("$pg.Count -eq 1 -and $pg[0].Status -eq 'Stopped'"));
+        assertTrue(script.contains("Start-Service -InputObject $pg[0] -ErrorAction Stop"));
         assertTrue(script.contains("New-ScheduledTaskAction"));
         assertFalse(script.contains("explorer.exe"));
         assertTrue(script.contains("-WorkingDirectory"));
@@ -340,9 +344,50 @@ class SmartStockUpdaterTest {
         String body = source.substring(method, source.indexOf("private static void startSyncService", method));
 
         assertTrue(body.indexOf("terminateWindowsApplicationProcessTree()")
-                < body.indexOf("runWindowsTaskCommand"));
+                < body.indexOf("stopWindowsServiceProcesses(props)"));
         assertTrue(body.indexOf("terminateWindowsJavaSyncProcesses(props)")
                 < body.indexOf("terminateWindowsSyncServiceCloudflareProcesses(props)"));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void updatesWithAnUnrelatedShellHoldingTheServiceFolder(@TempDir Path root) throws Exception {
+        Path live = root.resolve("app"), staged = root.resolve("stage");
+        for (Path dir : List.of(live, staged))
+            Files.writeString(Files.createDirectories(dir.resolve("dependency")).resolve("library.jar"), "same");
+        Files.writeString(live.resolve("inventory-management-1.jar"), "old");
+        Files.writeString(staged.resolve("inventory-management-2.jar"), "new");
+        Process shell = new ProcessBuilder("cmd.exe", "/d", "/q", "/k", "echo ready")
+                .directory(live.toFile()).start();
+        try {
+            assertEquals("ready", shell.inputReader().readLine().trim());
+            assertThrows(java.io.IOException.class, () -> Files.move(live, root.resolve("locked")));
+            SmartStockUpdater.swapServicePayload(live, staged, root.resolve("previous"));
+            assertTrue(shell.isAlive());
+            assertEquals("new", Files.readString(live.resolve("inventory-management-2.jar")));
+            assertEquals("old", Files.readString(root.resolve("previous/inventory-management-1.jar")));
+            assertFalse(Files.exists(live.resolve("inventory-management-1.jar")));
+        } finally {
+            shell.destroyForcibly().waitFor();
+        }
+    }
+
+    @Test
+    void lockedFolderNeverMixesDifferentLibrariesOrLosesOldJar(@TempDir Path root) throws Exception {
+        Path live = root.resolve("app"), staged = root.resolve("stage"), previous = root.resolve("previous");
+        Path library = Files.createDirectories(live.resolve("dependency")).resolve("library.jar");
+        Files.writeString(library, "aaa");
+        Files.writeString(Files.createDirectories(staged.resolve("dependency")).resolve("library.jar"), "bbb");
+        Path old = Files.writeString(live.resolve("inventory-management-1.jar"), "old");
+        Files.writeString(staged.resolve("inventory-management-2.jar"), "new");
+        assertThrows(java.io.IOException.class, () -> SmartStockUpdater.replaceServiceJar(live, staged, previous));
+        assertEquals("old", Files.readString(old));
+        assertEquals("aaa", Files.readString(library));
+        Files.writeString(library, "bbb");
+        // A missing stage forces the second move to fail after moving the live folder.
+        assertThrows(java.io.IOException.class, () -> SmartStockUpdater.swapServicePayload(
+                live, root.resolve("missing-stage"), previous));
+        assertEquals("old", Files.readString(old));
     }
 
     @Test

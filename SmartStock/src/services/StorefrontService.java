@@ -56,6 +56,7 @@ public final class StorefrontService {
         s.add("tax",one(rows(c,"SELECT vat_enabled,vat_use_department_rates,vat_fixed_rate_percent,round_sales_to_nearest_twenty FROM company_customization WHERE location_id=?",location)));
         s.add("products",rows(c,"""
             SELECT p.product_id AS id,p.name,p.sku,COALESCE(p.size,'') AS size,COALESCE(p.color,'') AS color,
+              COALESCE(BTRIM(b.name),'') AS brand,
               p.group_id AS "groupId",p.variant_options AS "variantOptions",
               __PUBLIC_TAGS__ AS tags,
               __SEARCH_ALIASES__ AS "searchAliases",
@@ -71,6 +72,7 @@ public final class StorefrontService {
             LEFT JOIN product_groups g ON g.group_id=p.group_id
             LEFT JOIN inventory i ON i.product_id=p.product_id AND i.location_id=w.location_id
             LEFT JOIN categories cat ON cat.category_id=p.category_id
+            LEFT JOIN item_brands b ON b.brand_id=p.brand_id
             WHERE w.location_id=? AND w.published AND p.is_active AND p.product_type='INVENTORY' ORDER BY p.name,p.product_id
             """.replace("__PUBLIC_TAGS__",ProductTagService.PUBLIC_TAGS_SQL)
                 .replace("__SEARCH_ALIASES__",ProductSearchAliases.sql("p","COALESCE(NULLIF(w.description,''),p.description)")),location));
@@ -119,6 +121,7 @@ public final class StorefrontService {
         ServiceProductPhotos.attach(c,s);
         PlaqueCatalog.attach(c,s.getAsJsonArray("laserProducts"));
         PlaqueCatalog.attach(c,s.getAsJsonArray("sublimationProducts"));
+        StorefrontCustomStock.attach(c,s,location);
         s.add("projects",rows(c,"""
             SELECT project_id AS id,title,summary,category,materials,production_method AS "productionMethod",service_slug AS "serviceSlug",
                    customization,tags,starting_price AS "startingPrice",product_ids AS "productIds",cover_reference AS cover,

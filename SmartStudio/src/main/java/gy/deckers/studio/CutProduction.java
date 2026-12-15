@@ -120,14 +120,22 @@ final class CutProduction {
         JPanel actions=new JPanel(new FlowLayout(FlowLayout.LEFT,6,6));JPanel bottom=new JPanel(new BorderLayout());bottom.add(actions);status.setText("Frozen job "+job.id.substring(0,8)+" • Purple = cut/grip preview only. Edits require a new job and print.");bottom.add(status,BorderLayout.SOUTH);root.add(bottom,BorderLayout.SOUTH);
         final boolean[] printed={job.vinyl()},penSent={false},penVerified={false};final String[] penProfile={""};final AffineTransform[] alignment={job.loading()};final boolean[] registered={job.vinyl()};
         actions.add(StudioRibbon.button("Save job",()->safe(()->{Path file=choose(true,"sscut");if(file!=null)background(()->{job.save(file);return file;},saved->status.setText("Saved frozen job "+saved.getFileName()+". Reopened jobs require fresh alignment."));})));
+        actions.add(StudioRibbon.button("Check output",()->review(job,dialog,null)));
         if(!job.vinyl()){
             actions.add(StudioRibbon.button("Print",()->safe(()->{
                 if(busy)throw new IllegalStateException("Wait for the production operation.");
+                if(!review(job,dialog,"Continue to print setup…"))return;
                 PrinterJob printer=PrinterJob.getPrinterJob();printer.setJobName("SmartStudio labels "+job.id.substring(0,8));PageFormat desired=CutJobOutput.format(job);PageFormat accepted=printer.pageDialog(desired);CutJobOutput.requireFormat(job,accepted);printer.setPrintable(CutJobOutput.printable(job),accepted);
-                if(!printer.printDialog())return;CutJobOutput.requireFormat(job,printer.validatePage(accepted));
-                background(()->{printer.print();return true;},ok->{printed[0]=true;status.setText("Print submitted. Measure scale, load sheet, then align targets.");});
+                var requested=new javax.print.attribute.HashPrintRequestAttributeSet();
+                if(!printer.printDialog(requested))return;
+                boolean mediaChanged=requested.get(javax.print.attribute.standard.Media.class)!=null
+                        ||requested.get(javax.print.attribute.standard.OrientationRequested.class)!=null;
+                PageFormat actual=mediaChanged?printer.getPageFormat(requested):printer.validatePage(accepted);
+                CutJobOutput.requireFormat(job,actual);
+                printer.setPrintable(CutJobOutput.printable(job),actual);
+                background(()->{printer.print(requested);return true;},ok->{printed[0]=true;status.setText("Print submitted. Measure scale, load sheet, then align targets.");});
             })));
-            actions.add(StudioRibbon.button("Export PDF",()->safe(()->{Path file=choose(true,"pdf");if(file!=null)background(()->{CutJobOutput.pdf(job,file);return file;},saved->status.setText("Saved "+saved.getFileName()+". Print at 100%; confirm the physical print before cutting."));})));
+            actions.add(StudioRibbon.button("Export PDF",()->safe(()->{if(!review(job,dialog,"Continue to export…"))return;Path file=choose(true,"pdf");if(file!=null)background(()->{CutJobOutput.pdf(job,file);return file;},saved->status.setText("Saved "+saved.getFileName()+". Print at 100%; confirm the physical print before cutting."));})));
             actions.add(StudioRibbon.button("Confirm physical print",()->{if(JOptionPane.showConfirmDialog(dialog,"Is this frozen job printed at 100%, with correct dimensions and all three targets visible?","Confirm printed material",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION)printed[0]=true;}));
             actions.add(StudioRibbon.button("Align 3 targets",()->safe(()->{
                 if(busy)throw new IllegalStateException("Wait for the cutter operation.");if(!printed[0])throw new IllegalArgumentException("Print this job before alignment.");
@@ -157,6 +165,15 @@ final class CutProduction {
         })));
         // Wrapping buttons remain reachable at smaller display budgets.
         actions.setLayout(new GridLayout(0,3,6,6));StudioVisuals.styleTree(root);dialog.setContentPane(root);dialog.setSize(1000,740);Rectangle screen=GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();dialog.setSize(Math.min(1000,screen.width),Math.min(740,screen.height));dialog.setLocationRelativeTo(owner);dialog.setVisible(true);
+    }
+    private boolean review(CutJob job,Component owner,String action) {
+        var cutter=profile;
+        return PrintCheck.review(owner,action,()->{
+            var report=job.printCheck();
+            if(!cutter.protocolVerified) return report.withDetails("Cutter limits will be checked before sending.");
+            job.requireFits(cutter.feedWidth,cutter.cutWidth,cutter.feedLength,job.loading());
+            return report.withDetails("Loaded media checked against configured cutter limits.");
+        });
     }
     private void requireReady(CutJob job,boolean registered,AffineTransform alignment){if(busy)throw new IllegalStateException("Wait for the production operation.");profile.requireVerified();if(!registered)throw new IllegalStateException("Align the three printed registration targets first.");job.requireFits(profile.feedWidth,profile.cutWidth,profile.feedLength,alignment);}
     private void jog(CutJob job,Runnable invalidate){

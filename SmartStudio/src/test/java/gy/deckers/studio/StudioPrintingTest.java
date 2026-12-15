@@ -4,9 +4,79 @@ import org.junit.jupiter.api.Test;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.print.*;
+import javax.print.attribute.HashPrintRequestAttributeSet;
+import javax.print.attribute.PrintRequestAttributeSet;
+import javax.print.attribute.standard.Sides;
+import java.util.ArrayList;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioPrintingTest {
+    @Test void separateBadgeSidesSubmitTwoJobsWithOneRecordSave() throws Exception {
+        var settings = new HashPrintRequestAttributeSet(Sides.ONE_SIDED);
+        var calls = new ArrayList<String>();
+        var job = new RecordingPrinter(settings, calls);
+        Printable front = StudioPrinting.printable(redImage(), 240, 120);
+        Printable back = StudioPrinting.printable(redImage(), 240, 120);
+        job.setJobName("Badge — front");
+        job.setPrintable(front);
+
+        StudioPrinting.printJobs(job, settings, "Badge", back, () -> calls.add("save record"));
+
+        assertEquals(List.of("save record", "Badge — front", "Badge — back"), calls);
+        assertEquals(List.of(front, back), job.pages);
+    }
+
+    @Test void secondJobFailureReportsThatTheFrontWasAlreadySent() {
+        var settings = new HashPrintRequestAttributeSet(Sides.ONE_SIDED);
+        var calls = new ArrayList<String>();
+        var job = new RecordingPrinter(settings, calls);
+        job.failBack = true;
+        job.setJobName("Badge — front");
+        Printable side = StudioPrinting.printable(redImage(), 240, 120);
+        job.setPrintable(side);
+
+        var error = assertThrows(PrinterException.class,
+                () -> StudioPrinting.printJobs(job, settings, "Badge", side, () -> calls.add("save record")));
+        assertTrue(error.getMessage().contains("The front job was sent. The back job failed."));
+        assertEquals(List.of("save record", "Badge — front"), calls);
+    }
+
+    private static final class RecordingPrinter extends PrinterJob {
+        private final PrintRequestAttributeSet settings;
+        private final List<String> calls;
+        private final List<Printable> pages = new ArrayList<>();
+        private Printable current;
+        private String name;
+        private boolean failBack;
+
+        RecordingPrinter(PrintRequestAttributeSet settings, List<String> calls) {
+            this.settings = settings;
+            this.calls = calls;
+        }
+        @Override public void setPrintable(Printable page) { current = page; }
+        @Override public void setPrintable(Printable page, PageFormat format) { setPrintable(page); }
+        @Override public void setPageable(Pageable document) { throw new UnsupportedOperationException(); }
+        @Override public boolean printDialog() { throw new UnsupportedOperationException(); }
+        @Override public PageFormat pageDialog(PageFormat page) { throw new UnsupportedOperationException(); }
+        @Override public PageFormat defaultPage(PageFormat page) { return page; }
+        @Override public PageFormat validatePage(PageFormat page) { return page; }
+        @Override public void print() { throw new UnsupportedOperationException(); }
+        @Override public void print(PrintRequestAttributeSet attributes) throws PrinterException {
+            assertSame(settings, attributes);
+            if (failBack && !pages.isEmpty()) throw new PrinterException("Test printer error");
+            calls.add(name);
+            pages.add(current);
+        }
+        @Override public void setCopies(int copies) { throw new UnsupportedOperationException(); }
+        @Override public int getCopies() { return 1; }
+        @Override public String getUserName() { return "test"; }
+        @Override public void setJobName(String name) { this.name = name; }
+        @Override public String getJobName() { return name; }
+        @Override public void cancel() { throw new UnsupportedOperationException(); }
+        @Override public boolean isCancelled() { return false; }
+    }
+
     private PageFormat page() {
         Paper paper=new Paper();paper.setSize(600,800);paper.setImageableArea(20,30,560,740);
         PageFormat page=new PageFormat();page.setPaper(paper);return page;

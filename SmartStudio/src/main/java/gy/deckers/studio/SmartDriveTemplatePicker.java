@@ -22,6 +22,15 @@ final class SmartDriveTemplatePicker {
         return Path.of(value);
     }
     static Path suggestedRoot(){return String.valueOf(LanApiClient.baseUri()).equals(rootServer)?lastRoot:null;}
+    record SublimationDestination(Path folder,String store) {}
+    static SublimationDestination sublimationDestination(JsonObject catalog)throws IOException {
+        if(!catalog.has("enabled")||!catalog.get("enabled").getAsBoolean()||!catalog.has("networkRoot")||!catalog.has("writeStoreId"))
+            throw new IOException("SmartDrive cannot provide a shared Sublimation folder for this store.");
+        String store=catalog.get("writeStoreId").getAsString();
+        if(!store.matches("[1-9][0-9]{0,8}"))throw new IOException("Invalid SmartDrive store folder.");
+        Path folder=networkRoot(catalog.get("networkRoot").getAsString()).resolve(store).resolve("Studio Jobs").resolve("SUBLIMATION");
+        return new SublimationDestination(folder,store);
+    }
     record Entry(String name,String store,Path file,publishing.StudioDriveIdentity identity) {
         @Override public String toString(){return name+" · Store "+store;}
     }

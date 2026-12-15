@@ -102,6 +102,47 @@ class StockLedgerServiceTest {
         }
     }
 
+    @Test void workspaceExpenseReplaysOnceAndChecksStoreStockAndExactBarcodes() throws Exception {
+        try (Connection c=open()) {
+            c.setAutoCommit(false);
+            sql(c,"INSERT INTO user_locations(user_id,location_id) VALUES(501,501),(501,502) ON CONFLICT DO NOTHING");
+            sql(c,"INSERT INTO inventory(product_id,location_id,quantity_on_hand) VALUES(501,502,30)");
+            sql(c,"INSERT INTO product_barcodes(product_id,barcode) VALUES(501,'DECKERS-EXACT'),(502,'DECKERS-EXACT-OTHER')");
+            JsonObject search=new JsonObject();
+            search.addProperty("storeId",501);
+            search.addProperty("query","DECKERS-EXACT");
+            search.addProperty("scanned",true);
+            var result=(Map<?,?>)InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/search",search,null);
+            var matches=(java.util.List<?>)result.get("items");
+            assertEquals(1,matches.size());
+            assertEquals(501,((Map<?,?>)matches.get(0)).get("itemId"));
+
+            var request=expense(501,2,"Company Use");
+            request.addProperty("expectedStock",9);
+            request.addProperty("storeId",502);
+            String key=UUID.randomUUID().toString();
+            var wrongStore=assertThrows(MobileDeviceService.Denied.class,() ->
+                    InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/post",request,key));
+            assertEquals("WRONG_STORE_SERVER",wrongStore.code);
+            request.addProperty("storeId",501);
+            var stale=assertThrows(MobileDeviceService.Denied.class,() ->
+                    InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/post",request,key));
+            assertEquals("STOCK_CHANGED",stale.code);
+            request.addProperty("expectedStock",10);
+            Object posted=InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/post",request,key);
+            assertEquals(posted,InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/post",request,key));
+            request.addProperty("quantity",3);
+            var changed=assertThrows(MobileDeviceService.Denied.class,() ->
+                    InventoryExpenseWebService.execute(c,501,501,"Employee",device,"inventory-expense/post",request,key));
+            assertEquals("RETRY_KEY_USED",changed.code);
+            assertEquals(8,number(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=501 AND location_id=501"));
+            assertEquals(30,number(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=501 AND location_id=502"));
+            assertEquals(1,number(c,"SELECT COUNT(*) FROM stock_ledger_entries WHERE description='Deckers Ledger Test Expense' AND signature_png IS NOT NULL"));
+            assertEquals(1,number(c,"SELECT COUNT(*) FROM inventory_movements WHERE reason='STOCK_EXPENSE' AND location_id=501"));
+            c.rollback();
+        }
+    }
+
     @Test void receivingRecordsOnlyNegativeCorrectionBeforeDeliveryAndRequiresPerLineReason()throws Exception {
         try(Connection c=open()){
             c.setAutoCommit(false);JsonObject body=receiving();
@@ -210,6 +251,38 @@ class StockLedgerServiceTest {
         }
     }
 
+    @Test void companyTransferAuditsCustomStockWithoutARegularProductId() throws Exception {
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            companyAccount(c);
+            sql(c, """
+                    INSERT INTO custom_order_items(custom_item_id,item_name,sku,fixed_price,quantity_on_hand)
+                    VALUES (501,'Company-use custom stock','CUSTOM-EXPENSE-501',100,10)
+                    """);
+            sql(c, "UPDATE sale_items SET product_id=NULL, catalog_source='CUSTOM_ITEM', custom_item_id=501 WHERE sale_item_id=901");
+
+            JsonObject request = new JsonObject();
+            request.addProperty("customerId", 501);
+            var preview = CompanyExpenseTransferService.preview(c, request, 501, 501);
+            assertEquals(1, ((java.util.List<?>) preview.get("eligible")).size());
+            request.addProperty("previewToken", preview.get("previewToken").toString());
+            request.addProperty("signaturePngBase64", signature(true));
+            var result = CompanyExpenseTransferService.transfer(c, request, device, 501, "Employee", 501);
+
+            assertEquals(1, result.get("transferred"));
+            assertEquals(1, number(c, """
+                    SELECT count(*) FROM sale_audit_log
+                    WHERE sale_item_id=901 AND action_type='RETURN_LINE_RECORDED' AND product_id IS NULL
+                    """));
+            assertEquals(1, number(c, """
+                    SELECT count(*) FROM stock_ledger_entries
+                    WHERE source_movement_id=901 AND item_type='CUSTOM_ITEM' AND item_id=501 AND signature_png IS NOT NULL
+                    """));
+            assertEquals(0, number(c, "SELECT count(*) FROM custom_order_item_movements"));
+            c.rollback();
+        }
+    }
+
     @Test void companyTransferRejectsChangedPreviewAndCannotLeakOtherStoreSales()throws Exception {
         try(Connection c=open()){
             c.setAutoCommit(false);companyAccount(c);
@@ -314,6 +387,56 @@ class StockLedgerServiceTest {
             assertThrows(LanInventoryService.RuleViolation.class,
                     () -> CompanyExpenseTransferService.preview(c, request, 501, 502));
             c.rollback();
+        }
+    }
+
+    @Test void customOrderPostsAndReversesSignedExpenseWithoutMovingCash() throws Exception {
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            ServerRequestIdentity.bind(501, 501, "Ledger Test", "Employee", device.toString(), "Test POS");
+            try {
+                var request = LanJson.create().fromJson("""
+                        {"customerName":"Deckers Ledger Test Expense","customerPhone":"","locationId":501,
+                         "locationName":"Ledger Test","takenByUserId":501,"takenByName":"Employee",
+                         "deviceId":"%s","deviceName":"Test POS","total":120,"amountPaid":0,"balanceDue":0,
+                         "paymentMethod":"STORE_EXPENSE","paymentStatus":"PAID","pricingState":"FINAL",
+                         "paymentReference":"Representative","lines":[
+                            {"itemName":"Stapler","pricingType":"FIXED","unitPrice":100,"originalLineTotal":100,
+                             "baseItemPrice":100,"inventoryProductId":501,"printCharge":0,"printLineCount":1,
+                             "lineDiscountPercent":0,"lineDiscountAmount":0,"minimumDepositPercent":0,"customizationDetails":"","printAddons":[]},
+                            {"itemName":"Custom printing","pricingType":"FIXED","unitPrice":25,"originalLineTotal":25,
+                             "baseItemPrice":25,"printCharge":0,"printLineCount":1,"lineDiscountPercent":0,"lineDiscountAmount":0,
+                             "minimumDepositPercent":0,"customizationDetails":"","printAddons":[]}]}
+                        """.formatted(device), ServerCustomOrderDataService.OrderSaveRequest.class);
+                var authorization = new CustomOrderStoreExpense.Authorization(
+                        "Representative", StockLedgerService.validateSignature(signature(true)));
+                assertThrows(SQLException.class, () -> ServerCustomOrderDataService.saveCustomOrder(c, request));
+                String number = ServerCustomOrderDataService.saveCustomOrder(c, request, false, CustomOrderCredit::reject, authorization);
+                long orderId = number(c, "SELECT custom_order_id FROM custom_orders WHERE order_number='" + number + "'");
+                String expense = " FROM expenses WHERE source_type='CUSTOM_ORDER_STORE_EXPENSE' AND source_id='" + orderId + "'";
+                assertEquals(120, number(c, "SELECT amount" + expense));
+                assertEquals(1, number(c, "SELECT count(*)" + expense + " AND representative_name='Representative' AND signature_png IS NOT NULL"));
+                assertEquals(1, number(c, "SELECT count(*) FROM custom_orders WHERE custom_order_id=" + orderId
+                        + " AND customer_id IS NULL AND balance_due=0 AND amount_paid=0 AND payment_method='STORE_EXPENSE'"));
+                assertEquals(9, number(c, "SELECT quantity_on_hand FROM inventory WHERE product_id=501 AND location_id=501"));
+                var lines = LanCustomOrderWorkflowService.cancellationLines(c, orderId, 501);
+                var stock = new LanCustomOrderWorkflowService.ReturnRequest(lines.get(0).lineId(), lines.get(0).remaining(), false, "RESTOCK");
+                LanCustomOrderWorkflowService.lineReturn(c, orderId, java.util.List.of(stock), "CASH", null, "Returned item",
+                        501, 501, "Employee", device.toString(), "Test POS");
+                assertEquals(20, number(c, "SELECT amount" + expense));
+                assertEquals(10, number(c, "SELECT quantity_on_hand FROM inventory WHERE product_id=501 AND location_id=501"));
+                var service = new LanCustomOrderWorkflowService.ReturnRequest(lines.get(1).lineId(), lines.get(1).remaining(), false, "NO_RESTOCK");
+                LanCustomOrderWorkflowService.returnAndCancel(c, orderId, java.util.List.of(service), "ACCOUNT", null,
+                        "Cancelled", 501, 501, "Employee", device.toString(), "Test POS");
+                assertEquals(0, number(c, "SELECT amount" + expense));
+                assertEquals(1, number(c, "SELECT count(*) FROM custom_orders WHERE custom_order_id=" + orderId + " AND status='CANCELLED'"));
+                assertEquals(0, number(c, "SELECT count(*) FROM custom_order_payments WHERE custom_order_id=" + orderId));
+                assertEquals(0, number(c, "SELECT count(*) FROM customer_account_transactions WHERE custom_order_id=" + orderId));
+                assertEquals(0, number(c, "SELECT COALESCE(sum(payout_amount),0) FROM custom_order_line_returns WHERE custom_order_id=" + orderId));
+            } finally {
+                ServerRequestIdentity.clear();
+                c.rollback();
+            }
         }
     }
 

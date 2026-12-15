@@ -7,7 +7,7 @@ function harness(request,callOverride){
  const states=[],issued=[];
  const call=callOverride||(async()=>{const challenge='proof-'+issued.length;issued.push(challenge);return {challenge,probeUrl:'https://store.example:8444/mobile-management/network-probe'};});
  const code=source.slice(source.indexOf('  let networkCheckRevision='),source.indexOf('  async function mountScreen'));
- const check=vm.runInNewContext(code+';localChallenge',{request,call,URL,connection:value=>states.push(value),setTimeout:fn=>setTimeout(fn,0)});
+ const check=vm.runInNewContext(code+';localChallenge',{request,branchCall:(_branch,route,body)=>call(route,body),URL,localStore:null,connection:value=>states.push(value),setTimeout:fn=>setTimeout(fn,0)});
  return {check,states,issued};
 }
 test('a cold LAN failure retries with fresh proof before the caller can save',async()=>{

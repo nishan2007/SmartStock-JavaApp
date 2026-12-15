@@ -48,7 +48,7 @@ export async function verifyModelHosting(run, work) {
   if (!(await readFile(snapshot)).equals(bytes)) throw Error('Hosted model catalogue does not match its verified immutable snapshot');
 }
 
-export async function verifyHostedModelCatalogue() {
+export async function verifyHostedModelCatalogue(buildDirectory=process.env.SMARTSTOCK_RELEASE_BUILD_DIRECTORY) {
   const worker = resolve(dirname(fileURLToPath(import.meta.url)), '../cloudflare/smartstock-update-download');
   const wrangler = join(worker, 'node_modules/wrangler/bin/wrangler.js'); await stat(wrangler);
   const work = await mkdtemp(join(tmpdir(), 'smartstock-hosting-check-'));
@@ -59,8 +59,9 @@ export async function verifyHostedModelCatalogue() {
     // download Worker remains healthy. Verify the identical bytes via the normal
     // signed client path; this still requires an exact immutable snapshot match.
     const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+    const target=buildDirectory||join(root,'target');
     try {
-      await verifyModelHosting(args=>execute('java',['-cp',`${join(root,'target/classes')}${process.platform==='win32'?';':':'}${join(root,'target/dependency/*')}`,join(root,'tools/ReadModelCatalogue.java'),args[3].replace(/^smartstock-updates\//,''),args[args.indexOf('--file')+1]],{windowsHide:true}),work);
+      await verifyModelHosting(args=>execute('java',['-cp',`${join(target,'classes')}${process.platform==='win32'?';':':'}${join(target,'dependency/*')}`,join(root,'tools/ReadModelCatalogue.java'),args[3].replace(/^smartstock-updates\//,''),args[args.indexOf('--file')+1]],{windowsHide:true}),work);
     }catch{throw Error('Publish and verify the independent AI models and catalogue before publishing this application release; check Cloudflare operator and signed-download access');}
   }
   finally { await rm(work, {recursive: true, force: true}); }

@@ -3,6 +3,8 @@ package ui.screens.customorders;
 import services.CustomOrderDataService;
 import services.CustomOrderDataService.CustomerOption;
 import ui.components.LoadingStatePanel;
+import ui.design.DeckersPalette;
+import ui.design.DeckersSwing;
 import ui.helpers.CachedUiLoader;
 import ui.helpers.SessionDataCache;
 import ui.helpers.UiDebouncer;
@@ -13,6 +15,36 @@ import java.util.List;
 
 public class CustomerInfoPanel extends JPanel {
     private final JCheckBox oneTimeCustomerBox = new JCheckBox("Use a one-time customer name");
+    private final JToggleButton existing = new JToggleButton("Existing");
+    private final JToggleButton create = new JToggleButton("New");
+    private final JToggleButton oneTime = new JToggleButton("One-time");
+    private final JLabel searchLabel = new JLabel("Search Customer:");
+    private final JLabel accountLabel = new JLabel("Account #:");
+    private final JLabel emailLabel = new JLabel("Email:");
+    private final JLabel phoneLabel = new JLabel("Phone:");
+    private Runnable customerChanged = () -> {};
+
+    void onCustomerChanged(Runnable listener) { customerChanged=listener; }
+
+    private void showMode(JToggleButton mode) {
+        mode.setSelected(true);
+        searchLabel.setVisible(mode==existing);
+        searchField.setVisible(mode==existing);
+        accountLabel.setVisible(mode==existing);
+        accountNumberField.setVisible(mode==existing);
+        emailLabel.setVisible(mode!=oneTime);
+        emailField.setVisible(mode!=oneTime);
+        emailField.setEditable(mode==create);
+        phoneField.setVisible(mode!=oneTime);
+        phoneLabel.setVisible(mode!=oneTime);
+        for (var button : List.of(existing,create,oneTime)) {
+            button.setBackground(button==mode?DeckersPalette.tileFill(DeckersPalette.PURPLE):DeckersPalette.surface());
+            button.setForeground(DeckersPalette.text());
+        }
+        revalidate();
+        repaint();
+        customerChanged.run();
+    }
     private final JTextField searchField = new JTextField();
     private final JTextField nameField = new JTextField();
     private final JTextField phoneField = new JTextField();
@@ -29,6 +61,8 @@ public class CustomerInfoPanel extends JPanel {
     private final LoadingStatePanel searchLoadingState = new LoadingStatePanel();
     private final JPanel phoneMatches=new JPanel();
     private long phoneLookupVersion;
+    private String phoneIssue;
+    private static final String CHECKING = "Checking customer phone number…";
     @FunctionalInterface interface PhoneLookup {com.google.gson.JsonObject find(String phone)throws Exception;}
     private PhoneLookup phoneLookup=services.LanApiClient::customOrderCustomerPhone;
     CustomerInfoPanel(PhoneLookup lookup){this();phoneLookup=lookup;}
@@ -61,6 +95,7 @@ public class CustomerInfoPanel extends JPanel {
 
     public String getCustomerAccountNumber(){return accountNumberField.getText().trim();}
     public String getCustomerEmail(){return emailField.getText().trim();}
+    String newCustomerEmail(){return create.isSelected()?getCustomerEmail():"";}
     public boolean applyCustomerDiscount(){return applyCustomerDiscountBox.isSelected();}
     public boolean isOneTimeCustomer() { return oneTimeCustomerBox.isSelected(); }
 
@@ -84,6 +119,7 @@ public class CustomerInfoPanel extends JPanel {
         boolean available=selectedCustomer!=null&&selectedCustomer.customOrderDiscountEnabled();
         applyCustomerDiscountBox.setVisible(available);applyCustomerDiscountBox.setSelected(available&&draft.applyDiscount());
         applyCustomerDiscountBox.setText(available&&selectedCustomer.customOrderDiscountPercent()!=null?"Apply customer custom-order discount ("+selectedCustomer.customOrderDiscountPercent().stripTrailingZeros().toPlainString()+"%)":"Apply customer custom-order discount");
+        showMode(selectedCustomer==null?create:existing);
     }
 
     private void setOneTimeCustomer(boolean selected) {
@@ -96,11 +132,12 @@ public class CustomerInfoPanel extends JPanel {
             nameField.setText(name);
             nameField.requestFocusInWindow();
         }
+        showMode(selected?oneTime:existing);
     }
 
     public void clear() {
-        setOneTimeCustomer(false);
         clearCustomerFields();
+        setOneTimeCustomer(false);
     }
 
     private void clearCustomerFields() {
@@ -129,40 +166,64 @@ public class CustomerInfoPanel extends JPanel {
 
         accountNumberField.setEditable(false);
         emailField.setEditable(false);
-        gbc.gridx = 0;gbc.gridy = 0;
+        gbc.gridx = 0;gbc.gridy = 1;
         gbc.weightx = 0;
-        add(new JLabel("Search Customer:"), gbc);
+        add(searchLabel, gbc);
         gbc.gridx = 1;
         gbc.gridwidth = 3;
         gbc.weightx = 1;
         searchField.setToolTipText("Search by customer name, email, phone number, or account number");
         add(searchField, gbc);
         gbc.gridwidth = 1;
-        gbc.gridx = 0;gbc.gridy = 1;
+        gbc.gridx = 0;gbc.gridy = 2;
         gbc.weightx = 0;
         add(new JLabel("Name:"), gbc);
         gbc.gridx = 1;gbc.weightx = 1;add(nameField, gbc);
         gbc.gridx = 2;
         gbc.weightx = 0;
-        add(new JLabel("Phone:"), gbc);
+        add(phoneLabel, gbc);
         gbc.gridx = 3;
-        gbc.weightx = .35;
+        gbc.weightx = 1;
         phoneField.setColumns(16);
         add(phoneField, gbc);
-        gbc.gridx=0;gbc.gridy=2;gbc.weightx=0;add(new JLabel("Account #:"),gbc);
+        gbc.gridx=0;gbc.gridy=3;gbc.weightx=0;add(accountLabel,gbc);
         gbc.gridx=1;gbc.weightx=1;add(accountNumberField,gbc);
-        gbc.gridx=2;gbc.weightx=0;add(new JLabel("Email:"),gbc);
-        gbc.gridx=3;gbc.weightx=.35;add(emailField,gbc);
-        gbc.gridx=0;gbc.gridy=3;gbc.gridwidth=4;gbc.weightx=1;applyCustomerDiscountBox.setVisible(false);add(applyCustomerDiscountBox,gbc);gbc.gridwidth=1;
-        gbc.gridx=0;gbc.gridy=4;gbc.gridwidth=4;phoneMatches.setLayout(new BoxLayout(phoneMatches,BoxLayout.Y_AXIS));phoneMatches.setVisible(false);add(phoneMatches,gbc);gbc.gridwidth=1;
-        gbc.gridx = 0; gbc.gridy = 5; gbc.gridwidth = 4;
+        gbc.gridx=2;gbc.weightx=0;add(emailLabel,gbc);
+        gbc.gridx=3;gbc.weightx=1;add(emailField,gbc);
+        gbc.gridx=0;gbc.gridy=4;gbc.gridwidth=4;gbc.weightx=1;applyCustomerDiscountBox.setVisible(false);add(applyCustomerDiscountBox,gbc);
+        gbc.gridy=5;phoneMatches.setLayout(new BoxLayout(phoneMatches,BoxLayout.Y_AXIS));phoneMatches.setVisible(false);add(phoneMatches,gbc);
         oneTimeCustomerBox.setVisible("ADMIN".equalsIgnoreCase(managers.SessionManager.getCurrentRole()));
-        oneTimeCustomerBox.addActionListener(e -> setOneTimeCustomer(isOneTimeCustomer()));
-        add(oneTimeCustomerBox, gbc);
+        JPanel modes=new JPanel(new GridLayout(1,0,6,0));
+        modes.setOpaque(false);
+        ButtonGroup group=new ButtonGroup();
+        for (var button:List.of(existing,create,oneTime)) {
+            if(button==oneTime && !oneTimeCustomerBox.isVisible()) continue;
+            button.setUI(new javax.swing.plaf.basic.BasicButtonUI());
+            button.setOpaque(true);
+            button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(DeckersPalette.border()),BorderFactory.createEmptyBorder(6,8,6,8)));
+            group.add(button);
+            modes.add(button);
+        }
+        existing.addActionListener(e->{setOneTimeCustomer(false);searchField.requestFocusInWindow();});
+        create.addActionListener(e->{
+            if (selectedCustomer!=null) clearCustomerFields();
+            setOneTimeCustomer(false);
+            showMode(create);
+            nameField.requestFocusInWindow();
+        });
+        oneTime.addActionListener(e->setOneTimeCustomer(true));
+        applyCustomerDiscountBox.addActionListener(e->customerChanged.run());
+        gbc.gridy=0;
+        add(modes,gbc);
+        showMode(existing);
+        setOpaque(false);
+        for (JTextField field:List.of(nameField,phoneField,emailField,accountNumberField,searchField))
+            DeckersSwing.styleField(field);
+        emailField.setToolTipText("Optional email for a new customer");
         gbc.gridwidth = 1;
         if (trailingField != null) {
             gbc.gridx = 4;
-            gbc.gridy = 1;
+            gbc.gridy = 2;
             gbc.weightx = 0;
             add(new JLabel(trailingLabel == null ? "" : trailingLabel), gbc);
             gbc.gridx = 5;
@@ -182,10 +243,18 @@ public class CustomerInfoPanel extends JPanel {
         UiDebouncer.bind(searchField, 300, this::searchFromSearchField);
         UiDebouncer.bind(phoneField,350,this::lookupPhone);
         phoneField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener(){
-            private void changed(){phoneLookupVersion++;phoneMatches.removeAll();phoneMatches.setVisible(false);}
+            private void changed(){resetPhoneCheck();}
             public void insertUpdate(javax.swing.event.DocumentEvent e){changed();}public void removeUpdate(javax.swing.event.DocumentEvent e){changed();}public void changedUpdate(javax.swing.event.DocumentEvent e){changed();}
         });
-        UiDebouncer.bind(nameField,300,()->{if(!updatingSearch&&selectedCustomer!=null&&!nameField.getText().trim().equals(selectedCustomer.name())){selectedCustomer=null;accountNumberField.setText("");emailField.setText("");}});
+        nameField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            public void insertUpdate(javax.swing.event.DocumentEvent e){changed();}
+            public void removeUpdate(javax.swing.event.DocumentEvent e){changed();}
+            public void changedUpdate(javax.swing.event.DocumentEvent e){changed();}
+            private void changed(){
+                if (!updatingSearch && selectedCustomer != null && !getCustomerName().equals(selectedCustomer.name()))
+                    detachCustomer();
+            }
+        });
         searchField.addFocusListener(new java.awt.event.FocusAdapter() {
             @Override
             public void focusGained(java.awt.event.FocusEvent e) {
@@ -225,14 +294,13 @@ public class CustomerInfoPanel extends JPanel {
     }
 
     private void searchFromSearchField() {
-        if (updatingSearch || isOneTimeCustomer()) {
+        if (updatingSearch || !existing.isSelected()) {
             return;
         }
         String text = searchField.getText().trim();
         if(selectedCustomer!=null&&text.equals(selectedCustomer.toString()))return;
         if (selectedCustomer != null && !text.equals(selectedCustomer.toString())) {
-            selectedCustomer = null;
-            accountNumberField.setText("");emailField.setText("");
+            detachCustomer();
         }
         loadCustomers(text);
     }
@@ -265,24 +333,97 @@ public class CustomerInfoPanel extends JPanel {
         searchField.requestFocusInWindow();
     }
 
+    private void detachCustomer() {
+        selectedCustomer = null;
+        accountNumberField.setText("");
+        emailField.setText("");
+        applyCustomerDiscountBox.setSelected(false);
+        applyCustomerDiscountBox.setVisible(false);
+        customerChanged.run();
+        resetPhoneCheck();
+        lookupPhone();
+    }
+
+    private void resetPhoneCheck() {
+        phoneLookupVersion++;
+        phoneMatches.removeAll();
+        phoneMatches.setBorder(null);
+        phoneMatches.setVisible(false);
+        phoneIssue = null;
+        if (isOneTimeCustomer() || getCustomerPhone().isBlank()) return;
+        try {
+            String number = utils.CustomerPhoneNumber.normalize(getCustomerPhone());
+            if (selectedCustomer != null && number.equals(utils.CustomerPhoneNumber.normalize(selectedCustomer.phone()))) return;
+            phoneIssue = CHECKING;
+        } catch (IllegalArgumentException invalid) {
+            phoneIssue = "Enter a valid Guyana or international phone number.";
+        }
+    }
+
+    void requireResolvedPhone() {
+        if (!isOneTimeCustomer() && phoneIssue != null) throw new IllegalArgumentException(phoneIssue);
+    }
+
+    void refreshConflictingPhone() {
+        resetPhoneCheck();
+        phoneIssue = CHECKING;
+        lookupPhone();
+    }
+
     private void lookupPhone(){
-        String query=phoneField.getText().trim();long version=++phoneLookupVersion;
-        if(updatingSearch||isOneTimeCustomer()||query.isBlank())return;
-        try{utils.CustomerPhoneNumber.normalize(query);}catch(IllegalArgumentException e){return;}
+        if(updatingSearch || isOneTimeCustomer() || !CHECKING.equals(phoneIssue)) return;
+        String query=getCustomerPhone();
+        long version=++phoneLookupVersion;
         new SwingWorker<com.google.gson.JsonObject,Void>(){
             protected com.google.gson.JsonObject doInBackground()throws Exception{return phoneLookup.find(query);}
             protected void done(){if(version!=phoneLookupVersion||!query.equals(phoneField.getText().trim()))return;
-                try{var result=get();phoneMatches.removeAll();
-                    for(var element:result.getAsJsonArray("customers")){var c=element.getAsJsonObject();int id=c.get("customerId").getAsInt();if(selectedCustomer!=null&&selectedCustomer.customerId()==id)continue;
-                        if(!c.get("active").getAsBoolean()){phoneMatches.add(new JLabel(c.get("name").getAsString()+" — inactive account; ask an administrator."));continue;}
-                        JButton choose=new JButton("Select existing customer: "+c.get("name").getAsString()+" · "+c.get("accountNumber").getAsString());
-                        choose.addActionListener(e->{if(version==phoneLookupVersion)selectCustomer(new com.google.gson.Gson().fromJson(c,CustomerOption.class));});phoneMatches.add(choose);
-                    }
-                    if(result.get("reserved").getAsBoolean()&&result.getAsJsonArray("customers").isEmpty())phoneMatches.add(new JLabel("This number is reserved. Ask an administrator to check the customer account."));
-                    phoneMatches.setVisible(phoneMatches.getComponentCount()>0);revalidate();repaint();
-                }catch(Exception e){phoneMatches.removeAll();phoneMatches.add(new JLabel("Phone lookup unavailable. Use Search Customer or retry."));phoneMatches.setVisible(true);revalidate();}
+                try {
+                    showMatches(get(),version);
+                } catch(Exception e) {
+                    phoneMatches.removeAll();
+                    phoneIssue = "Phone lookup unavailable. Retry or search for the customer.";
+                    phoneMatches.add(new JLabel(phoneIssue));
+                    JButton retry = new JButton("Retry");
+                    retry.addActionListener(event -> refreshConflictingPhone());
+                    phoneMatches.add(retry);
+                }
+                phoneMatches.setVisible(phoneMatches.getComponentCount()>0);
+                revalidate();repaint();
             }
         }.execute();
+    }
+
+    private void showMatches(com.google.gson.JsonObject result,long version) {
+        phoneMatches.removeAll();
+        var customers = result.getAsJsonArray("customers");
+        phoneIssue = null;
+        for (var element : customers) {
+            var data = element.getAsJsonObject();
+            CustomerOption match = new com.google.gson.Gson().fromJson(data,CustomerOption.class);
+            if (!data.get("active").getAsBoolean()) {
+                phoneIssue = "Inactive account. Ask an administrator to check the number.";
+                phoneMatches.add(new JLabel(match.name()+" — "+phoneIssue));
+                continue;
+            }
+            if (selectedCustomer != null && java.util.Objects.equals(selectedCustomer.customerId(),match.customerId())) continue;
+            phoneIssue = "Use the existing customer or change the phone number.";
+            JButton choose = new JButton("Use Existing Customer");
+            choose.addActionListener(e -> { if (version==phoneLookupVersion) selectCustomer(match); });
+            phoneMatches.add(choose);
+            phoneMatches.add(new JLabel(match.name()+" · "+match.accountNumber()));
+            phoneMatches.add(new JLabel(String.join(" · ", java.util.stream.Stream.of(match.phone(),match.email())
+                    .filter(s -> s!=null && !s.isBlank()).toList())));
+        }
+        if (customers.isEmpty() && result.get("reserved").getAsBoolean()) {
+            phoneIssue = "Reserved number. Ask an administrator to check the customer account.";
+            phoneMatches.add(new JLabel(phoneIssue));
+        }
+        if (phoneIssue != null) {
+            phoneMatches.setBorder(BorderFactory.createTitledBorder("Existing customer or reserved number"));
+            JButton change = new JButton("Change Number");
+            change.addActionListener(e -> {phoneField.requestFocusInWindow();phoneField.selectAll();});
+            phoneMatches.add(change);
+        }
     }
 
     private void selectHighlightedCustomer() {
@@ -302,8 +443,10 @@ public class CustomerInfoPanel extends JPanel {
         phoneField.setText(customer.phone() == null ? "" : customer.phone());
         accountNumberField.setText(customer.accountNumber() == null ? "" : customer.accountNumber());
         emailField.setText(customer.email() == null ? "" : customer.email());
+        emailField.setToolTipText(customer.email());
         boolean discount=customer.customOrderDiscountEnabled()&&customer.customOrderDiscountPercent()!=null&&customer.customOrderDiscountPercent().signum()>0;applyCustomerDiscountBox.setVisible(discount);applyCustomerDiscountBox.setSelected(discount);applyCustomerDiscountBox.setText(discount?"Apply customer custom-order discount ("+customer.customOrderDiscountPercent().stripTrailingZeros().toPlainString()+"%)":"Apply customer custom-order discount");
         searchPopup.setVisible(false);
+        showMode(existing);
         phoneField.requestFocusInWindow();
     }
 }

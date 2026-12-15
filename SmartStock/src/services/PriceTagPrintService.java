@@ -210,13 +210,20 @@ public final class PriceTagPrintService {
             if (SwingUtilities.isEventDispatchThread()) {
                 java.awt.Window owner = parent instanceof java.awt.Window w ? w : SwingUtilities.getWindowAncestor(parent);
                 ui.helpers.UiTaskRunner.submit(owner, "price-tags.shared-print",
-                        () -> printOnConfiguredLabelOrReceiptPrinter(batch, settings),
+                        () -> printOnSharedPrinter(batch, settings),
                         message -> JOptionPane.showMessageDialog(parent, message, "Shared Label Printer", JOptionPane.INFORMATION_MESSAGE),
                         failure -> JOptionPane.showMessageDialog(parent, failure.getMessage(), "Shared Label Printer", JOptionPane.ERROR_MESSAGE));
-            } else { printOnConfiguredLabelOrReceiptPrinter(batch, settings); }
+            } else { printOnSharedPrinter(batch, settings); }
             return;
         }
-        List<BufferedImage> images = new ArrayList<>(); for (PriceTagItem item : items) images.add(render(item, settings));
+        printWithPrinterDialog(parent, items, settings);
+    }
+
+    public static boolean printWithPrinterDialog(Component parent, List<PriceTagItem> items,
+                                                 CompanyCustomizationManager.PriceTagTemplateSettings settings) throws Exception {
+        if (items == null || items.isEmpty()) throw new IllegalArgumentException("Add at least one price tag before printing.");
+        if (settings == null) throw new IllegalArgumentException("Select a price-tag template first.");
+        List<BufferedImage> images = renderBatch(items, settings);
         PrinterJob job = PrinterJob.getPrinterJob(); job.setJobName("SmartStock Price Tags");
         String defaultName = HardwareSettingsManager.getDefaultPriceTagPrinterName();
         if (!defaultName.isBlank()) {
@@ -234,12 +241,14 @@ public final class PriceTagPrintService {
             if (selected != null && isCt221b(selected.getName())) {
                 byte[] jobBytes = formatCt221bGapJob(arrangeRawRows(images, settings), settings);
                 selected.createPrintJob().print(new SimpleDoc(jobBytes, DocFlavor.BYTE_ARRAY.AUTOSENSE, null), null);
-                return;
+                return true;
             }
             page = pageFormat(job, settings);
             setTagPages(job, images, settings, page);
             job.print();
+            return true;
         }
+        return false;
     }
 
     public static String printOnConfiguredLabelOrReceiptPrinter(List<PriceTagItem> items,
@@ -248,12 +257,7 @@ public final class PriceTagPrintService {
         if (items == null || items.isEmpty()) throw new IllegalArgumentException("Select at least one item to print.");
         if (settings == null) throw new IllegalArgumentException("Select a price-tag template first.");
         if (SharedLabelPrinting.usesSharedPrinter()) {
-            if (items.size() > 200) throw new IllegalArgumentException("Print at most 200 price tags per batch.");
-            List<BufferedImage> sharedImages = new ArrayList<>();
-            for (PriceTagItem item : items) sharedImages.add(render(item, settings));
-            SharedLabelPrinting.submitPriceTags(arrangeRawRows(sharedImages, settings), settings.rowWidthInches(),
-                    settings.heightInches(), settings.rowGapInches());
-            return "Price tags queued for the shared CT221B. Check Shared Label Printer for job status.";
+            return printOnSharedPrinter(items, settings);
         }
         HardwareSettingsManager.PosPrinter labelPrinter = HardwareSettingsManager.getDefaultOrderLabelPrinter();
         if (labelPrinter == null) return printOnReceiptPrinter(items, settings);
@@ -278,6 +282,25 @@ public final class PriceTagPrintService {
                 (float) settings.rowPitchInches(), MediaPrintableArea.INCH));
         job.print();
         return "Price tags submitted to label printer " + service.getName() + ".";
+    }
+
+    public static String printOnSharedPrinter(List<PriceTagItem> items,
+                                                CompanyCustomizationManager.PriceTagTemplateSettings settings) throws Exception {
+        if (items == null || items.isEmpty()) throw new IllegalArgumentException("Select at least one item to print.");
+        if (settings == null) throw new IllegalArgumentException("Select a price-tag template first.");
+        if (items.size() > 200) throw new IllegalArgumentException("Print at most 200 price tags per batch.");
+        List<BufferedImage> images = renderBatch(items, settings);
+        SharedLabelPrinting.submitPriceTags(arrangeRawRows(images, settings), settings.rowWidthInches(),
+                settings.heightInches(), settings.rowGapInches());
+        return "Price tags queued for the shared CT221B. Check Shared Label Printer for job status.";
+    }
+
+    private static List<BufferedImage> renderBatch(List<PriceTagItem> items,
+                                                    CompanyCustomizationManager.PriceTagTemplateSettings settings) {
+        List<BufferedImage> images = new ArrayList<>();
+        Map<PriceTagItem, BufferedImage> rendered = new java.util.HashMap<>();
+        for (PriceTagItem item : items) images.add(rendered.computeIfAbsent(item, tag -> render(tag, settings)));
+        return images;
     }
 
     static boolean isCt221b(String name) {

@@ -1,11 +1,13 @@
 package services;
 
+import data.DatabaseMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpClient;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.URI;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 
@@ -84,12 +86,44 @@ class LanApiClientTransportTest {
     }
 
     @Test
+    void registerOutagesPreserveTheOpenWorkflowEvenWhenNeitherProbeSucceeds() {
+        var navigationCount = new java.util.concurrent.atomic.AtomicInteger();
+        for (boolean reachable : new boolean[]{false, true}) {
+            var probe = new LanApiClient.ConnectionProbe(reachable, reachable ? "none" : "ConnectException");
+            var error = LanApiClient.transportFailure(DatabaseMode.CLIENT, probe, navigationCount::incrementAndGet);
+            assertEquals("SERVER_UNREACHABLE", error.code());
+            assertTrue(error.retryable());
+        }
+        assertEquals(0, navigationCount.get());
+    }
+
+    @Test
+    void remoteAdminStillLocksWhenTheGatewayIsUnreachable() {
+        var navigationCount = new java.util.concurrent.atomic.AtomicInteger();
+        LanApiClient.transportFailure(DatabaseMode.REMOTE_ADMIN,
+                new LanApiClient.ConnectionProbe(true, "none"), navigationCount::incrementAndGet);
+        assertEquals(0, navigationCount.get());
+        LanApiClient.transportFailure(DatabaseMode.REMOTE_ADMIN,
+                new LanApiClient.ConnectionProbe(false, "ConnectException"), navigationCount::incrementAndGet);
+        assertEquals(1, navigationCount.get());
+    }
+
+    @Test
     void unresolvedMulticastNameFallsBackOnlyToResolvableCertificateAlias() {
         assertEquals("Nishan-2", LanApiClient.resolvableServerHost("Nishan-2.local",
                 name -> name.equals("Nishan-2")));
         assertEquals("Nishan-2.local", LanApiClient.resolvableServerHost("Nishan-2.local", name -> true));
         assertEquals("Nishan-2.local", LanApiClient.resolvableServerHost("Nishan-2.local", name -> false));
         assertEquals("server.example.com", LanApiClient.resolvableServerHost("server.example.com", name -> false));
+    }
+
+    @Test
+    void recoveryCanReturnToTheConfiguredMulticastNameAfterUsingTheWindowsAlias() throws Exception {
+        URI configured = URI.create("https://store-host.local:8443");
+        URI windowsAlias = URI.create("https://store-host:8443");
+        assertEquals(windowsAlias, LanApiClient.alternateProbeEndpoint(configured, configured.getHost()));
+        assertEquals(configured, LanApiClient.alternateProbeEndpoint(windowsAlias, configured.getHost()));
+        assertEquals(windowsAlias, LanApiClient.alternateProbeEndpoint(windowsAlias, "other-host.local"));
     }
     @Test
     void discoveryKeepsCertificateHostnameInsteadOfReplacingItWithPacketIp() {

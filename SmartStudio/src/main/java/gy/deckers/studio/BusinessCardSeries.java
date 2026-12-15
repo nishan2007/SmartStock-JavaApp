@@ -4,6 +4,51 @@ import java.math.BigDecimal;
 import java.util.*;
 
 final class BusinessCardSeries {
+    record Format(boolean pad, int digits, String prefix, String suffix) {
+        boolean hasAffixes() {
+            return !prefix.isEmpty() || !suffix.isEmpty();
+        }
+
+        private List<String> numbers(String start, String step, int count) {
+            var numbers = pad ? paddedValues(start, step, count, digits)
+                    : BusinessCardSeries.values(start, step, count, 0);
+            if (hasAffixes()) {
+                int affixLength = prefix.length() + suffix.length();
+                int longest = numbers.stream().mapToInt(String::length).max().orElseThrow();
+                if ((long) affixLength + longest > 100_000)
+                    throw new IllegalArgumentException("The prefix, number and suffix exceed the merge field length.");
+                if ((long) affixLength * count > publishing.PublicationFiles.MAX_BYTES)
+                    throw new IllegalArgumentException("The formatted series exceeds the project size limit.");
+            }
+            return numbers;
+        }
+
+        List<String> values(String start, String step, int count) {
+            var numbers = numbers(start, step, count);
+            if (hasAffixes()) numbers.replaceAll(this::withAffixes);
+            return numbers;
+        }
+
+        String preview(String start, String step, int count) {
+            var numbers = numbers(start, step, count);
+            String first = withAffixes(numbers.get(0));
+            return count == 1 ? first : first + "  …  " + withAffixes(numbers.get(count - 1));
+        }
+
+        private String withAffixes(String number) {
+            return prefix + number + suffix;
+        }
+    }
+
+    static String startingNumber(String value) {
+        try {
+            values(value, "1", 1, 0);
+            return value;
+        } catch (IllegalArgumentException ex) {
+            return "1";
+        }
+    }
+
     static int savedWidth(String start) {
         String number=start.trim().replaceFirst("^[+-]", "");
         int point=number.indexOf('.');

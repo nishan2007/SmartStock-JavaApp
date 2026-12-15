@@ -84,6 +84,12 @@ final class CutJob {
     private double inset(Edge e){return settings.margin+(settings.gripEdges.contains(e)?settings.grip:0);}
     double width(){return width;} double height(){return height;} int copies(){return settings.copies;}
     boolean vinyl(){return settings.vinyl;}
+    PrintCheck.Report printCheck() throws InterruptedException {
+        return PrintCheck.publication(artwork,page,page,null,true).withDetails(
+                "Media "+PrintCheck.size(width,height)+" · "+copies()+" copies",
+                vinyl()?"Cut only · "+cuts.size()+" paths":"One print sheet · "+marks.size()+" registration targets",
+                "Loaded media "+PrintCheck.size(loadedWidth(),loadedLength()));
+    }
     Settings settings(){return settings.copy();}
     List<Shape> cuts(){return cuts.stream().map(s->(Shape)new Path2D.Double(s)).toList();}
     List<Point2D.Double> marks(){return marks.stream().map(p->new Point2D.Double(p.x,p.y)).toList();}

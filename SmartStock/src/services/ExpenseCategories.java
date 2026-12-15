@@ -9,8 +9,8 @@ public final class ExpenseCategories {
             "Salary", "Marketing", "Electrical", "Construction", "Maintenance",
             "Inventory / Supplies", "Rent", "Utilities", "Internet / Telephone",
             "Transport / Delivery", "Fuel", "Cleaning", "Security", "Professional Fees",
-            "Bank Charges", "Licences / Permits", "Taxes / Government Fees", "Insurance",
-            "Equipment / Furniture", "Donations", "Staff Welfare", "Other");
+            "Bank", "Licences / Permits", "Taxes / Government Fees", "Insurance",
+            "Equipment / Furniture", "Donations", "Staff Welfare", "Personal Expenses", "Other");
     private ExpenseCategories() { }
 
     public static String normalize(String category) {
@@ -21,6 +21,7 @@ public final class ExpenseCategories {
             case "maintainence", "maintenance", "repairs", "repairs / maintenance" -> "Maintenance";
             case "inventory/supplies", "inventory / supplies", "supplies" -> "Inventory / Supplies";
             case "marketing / advertising", "advertising" -> "Marketing";
+            case "bank charges" -> "Bank";
             default -> clean;
         };
         return OPTIONS.stream().filter(option -> option.equalsIgnoreCase(alias)).findFirst().orElse(alias);

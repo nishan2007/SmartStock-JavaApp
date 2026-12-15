@@ -1,6 +1,7 @@
 package managers;
 
 import ui.components.AppMenuBar;
+import ui.helpers.ThemeManager;
 
 import javax.swing.*;
 import java.awt.*;
@@ -196,8 +197,7 @@ public class PermissionManager {
                 if ("Roles_Permission".equals(screenName)) {
                     try {
                         frame.setJMenuBar(AppMenuBar.create(frame, screenName));
-                        frame.revalidate();
-                        frame.repaint();
+                        ThemeManager.applyToWindow(frame);
                     } catch (Exception ignored) {
                     }
                     continue;

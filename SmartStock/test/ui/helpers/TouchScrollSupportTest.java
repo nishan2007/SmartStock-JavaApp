@@ -9,6 +9,57 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TouchScrollSupportTest {
+    @Test void twoContactsPanOnceAndSuppressPromotedButtonEvents() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JButton button = new JButton("Sell");
+            JScrollPane pane = scroll(button);
+            var gesture = new TouchScrollSupport.Gesture(() -> true);
+            List<AWTEvent> delivered = new ArrayList<>();
+            gesture.down(11, true, button, new Point(200, 200));
+            assertTrue(gesture.handle(event(button, MouseEvent.MOUSE_PRESSED, 200, 200), delivered::add));
+            gesture.down(22, false, button, new Point(240, 200));
+            gesture.move(11, new Point(160, 140));
+            assertTrue(gesture.handle(event(button, MouseEvent.MOUSE_DRAGGED, 160, 140), delivered::add));
+            gesture.move(22, new Point(200, 140));
+            assertEquals(new Point(40, 60), pane.getViewport().getViewPosition());
+            gesture.up(22);
+            gesture.move(11, new Point(90, 80));
+            gesture.up(11);
+            assertTrue(gesture.handle(event(button, MouseEvent.MOUSE_RELEASED, 90, 80), delivered::add));
+            assertTrue(gesture.handle(event(button, MouseEvent.MOUSE_CLICKED, 90, 80), delivered::add));
+            assertTrue(delivered.isEmpty());
+            assertEquals(new Point(40, 60), pane.getViewport().getViewPosition());
+            gesture.down(33, true, button, new Point(20, 20));
+            assertTrue(gesture.handle(event(button, MouseEvent.MOUSE_PRESSED, 20, 20), delivered::add));
+            gesture.up(33);
+            assertFalse(gesture.handle(event(button, MouseEvent.MOUSE_RELEASED, 20, 20), delivered::add));
+            assertEquals(1, delivered.size());
+        });
+    }
+
+    @Test void rawPanWorksWithoutMouseEventsAndLateTapIsDiscarded() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JTable table = new JTable(100, 4);
+            JScrollPane pane = scroll(table);
+            var gesture = new TouchScrollSupport.Gesture(() -> true);
+            gesture.down(1, true, table, new Point(150, 150));
+            gesture.down(2, false, table, new Point(200, 150));
+            gesture.move(2, new Point(200, 110));
+            gesture.up(1);
+            gesture.move(2, new Point(200, 90));
+            gesture.up(2);
+            assertEquals(new Point(0, 20), pane.getViewport().getViewPosition());
+            for (int id : new int[]{MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED}) {
+                assertTrue(gesture.handle(event(table, id, 150, 150), ignored -> fail()));
+            }
+            gesture.down(3, true, table, new Point(50, 50));
+            gesture.down(4, false, table, new Point(70, 50));
+            gesture.cancel();
+            gesture.move(4, new Point(70, 10));
+            assertEquals(new Point(0, 20), pane.getViewport().getViewPosition());
+        });
+    }
+
     @Test void hoverPanelsAndSplitPaneContentsCanScroll() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             JPanel content = new JPanel();

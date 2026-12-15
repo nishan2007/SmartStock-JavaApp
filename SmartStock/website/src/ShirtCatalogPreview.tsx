@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import {OutOfStockOverlay} from './ProductImage';
 import {renderShirt,newDesign,type Shirt} from './shirtDesign';
 
 /** Use the designer renderer so catalogue previews keep the garment shading. */
@@ -16,5 +17,5 @@ export function ShirtCatalogPreview({shirt}:{shirt:Shirt}){
   }).catch(()=>{if(!cancelled)setFailed(true);});
   return()=>{cancelled=true;};
  },[shirt,color]);
- return <div className="shirt-catalog-preview">{failed?<p>Preview unavailable</p>:<canvas ref={canvas} width={400} height={400} role="img" aria-label={`${shirt.name}${colorName?` in ${colorName}`:''}`}/>}</div>;
+ return <div className="shirt-catalog-preview">{failed?<p>Preview unavailable</p>:<canvas ref={canvas} width={400} height={400} role="img" aria-label={`${shirt.name}${colorName?` in ${colorName}`:''}`}/>}{shirt.outOfStock&&<OutOfStockOverlay decorative/>}</div>;
 }

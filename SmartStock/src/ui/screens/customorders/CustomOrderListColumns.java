@@ -11,6 +11,7 @@ import java.util.*;
 /** Shared order-list headings and values prevent column offsets drifting between screens. */
 final class CustomOrderListColumns {
     static String displayStatus(String status,String production){return "IN_PROGRESS".equals(status)&&"WAITING_FOR_APPROVAL".equals(production)?"WAITING_FOR_APPROVAL":status;}
+    static final String STORE_EXPENSE_LABEL = "Store Expense";
     static String[] headings() {
         return new String[]{"ID","Order #","Status","Customer","Phone","Due","Total","Paid","Balance","Payment","Reference","Created"};
     }
@@ -20,7 +21,8 @@ final class CustomOrderListColumns {
         List<Object> values=new ArrayList<>(List.of(order.orderId(),order.orderNumber(),order.status(),
                 order.customer(),order.phone(),order.dueDate()==null?"":order.dueDate(),
                 order.pricePending()?"Price pending":CustomOrders.money(order.total()),CustomOrders.money(order.paid()),order.pricePending()?"Price pending":CustomOrders.money(order.balance()),
-                order.paymentMethod()+(order.paymentStatus().isBlank()?"":" / "+order.paymentStatus()),order.paymentReference()));
+                "STORE_EXPENSE".equals(order.paymentMethod()) ? STORE_EXPENSE_LABEL
+                        : order.paymentMethod()+(order.paymentStatus().isBlank()?"":" / "+order.paymentStatus()),order.paymentReference()));
         if(includeStaff){values.add(order.assignedTo());values.add(order.takenBy());}
         values.add(new Date(order.createdAtEpochMillis()));
         return values.toArray();

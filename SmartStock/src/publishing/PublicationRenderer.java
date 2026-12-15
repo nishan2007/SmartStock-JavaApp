@@ -37,7 +37,15 @@ public final class PublicationRenderer {
   }
 
   public void artwork(Graphics2D target, int index) {
-    page(target, index, Map.of(), 0, false);
+    artwork(target, index, Map.of());
+  }
+
+  public void artwork(Graphics2D target, int index, Map<String, String> row) {
+    page(target, index, row, 0, false, false, true);
+  }
+
+  public void pasteboard(Graphics2D target, int index, Map<String, String> row) {
+    page(target, index, row, 0, false, false, false);
   }
   public void page(Graphics2D target,int index,Map<String,String> row,java.util.function.BiFunction<Publication.Element,BufferedImage,BufferedImage> filter){
     if(rasterFilter!=null)throw new IllegalStateException("A raster effect is already active.");
@@ -49,6 +57,11 @@ public final class PublicationRenderer {
   }
 
   private void page(Graphics2D target, int index, Map<String, String> row, double bleed, boolean whiteBackground) {
+    page(target, index, row, bleed, whiteBackground, publication.mirrorTransfer, true);
+  }
+
+  private void page(Graphics2D target, int index, Map<String, String> row, double bleed,
+                    boolean whiteBackground, boolean mirror, boolean clipToPage) {
     Graphics2D g = (Graphics2D) target.create();
     try {
       g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -56,9 +69,13 @@ public final class PublicationRenderer {
         g.setColor(Color.WHITE);
         g.fill(new Rectangle2D.Double(-bleed, -bleed, publication.width + 2 * bleed, publication.height + 2 * bleed));
       }
-      g.clip(
+      if (clipToPage) g.clip(
           new Rectangle2D.Double(
               -bleed, -bleed, publication.width + 2 * bleed, publication.height + 2 * bleed));
+      if (mirror) {
+        g.translate(publication.width, 0);
+        g.scale(-1, 1);
+      }
       Publication.Page page = publication.pages.get(index);
       Map<String, Integer> offsets = new HashMap<>();
       for (int i = 0; i < index; i++)
@@ -119,9 +136,9 @@ public final class PublicationRenderer {
           g.rotate(Math.toRadians(e.rotation), e.width / 2, e.height / 2);
           g.setColor(color(e.color));
           g.setStroke(new BasicStroke((float) Math.max(.01, e.strokeWidth)));
-          String text =
-              merge(e.story.isBlank() ? e.text : publication.stories.getOrDefault(e.story, ""), row)
-                  .replace("{{page}}", String.valueOf(number + 1));
+          String template = e.story.isBlank() ? e.text : publication.stories.getOrDefault(e.story, "");
+          String merged = merge(template, row);
+          String text = merged.replace("{{page}}", String.valueOf(number + 1));
           switch (e.type) {
             case "TEXT" -> {
               if (!e.wordArt.equals("NONE")) { PublicationWordArt.draw(g,e,text); break; }
@@ -139,7 +156,9 @@ public final class PublicationRenderer {
                 break;
               }
               int offset = e.story.isBlank() ? 0 : offsets.getOrDefault(e.story, 0);
-              int end = text(g, e, text, offset);
+              boolean shrink = publication.designSpaceOutput != null && e.story.isBlank()
+                  && !merged.equals(template);
+              int end = text(g, e, text, offset, shrink);
               if (!e.story.isBlank()) offsets.put(e.story, end);
               else if (end < text.length()) warnings.add("Text overflow on page " + (number + 1));
             }
@@ -192,15 +211,43 @@ public final class PublicationRenderer {
   }
 
   private int text(Graphics2D g, Publication.Element e, String value, int start) {
+    return text(g, e, value, start, false);
+  }
+
+  private int text(Graphics2D g, Publication.Element e, String value, int start, boolean shrink) {
     if (start >= value.length()) return value.length();
     Font font =
         PublicationFonts.create(e.font, (e.bold ? Font.BOLD : 0) | (e.italic ? Font.ITALIC : 0), 1)
             .deriveFont((float) (e.fontSize * 25.4 / 72));
     if (!PublicationFonts.available(e.font))
       warnings.add("Font substituted: " + e.font);
-    g.setFont(font);
-    g.setColor(color(e.color));
+    if (shrink && layoutText(null, e, value, start, font, true) < value.length()) {
+      font = smallerFont(e, value, start, font);
+    }
     g.clip(new Rectangle2D.Double(0, 0, e.width, e.height));
+    return layoutText(g, e, value, start, font, shrink);
+  }
+
+  private Font smallerFont(Publication.Element e, String value, int start, Font original) {
+    // Search the same layout used for painting. The font belongs to this render only.
+    float high = original.getSize2D();
+    float low = Math.min(high, (float) (.01 * 25.4 / 72));
+    Font best = original.deriveFont(low);
+    for (int i = 0; i < 18; i++) {
+      float size = (low + high) / 2;
+      Font candidate = original.deriveFont(size);
+      if (layoutText(null, e, value, start, candidate, true) == value.length()) {
+        low = size;
+        best = candidate;
+      } else {
+        high = size;
+      }
+    }
+    return best;
+  }
+
+  private int layoutText(Graphics2D g, Publication.Element e, String value, int start, Font font,
+                         boolean measureWidth) {
     double gutter = 2, colWidth = (e.width - (e.columns - 1) * gutter) / e.columns;
     if (colWidth <= 0) return start;
     int pos = start;
@@ -224,6 +271,7 @@ public final class PublicationRenderer {
         while (lines.getPosition() < end - paragraphStart) {
           TextLayout line = lines.nextLayout((float) colWidth);
           float needed = line.getAscent() + line.getDescent() + line.getLeading();
+          if (measureWidth && line.getAdvance() > colWidth + .0001) return pos;
           if (y + needed > e.height + .0001) {
             full = true;
             break;
@@ -231,8 +279,10 @@ public final class PublicationRenderer {
           y += line.getAscent();
           float x=(float)(col*(colWidth+gutter));
           if (e.textAlignment != null) x += (float)e.textAlignment.offset(colWidth, line.getAdvance());
-          Shape glyph=line.getOutline(java.awt.geom.AffineTransform.getTranslateInstance(x,y));
-          paintText(g,e,glyph,x,y,line.getAdvance(),font.getSize2D());
+          if (g != null) {
+            Shape glyph=line.getOutline(AffineTransform.getTranslateInstance(x,y));
+            paintText(g,e,glyph,x,y,line.getAdvance(),font.getSize2D());
+          }
           y += line.getDescent() + line.getLeading();
           pos = paragraphStart + lines.getPosition();
         }
@@ -432,14 +482,16 @@ public final class PublicationRenderer {
 
   private int mergeQuantity() {
     long n = 0;
-    for (var row : publication.mergeRows) n += quantity(row);
+    for (var row : publication.mergeRows) n += recordQuantity(row);
     if (n > 100000) throw new IllegalArgumentException("Merge exceeds 100000 copies.");
     return (int) n;
   }
 
-  private int quantity(Map<String, String> row) {
+  public static int recordQuantity(Map<String, String> row) {
+    String value = row.getOrDefault("quantity", "").strip();
+    if (value.isEmpty()) return 1;
     try {
-      int n = Integer.parseInt(row.getOrDefault("quantity", "1"));
+      int n = Integer.parseInt(value);
       if (n < 1 || n > 100000) throw new NumberFormatException();
       return n;
     } catch (NumberFormatException ex) {
@@ -449,7 +501,7 @@ public final class PublicationRenderer {
 
   private Map<String, String> mergeRow(int instance) {
     for (var row : publication.mergeRows) {
-      int n = quantity(row);
+      int n = recordQuantity(row);
       if (instance < n) return row;
       instance -= n;
     }

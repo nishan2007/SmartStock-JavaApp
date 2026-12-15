@@ -232,10 +232,59 @@ final class StudioWorkspaceShell extends JPanel {
         addQuickAction(StudioCommand.QUICK_IMAGE.shortcut(image));
     }
 
-    void addArrangement(java.util.function.Consumer<StudioLayerOrder.Move> order, Runnable align, Runnable distribute){
-        for(var move:StudioLayerOrder.Move.values())ribbon.add(StudioCommand.layerOrder(move),()->order.accept(move));
-        ribbon.add(StudioCommand.ALIGN,align);
-        ribbon.add(StudioCommand.DISTRIBUTE,distribute);
+    void addArrangement(JTable layers, java.util.function.BooleanSupplier canReorder,
+                        java.util.function.IntSupplier selectionSize,
+                        java.util.function.Consumer<StudioLayerOrder.Move> order,
+                        java.util.function.Consumer<StudioArrange.Operation> arrange){
+        var orderButtons=new java.util.ArrayList<JButton>();
+        for(var move:StudioLayerOrder.Move.values()){
+            var command=StudioCommand.layerOrder(move);
+            JButton button=command.button(()->order.accept(move));
+            orderButtons.add(button);
+            ribbon.add(command.tab,command.group,button);
+        }
+        JButton align=StudioCommand.ALIGN.button(()->chooseArrangement(false,selectionSize.getAsInt(),arrange));
+        JButton distribute=StudioCommand.DISTRIBUTE.button(()->chooseArrangement(true,selectionSize.getAsInt(),arrange));
+        ribbon.add(StudioCommand.ALIGN.tab,StudioCommand.ALIGN.group,align);
+        ribbon.add(StudioCommand.DISTRIBUTE.tab,StudioCommand.DISTRIBUTE.group,distribute);
+        align.setToolTipText("Center a selection on the template, or align two or more objects.");
+        distribute.setToolTipText("Select at least three objects to space them evenly.");
+        Runnable refresh=()->{
+            int count=selectionSize.getAsInt();
+            align.setEnabled(count>=1);
+            distribute.setEnabled(count>=3);
+            boolean reordering=canReorder.getAsBoolean();
+            orderButtons.forEach(button->button.setEnabled(reordering));
+        };
+        layers.getSelectionModel().addListSelectionListener(e->{if(!e.getValueIsAdjusting())refresh.run();});
+        layers.getModel().addTableModelListener(e->refresh.run());
+        refresh.run();
+    }
+
+    private void chooseArrangement(boolean distribute,int count,
+                                   java.util.function.Consumer<StudioArrange.Operation> arrange){
+        var choices=new java.util.LinkedHashMap<String,StudioArrange.Operation>();
+        for(var operation:StudioArrange.Operation.values()){
+            if(operation.distributes()!=distribute||count<operation.minimumSelection())continue;
+            String label=switch(operation){
+                case TEMPLATE_HORIZONTAL -> "Center horizontally on template";
+                case TEMPLATE_VERTICAL -> "Center vertically on template";
+                case HORIZONTAL_GAPS -> "Equal horizontal gaps";
+                case VERTICAL_GAPS -> "Equal vertical gaps";
+                case LEFT -> "Left edges";
+                case CENTRE -> "Horizontal centers";
+                case RIGHT -> "Right edges";
+                case TOP -> "Top edges";
+                case MIDDLE -> "Vertical centers";
+                case BOTTOM -> "Bottom edges";
+            };
+            choices.put(label,operation);
+        }
+        if(choices.isEmpty())return;
+        String title=distribute?"Distribute":"Align";
+        Object choice=JOptionPane.showInputDialog(this,title+" selected objects",title,
+                JOptionPane.PLAIN_MESSAGE,null,choices.keySet().toArray(),choices.keySet().iterator().next());
+        if(choice!=null)arrange.accept(choices.get(choice));
     }
 
     void addZoom(Runnable out,Runnable fit,Runnable in){

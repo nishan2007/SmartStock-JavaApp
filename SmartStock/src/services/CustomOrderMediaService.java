@@ -41,6 +41,10 @@ public final class CustomOrderMediaService {
     private static final OneDriveImageCloudProvider ONEDRIVE = new OneDriveImageCloudProvider();
     private static final int CHUNK_MAX = 1024 * 1024;
     private static final Map<String,String> TYPES = Map.ofEntries(
+        Map.entry("svg","application/x-svg-source"),Map.entry("zip","application/zip"),
+        Map.entry("ai","application/illustrator"),Map.entry("eps","application/postscript"),
+        Map.entry("psd","application/vnd.adobe.photoshop"),Map.entry("cdr","application/vnd.corel-draw"),
+        Map.entry("tif","image/tiff"),Map.entry("tiff","image/tiff"),
         Map.entry("jpg","image/jpeg"), Map.entry("jpeg","image/jpeg"), Map.entry("png","image/png"),
         Map.entry("webp","image/webp"), Map.entry("gif","image/gif"), Map.entry("pdf","application/pdf"),
         Map.entry("doc","application/msword"),
@@ -97,6 +101,22 @@ public final class CustomOrderMediaService {
     }
 
     public static Completed finish(Connection c,UUID id,int locationId,Integer staff,UUID customerLink)throws Exception{
+        return finish(c,id,locationId,staff,customerLink,null);
+    }
+
+    static void attachStagedFile(Connection c,long orderId,long lineId,int locationId,String filename,
+                                 long size,int staff,Path staged)throws Exception{
+        try {
+            if(!Files.isRegularFile(staged)||Files.size(staged)!=size)
+                throw new IllegalArgumentException("The upload is incomplete. Try placing the order again.");
+            var upload=begin(c,orderId,lineId,locationId,"ATTACHMENT",filename,size,sha256(staged),staff,null,null,null);
+            finish(c,upload.uploadId(),locationId,staff,null,staged);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException(filename+": "+error.getMessage());
+        }
+    }
+
+    private static Completed finish(Connection c,UUID id,int locationId,Integer staff,UUID customerLink,Path intakeFile)throws Exception{
         try(PreparedStatement p=c.prepareStatement("SELECT custom_order_id,custom_order_line_id,kind,filename,content_type,expected_bytes,received_bytes,sha256,staff_user_id,customer_link_id,override_by_user_id,override_reason FROM custom_order_file_uploads WHERE upload_id=? AND expires_at>now() FOR UPDATE")){p.setObject(1,id);try(ResultSet r=p.executeQuery()){
             if(!r.next()){
                 if(customerLink!=null)try(PreparedStatement existing=c.prepareStatement("SELECT 1 FROM custom_order_files f JOIN custom_order_access_links l ON l.custom_order_id=f.custom_order_id WHERE f.file_id=? AND l.link_id=? AND f.uploaded_by_customer=TRUE")){existing.setObject(1,id);existing.setObject(2,customerLink);try(ResultSet done=existing.executeQuery()){if(done.next())return new Completed(id,null,0);}}
@@ -104,7 +124,7 @@ public final class CustomOrderMediaService {
             }
             if(!java.util.Objects.equals(staff,r.getObject(9))||!java.util.Objects.equals(customerLink,r.getObject(10,UUID.class)))throw new IllegalArgumentException("Upload session expired or unavailable.");
             long order=r.getLong(1),line=r.getLong(2),expected=r.getLong(6);String kind=r.getString(3),name=r.getString(4),mime=r.getString(5),hash=r.getString(8);requireLine(c,order,line,locationId);
-            Path staged=stage(id);if(expected!=r.getLong(7)||!Files.isRegularFile(staged)||Files.size(staged)!=expected)throw new IllegalArgumentException("The upload is incomplete or its checksum did not match.");
+            Path staged=intakeFile==null?stage(id):intakeFile;if((intakeFile==null&&expected!=r.getLong(7))||!Files.isRegularFile(staged)||Files.size(staged)!=expected)throw new IllegalArgumentException("The upload is incomplete or its checksum did not match.");
             String actualHash=sha256(staged);if(!hash.equals("0".repeat(64))&&!hash.equals(actualHash))throw new IllegalArgumentException("The upload checksum did not match.");hash=actualHash;verifySignature(staged,mime);
             UUID file=id;String key=file.toString();Path target=asset(key);Files.copy(staged,target,StandardCopyOption.REPLACE_EXISTING);SecureFilePermissions.restrictFileToOwner(target);
             String token=null;int revision=0;
@@ -124,6 +144,16 @@ public final class CustomOrderMediaService {
 
     private static void verifySignature(Path path,String mime)throws Exception{
         byte[] b;try(InputStream in=Files.newInputStream(path)){b=in.readNBytes(12);}boolean valid=switch(mime){
+            case "application/x-svg-source"->{
+                try(var stream=Files.newInputStream(path)){
+                    String header=new String(stream.readNBytes(4096),java.nio.charset.StandardCharsets.UTF_8).stripLeading();
+                    yield (header.startsWith("<")||header.startsWith("\uFEFF"))&&header.contains("<svg");
+                }
+            }
+            case "application/illustrator","application/postscript"->b.length>=4&&b[0]=='%'&&((b[1]=='!'&&b[2]=='P'&&b[3]=='S')||(b[1]=='P'&&b[2]=='D'&&b[3]=='F'));
+            case "application/vnd.adobe.photoshop"->b.length>=4&&b[0]=='8'&&b[1]=='B'&&b[2]=='P'&&b[3]=='S';
+            case "application/vnd.corel-draw"->b.length>=12&&((b[0]=='P'&&b[1]=='K')||(b[8]=='C'&&b[9]=='D'&&b[10]=='R'));
+            case "image/tiff"->b.length>=4&&((b[0]=='I'&&b[1]=='I'&&b[2]==42&&b[3]==0)||(b[0]=='M'&&b[1]=='M'&&b[2]==0&&b[3]==42));
             case "image/jpeg"->b.length>=3&&(b[0]&255)==255&&(b[1]&255)==216&&(b[2]&255)==255;
             case "image/png"->b.length>=8&&(b[0]&255)==137&&b[1]==80&&b[2]==78&&b[3]==71;
             case "image/gif"->b.length>=6&&b[0]=='G'&&b[1]=='I'&&b[2]=='F';

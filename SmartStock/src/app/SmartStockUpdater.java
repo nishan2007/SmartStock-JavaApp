@@ -154,8 +154,10 @@ public final class SmartStockUpdater {
                     try {
                         UpdaterProgress.stage("Restoring previous installation");
                         restoreBackup(appDir, backupDir);
-                        updateSyncServiceCopy(appDir, props);
-                        installationRecovery = "The previous application and service files were restored.";
+                        // The Windows service swap is the final commit point. A failed
+                        // swap leaves its old payload in place, possibly still locked.
+                        if (!isWindows()) updateSyncServiceCopy(appDir, props);
+                        installationRecovery = "The previous desktop application was restored.";
                     } catch (Exception restoreError) {
                         ex.addSuppressed(restoreError);
                         installationRecovery = "Restoring the previous installation failed: " + rootMessage(restoreError);
@@ -524,14 +526,27 @@ public final class SmartStockUpdater {
         if (parent == null) return;
         Path staged = parent.resolve(".app-update-" + UUID.randomUUID());
         Path previous = parent.resolve(".app-previous-" + UUID.randomUUID());
-        // The scheduled task can respawn its JVM while the task stop command
-        // returns. Repeat the process shutdown immediately before swapping the
-        // directory so Windows has no live handle to the old copy.
-        if (isWindows()) {
-            terminateWindowsJavaSyncProcesses(props);
-            terminateWindowsSyncServiceCloudflareProcesses(props);
-        }
         Files.createDirectories(staged);
+        try {
+            stageServicePayload(appDir, staged);
+            if (isWindows()) {
+                // The Windows launcher discovers the JAR at startup. Finish all
+                // registration work before committing either version of the payload.
+                String name = findReleaseJar(staged).getFileName().toString();
+                updateSyncServiceLauncher(syncServiceAppDir, name, props);
+                updateWindowsSyncServiceTask(props, syncServiceAppDir, name);
+                stopWindowsServiceProcesses(props);
+            }
+            swapServicePayload(syncServiceAppDir, staged, previous);
+        } finally {
+            deleteRecursivelyQuietly(staged);
+        }
+        deleteRecursivelyQuietly(previous);
+        if (isMac()) updateSyncServiceLauncher(syncServiceAppDir,
+                findReleaseJar(syncServiceAppDir).getFileName().toString(), props);
+    }
+
+    private static void stageServicePayload(Path appDir, Path staged) throws IOException {
         try (Stream<Path> stream = Files.list(appDir)) {
             for (Path source : stream.toList()) {
                 String name = source.getFileName().toString();
@@ -541,38 +556,67 @@ public final class SmartStockUpdater {
             }
         }
         validateApplicationPayload(staged);
-        try {
-            IOException moveFailure = null;
-            for (int attempt = 0; attempt < 20; attempt++) {
-                try {
-                    Files.move(syncServiceAppDir, previous);
-                    moveFailure = null;
-                    break;
-                } catch (IOException ex) {
-                    moveFailure = ex;
-                    if (isWindows()) {
-                        terminateWindowsJavaSyncProcesses(props);
-                        terminateWindowsSyncServiceCloudflareProcesses(props);
-                    }
-                    sleepQuietly(250);
-                }
-            }
-            if (moveFailure != null) throw moveFailure;
+    }
+
+    static void swapServicePayload(Path live, Path staged, Path previous) throws IOException {
+        for (int attempt = 0; ; attempt++) {
             try {
-                Files.move(staged, syncServiceAppDir);
-            } catch (IOException installError) {
-                Files.move(previous, syncServiceAppDir);
-                throw installError;
+                Files.move(live, previous);
+                break;
+            } catch (java.nio.file.FileSystemException locked) {
+                if (!isWindows() || !Files.isDirectory(live) || Files.exists(previous)) throw locked;
+                if (attempt < 8) {
+                    sleepQuietly(250);
+                    continue;
+                }
+                // A shell can hold the directory as its working directory even
+                // after the service exits. Never terminate unrelated processes.
+                log("Service directory busy, checking payload for a JAR-only swap: " + locked.getMessage());
+                replaceServiceJar(live, staged, previous);
+                return;
             }
-        } finally {
-            deleteRecursivelyQuietly(staged);
         }
-        Path serviceJar = findReleaseJar(syncServiceAppDir);
-        if (serviceJar != null) {
-            updateSyncServiceLauncher(syncServiceAppDir, serviceJar.getFileName().toString(), props);
-            updateWindowsSyncServiceTask(props, syncServiceAppDir, serviceJar.getFileName().toString());
+        try {
+            Files.move(staged, live);
+        } catch (IOException failure) {
+            Files.move(previous, live);
+            throw failure;
         }
-        deleteRecursivelyQuietly(previous);
+    }
+
+    static void replaceServiceJar(Path live, Path staged, Path previous) throws IOException {
+        List<Path> installed;
+        try (var entries = Files.list(live)) {
+            installed = entries.filter(p -> isAppJar(p.getFileName().toString())).toList();
+        }
+        if (installed.size() != 1 || !sameDependencies(live.resolve("dependency"), staged.resolve("dependency")))
+            throw new IOException("The background server folder is locked and its libraries need replacing. "
+                    + "Close programs using " + live + " and retry. The service files were not changed.");
+        Path oldJar = installed.get(0), next = findReleaseJar(staged);
+        if (next == null) throw new IOException("Missing staged server JAR.");
+        Files.createDirectory(previous);
+        Path saved = previous.resolve(oldJar.getFileName());
+        Files.move(oldJar, saved);
+        try {
+            Files.move(next, live.resolve(next.getFileName()));
+        } catch (IOException failure) {
+            Files.move(saved, oldJar);
+            throw failure;
+        }
+        log("Replaced the background server JAR with byte-identical installed dependencies.");
+    }
+
+    private static boolean sameDependencies(Path left, Path right) throws IOException {
+        if (Files.isSymbolicLink(left) || Files.isSymbolicLink(right)) return false;
+        if (!Files.isDirectory(left) || !Files.isDirectory(right))
+            return Files.isRegularFile(left) && Files.isRegularFile(right) && Files.mismatch(left, right) == -1;
+        try (var a = Files.list(left); var b = Files.list(right)) {
+            var entries = a.toList();
+            if (entries.size() != b.count()) return false;
+            for (Path file : entries)
+                if (!sameDependencies(file, right.resolve(file.getFileName()))) return false;
+            return true;
+        }
     }
 
     private static void validateApplicationPayload(Path stagedAppDir) throws IOException {
@@ -638,6 +682,11 @@ public final class SmartStockUpdater {
                 + "' -PathType Leaf)){throw 'Bundled server Java is missing'};"
                 + "$launcher='" + powerShellQuote(launcher.toString()) + "';"
                 + "if(!(Test-Path -LiteralPath $launcher -PathType Leaf)){throw 'Server launcher is missing'};"
+                // The updater already has administrator approval. Start the local database
+                // before requesting the LAN task, including during rollback.
+                + "$pg=@(Get-Service 'postgresql*' -ErrorAction SilentlyContinue);"
+                + "if($pg.Count -eq 1 -and $pg[0].Status -eq 'Stopped'){"
+                + "Start-Service -InputObject $pg[0] -ErrorAction Stop};"
                 + "$cmd=Join-Path $env:SystemRoot 'System32\\cmd.exe';"
                 + "$arguments='/d /s /c \"\"'+$launcher+'\"\"';"
                 + "$action=New-ScheduledTaskAction -Execute $cmd -Argument $arguments -WorkingDirectory '"
@@ -892,7 +941,7 @@ public final class SmartStockUpdater {
         throw last == null ? new IOException("Could not delete " + path) : last;
     }
 
-    private static void stopSyncService(Properties props) {
+    private static void stopSyncService(Properties props) throws IOException {
         if (!requiresServer(props)) return;
         UpdaterProgress.stage("Stopping background service");
         if (isMac()) {
@@ -900,11 +949,9 @@ public final class SmartStockUpdater {
             return;
         }
         terminateWindowsApplicationProcessTree();
-        runWindowsTaskCommand(props.getProperty("sync.service.task.name"), "/End");
+        stopWindowsServiceProcesses(props);
         terminateWindowsServerProcessTree();
         terminateWindowsDesktopJavaProcesses(props);
-        terminateWindowsJavaSyncProcesses(props);
-        terminateWindowsSyncServiceCloudflareProcesses(props);
         String desktopAppDir = props.getProperty("app.dir", "").trim();
         if (!desktopAppDir.isEmpty()) {
             Properties desktopTunnel = new Properties();
@@ -912,6 +959,18 @@ public final class SmartStockUpdater {
             terminateWindowsSyncServiceCloudflareProcesses(desktopTunnel);
         }
         waitForWindowsDesktopExit(props);
+    }
+
+    private static void stopWindowsServiceProcesses(Properties props) throws IOException {
+        if (!isWindows()) return;
+        String task = props.getProperty("sync.service.task.name", "").trim();
+        if (!task.isEmpty()) {
+            runRequiredCommand(windowsServiceStopCommand(task, Path.of(required(props, "java.bin")),
+                    Path.of(required(props, "sync.service.app.dir"))),
+                    "Could not stop the SmartStock background task and its launcher");
+        }
+        terminateWindowsJavaSyncProcesses(props);
+        terminateWindowsSyncServiceCloudflareProcesses(props);
     }
 
     private static void terminateRecordedDesktopProcess(Properties props) {
@@ -1031,14 +1090,46 @@ public final class SmartStockUpdater {
         return process.exitValue() == 0 ? output : "";
     }
 
-    private static void runWindowsTaskCommand(String taskName, String action) {
-        if (taskName == null || taskName.isBlank() || !isWindows()) {
-            return;
-        }
-        try {
-            new ProcessBuilder("schtasks", action, "/TN", taskName).start().waitFor();
-        } catch (Exception ignored) {
-        }
+    static List<String> windowsServiceStopCommand(String taskName, Path javaBin, Path app) {
+        // Windows ProcessHandle can omit JVM arguments. CIM also sees the
+        // command shell used by the scheduled task and the manual shortcut.
+        String script = """
+                $ErrorActionPreference='Stop'
+                $name='%s'
+                $bin='%s'
+                $launcher='%s'
+                $task=Get-ScheduledTask -TaskPath '\\' -TaskName $name
+                if ($task.State -in 'Running','Queued') { $task | Stop-ScheduledTask }
+                $until=[DateTime]::UtcNow.AddSeconds(20)
+                do {
+                    $state=(Get-ScheduledTask -TaskPath '\\' -TaskName $name).State
+                    $remaining=@(Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe' OR Name='cmd.exe'" |
+                        Where-Object {
+                            ($_.Name -eq 'cmd.exe' -and $_.CommandLine -and
+                                $_.CommandLine.TrimEnd('"',' ').EndsWith($launcher,[StringComparison]::OrdinalIgnoreCase) -and
+                                $_.CommandLine -match '/c\\s+"{1,2}[^"]+"{1,2}\\s*$') -or
+                            ($_.ExecutablePath -and $_.Name -in 'java.exe','javaw.exe' -and
+                                [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq $bin -and
+                                $_.CommandLine -match '(?i)\\s-jar\\s+"?[^"]*inventory-management-[^"]+?\\.jar"?\\s+--sync-service(\\s|$)')
+                        })
+                    if ($state -eq 'Ready' -and !$remaining.Count) { exit 0 }
+                    foreach ($p in $remaining) {
+                        Write-Output ('Stopping SmartStock service process '+$p.Name+' PID '+$p.ProcessId)
+                        Invoke-CimMethod -InputObject $p -MethodName Terminate -ErrorAction SilentlyContinue | Out-Null
+                    }
+                    Start-Sleep -Milliseconds 300
+                } while ([DateTime]::UtcNow -lt $until)
+                throw ('Task state '+$state+'; remaining server PIDs '+($remaining.ProcessId -join ','))
+                """.formatted(powerShellQuote(taskName), powerShellQuote(javaBin.getParent().toString()),
+                powerShellQuote(app.getParent().resolve("run-smartstock-sync-service.cmd").toString()));
+        return encodedWindowsCommand(script);
+    }
+
+    private static List<String> encodedWindowsCommand(String script) {
+        String encoded = java.util.Base64.getEncoder().encodeToString(
+                script.getBytes(java.nio.charset.StandardCharsets.UTF_16LE));
+        return List.of(windowsPowerShellExecutable(), "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded);
     }
 
     static List<String> windowsServerTerminationCommand() {
@@ -1206,8 +1297,7 @@ public final class SmartStockUpdater {
                 + "[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "
                 + "$result=Invoke-CimMethod -InputObject $_ -MethodName Terminate -ErrorAction Stop;"
                 + "if($result.ReturnValue-ne 0){throw ('Tunnel termination failed with code '+$result.ReturnValue)}}";
-        return List.of(windowsPowerShellExecutable(), "-NoProfile", "-NonInteractive",
-                "-ExecutionPolicy", "Bypass", "-Command", script);
+        return encodedWindowsCommand(script);
     }
 
     private static String windowsPowerShellExecutable() {

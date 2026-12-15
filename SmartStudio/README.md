@@ -9,6 +9,13 @@ Publish it only to the Studio update feed; keep the public first-install selecti
 pointed at a full installer. Validate by applying it to an isolated copy of the
 previous release and launching that updated copy before publication.
 
+## Documents
+
+Sign in and choose **Documents** to create a letter, import a Word file, or
+continue a document saved from another SmartStudio workstation. See
+[Documents](docs/documents.md) for shared saves, offline recovery, the Windows
+engine and verification steps.
+
 ## PDF Editor (0.1.67)
 
 Sign in, then select **PDF Editor** in the workspace chooser. Local PDF merging,
@@ -135,6 +142,13 @@ Future Windows/macOS server bundles stage both models using
 The Windows release and installers include these changes. Installed apps remain
 on their earlier version until the update is applied.
 The erase/restore brush is a separate future improvement.
+
+## Sublimation
+
+Staff can open the template designer from any product with a saved template size.
+Catalog administrators can also configure product surfaces and calibrate photos
+for finished-product proofs. See the
+[sublimation setup guide](docs/sublimation-setup.md).
 
 ## Build and run
 

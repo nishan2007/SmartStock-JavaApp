@@ -86,10 +86,7 @@ public final class CompanyBackupService {
 
         // Only the physical-server restore workflow runs this owner-level SQL.
         // Normal accounting requests cannot alter or truncate the history tables.
-        for(TableInfo table:tables) {
-            if(table.name().equals("balance_sheet_workspace_events")||table.name().equals("balance_sheet_workspace_snapshots"))
-                sql.append("ALTER TABLE ").append(table.qualifiedName()).append(" DISABLE TRIGGER USER;\n");
-        }
+        appendRestoreTriggerState(tables,sql,false);
 
         if (!tables.isEmpty()) {
             sql.append("TRUNCATE TABLE ");
@@ -116,12 +113,24 @@ public final class CompanyBackupService {
             appendSequenceResets(table, sql);
         }
 
-        for(TableInfo table:tables) {
-            if(table.name().equals("balance_sheet_workspace_events")||table.name().equals("balance_sheet_workspace_snapshots"))
-                sql.append("ALTER TABLE ").append(table.qualifiedName()).append(" ENABLE TRIGGER USER;\n");
-        }
+        appendRestoreTriggerState(tables,sql,true);
         sql.append("\nCOMMIT;\n");
         return new BackupData(sql.toString(),tables.size(),rowCount,assets);
+    }
+
+    private static void appendRestoreTriggerState(List<TableInfo> tables,StringBuilder sql,boolean enabled){
+        String state=enabled?" ENABLE TRIGGER ":" DISABLE TRIGGER ";
+        boolean hasLoyalty=tables.stream().anyMatch(table->table.schema().equals("public")&&table.name().equals("loyalty_documents"));
+        for(TableInfo table:tables){
+            String trigger=switch(table.name()){
+                case "balance_sheet_workspace_events","balance_sheet_workspace_snapshots"->"USER";
+                // Restore the captured loyalty documents from the backup instead of regenerating them from sales or orders.
+                case "sales"->hasLoyalty&&table.schema().equals("public")?"loyalty_capture_sale":null;
+                case "custom_orders"->hasLoyalty&&table.schema().equals("public")?"loyalty_capture_order":null;
+                default->null;
+            };
+            if(trigger!=null)sql.append("ALTER TABLE ").append(table.qualifiedName()).append(state).append(trigger).append(";\n");
+        }
     }
 
     record BackupData(String sql,int tables,int rows,Map<String,StorageAsset> assets) { }
@@ -446,6 +455,7 @@ public final class CompanyBackupService {
                 }
             }
 
+            StudioSublimationSetups.current().exportTo(zip);
             zip.putNextEntry(new ZipEntry(ASSET_MANIFEST_ENTRY));
             zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
@@ -459,6 +469,7 @@ public final class CompanyBackupService {
         List<PackagedAsset> assets = new ArrayList<>();
         try {
             Map<String, byte[]> entryData = readBackupEntries(backupFile);
+            var sublimationSetups = StudioSublimationSetups.validateBackup(entryData);
             byte[] sqlBytes = entryData.get(DATA_SQL_ENTRY);
             if (sqlBytes == null) {
                 throw new IOException("Backup package is missing data.sql.");
@@ -479,6 +490,7 @@ public final class CompanyBackupService {
             try (Connection conn = DB.getConnection()) {
                 statements = SqlScriptRunner.runScript(conn, sqlPath);
             }
+            StudioSublimationSetups.current().restoreFrom(sublimationSetups);
             int restoredAssets = 0;
             int skippedAssets = 0;
             for (PackagedAsset asset : assets) {
@@ -531,6 +543,7 @@ public final class CompanyBackupService {
             throw new IOException("Backup package is too large.");
         }
         Map<String, byte[]> entryData = new LinkedHashMap<>();
+        long sublimationBytes = 0;
         try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(backupFile))) {
             ZipEntry entry;
             int entryCount = 0;
@@ -547,7 +560,11 @@ public final class CompanyBackupService {
                     throw new IOException("Backup package contains duplicate file entries.");
                 }
                 long maxBytes = maxBytesForEntry(name);
-                entryData.put(name, readEntryBytes(zip, maxBytes));
+                byte[] bytes = readEntryBytes(zip, maxBytes);
+                if (name.startsWith(StudioSublimationSetups.BACKUP_PREFIX)
+                        && (sublimationBytes += bytes.length) > 256L * 1024 * 1024)
+                    throw new IOException("The sublimation setups in the backup are too large.");
+                entryData.put(name, bytes);
             }
         }
         return entryData;
@@ -575,6 +592,7 @@ public final class CompanyBackupService {
         if (ASSET_MANIFEST_ENTRY.equals(name)) {
             return MAX_MANIFEST_BYTES;
         }
+        if (name.startsWith(StudioSublimationSetups.BACKUP_PREFIX)) return 2_000_000;
         return MAX_ASSET_BYTES;
     }
 
@@ -587,7 +605,8 @@ public final class CompanyBackupService {
                 && !name.contains("\\")
                 && (DATA_SQL_ENTRY.equals(name)
                 || ASSET_MANIFEST_ENTRY.equals(name)
-                || name.startsWith(ASSET_PREFIX));
+                || name.startsWith(ASSET_PREFIX)
+                || name.startsWith(StudioSublimationSetups.BACKUP_PREFIX));
     }
 
     private static DownloadedAsset downloadAsset(StorageAsset asset) throws IOException, InterruptedException {

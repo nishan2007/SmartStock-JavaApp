@@ -3,6 +3,7 @@ package ui.screens.customorders;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import services.CustomOrderSkuGenerator;
+import services.HeatingSettings;
 import services.ShirtDesignerService;
 import services.LanApiClient;
 import services.LanJson;
@@ -30,6 +31,7 @@ import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
@@ -52,6 +54,7 @@ public final class CustomOrderItems extends JFrame {
     }
 
     private final CatalogAccess catalog;
+    private final CustomOrderQuickPicksPanel quickPicksPanel;
     private LanCustomOrderCatalogAdminService.State state;
     private CustomItemInventoryPanel inventoryPanel;
     private Editor itemDialog;
@@ -68,6 +71,9 @@ public final class CustomOrderItems extends JFrame {
     private final JComboBox<String>templateUnit=new JComboBox<>(new String[]{"IN","FT","YD","CM","M"});
     private final JComboBox<String> shirtType=new JComboBox<>(new String[]{"T-shirt","Polo"}),shirtNeckline=new JComboBox<>(new String[]{"Round neck","V-neck"}),shirtFabric=new JComboBox<>(new String[]{"Normal","Dry-fit"});
     private final JComboBox<Object> serviceCategory=new JComboBox<>(services.CustomItemCategory.values());
+    private final JPanel heatingFields = fields();
+    private final JTabbedPane heatingTabs = new JTabbedPane();
+    private final List<HeatingPresetFields> heatingPresets = new ArrayList<>(HeatingSettings.MAX_PRESETS);
     private boolean loadingShirtFields;
     private final JCheckBox variants=new JCheckBox("Track sizes / variants"),sellInPos=new JCheckBox("Sell in normal POS (without printing)"),active=new JCheckBox("Active",true),templateUsesOrderArea=new JCheckBox("Use order measurements for area-priced design");private Long itemId;
 
@@ -110,6 +116,8 @@ public final class CustomOrderItems extends JFrame {
             }
         }, this::openItemEditor, () -> openItemEditor(null));
         tabs.addTab("Custom Inventory", inventoryPanel);
+        quickPicksPanel = new CustomOrderQuickPicksPanel(this::mutate,this::refresh);
+        tabs.addTab("Quick Picks",quickPicksPanel);
         tabs.addTab("Print Materials", materialsTab());
         tabs.addTab("Design Placements", placementsTab());
         tabs.setSelectedComponent(inventoryPanel);
@@ -118,6 +126,7 @@ public final class CustomOrderItems extends JFrame {
         add(loadingState, BorderLayout.SOUTH);
         imageHost.setOpaque(false);
         imageHost.add(image);
+        setupHeatingFields();
         wire();
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override public void windowOpened(java.awt.event.WindowEvent event) {
@@ -288,7 +297,7 @@ public final class CustomOrderItems extends JFrame {
         row(template,2,"Template unit",templateUnit);
         row(template,3,"",templateUsesOrderArea);
         return new Section[]{
-                new Section("Details", "Item Details", columns(details, shirt, identifiers), null),
+                new Section("Details", "Item Details", columns(details, shirt, heatingFields, identifiers), null),
                 new Section("Pricing & stock", columns(pricing, stock)),
                 new Section("Template", topAligned(template)),
                 new Section("Photos", topAligned(imageHost))
@@ -303,7 +312,105 @@ public final class CustomOrderItems extends JFrame {
                 dimensionUnit.getSelectedItem(), maxWidth.getText(), maxLength.getText(), templateWidth.getText(),
                 templateHeight.getText(), templateUnit.getSelectedItem(), templateUsesOrderArea.isSelected(),
                 quantity.getText(), reorder.getText(), variants.isSelected(), active.isSelected(), sellInPos.isSelected(),
+                heatingPresets.stream().map(HeatingPresetFields::draft).toList(),
                 currentShirtConfig(), image.getImageUrl(), image.getAdditionalImageUrls());
+    }
+
+    private void heatingFieldState() {
+        heatingFields.setVisible(serviceCategory.getSelectedItem() == services.CustomItemCategory.SUBLIMATION);
+    }
+
+    private void setupHeatingFields() {
+        for (int index = 0; index < HeatingSettings.MAX_PRESETS; index++) {
+            var preset = new HeatingPresetFields();
+            heatingPresets.add(preset);
+            heatingTabs.addTab("Preset " + (index + 1), topAligned(preset.panel));
+        }
+        row(heatingFields,0,"",heading("Heating Settings",15f));
+        row(heatingFields,1,"",heatingTabs);
+        heatingFieldState();
+    }
+
+    private void loadHeatingPresets(HeatingSettings[] saved, HeatingSettings legacy) {
+        for (int index = 0; index < heatingPresets.size(); index++) {
+            var settings = saved != null && index < saved.length ? saved[index] : index == 0 ? legacy : null;
+            heatingPresets.get(index).load(settings);
+        }
+        heatingTabs.setSelectedIndex(0);
+    }
+
+    private HeatingSettings[] readHeatingPresets() {
+        var settings = new HeatingSettings[heatingPresets.size()];
+        for (int index = 0; index < heatingPresets.size(); index++) {
+            try {
+                settings[index] = heatingPresets.get(index).read();
+            } catch (IllegalArgumentException ex) {
+                heatingTabs.setSelectedIndex(index);
+                throw new IllegalArgumentException("Heating preset " + (index + 1) + " — " + ex.getMessage(), ex);
+            }
+        }
+        return settings;
+    }
+
+    private static final class HeatingPresetFields {
+        private final JPanel panel = fields();
+        private final JTextField time = new JTextField();
+        private final JTextField kg = new JTextField();
+        private final JTextField temperature = new JTextField();
+        private final JComboBox<Object> machine = choices("Select machine", HeatingSettings.Machine.values());
+        private final JComboBox<Object> wrap = choices("Select wrap", HeatingSettings.Wrap.values());
+        private final JComboBox<Object> pressure = choices("Select pressure", HeatingSettings.Pressure.values());
+        private final JComboBox<HeatingSettings.TemperatureUnit> unit =
+                new JComboBox<>(HeatingSettings.TemperatureUnit.values());
+
+        private HeatingPresetFields() {
+            row(panel,0,"Machine",machine);
+            row(panel,1,"Wrap",wrap);
+            row(panel,2,"Heating time (seconds)",time);
+            row(panel,3,"Pressure",pressure);
+            row(panel,4,"Pressure (kg)",kg);
+            row(panel,5,"Temperature",temperature);
+            row(panel,6,"Temperature unit",unit);
+            pressure.addActionListener(event -> kg.setEnabled(pressure.getSelectedItem() == HeatingSettings.Pressure.KG));
+            load(null);
+        }
+
+        private static JComboBox<Object> choices(String placeholder, Object[] options) {
+            var box = new JComboBox<>();
+            box.addItem(placeholder);
+            for (var option : options) box.addItem(option);
+            return box;
+        }
+
+        private void load(HeatingSettings saved) {
+            time.setText(saved == null || saved.timeSeconds() == null ? "" : saved.timeSeconds().toString());
+            machine.setSelectedItem(saved == null || saved.machine() == null ? machine.getItemAt(0) : saved.machine());
+            wrap.setSelectedItem(saved == null || saved.wrap() == null ? wrap.getItemAt(0) : saved.wrap());
+            pressure.setSelectedItem(saved == null || saved.pressure() == null ? pressure.getItemAt(0) : saved.pressure());
+            kg.setText(saved == null ? "" : money(saved.pressureKg()));
+            kg.setEnabled(pressure.getSelectedItem() == HeatingSettings.Pressure.KG);
+            temperature.setText(saved == null ? "" : money(saved.temperature()));
+            unit.setSelectedItem(saved == null || saved.temperatureUnit() == null ? HeatingSettings.TemperatureUnit.C : saved.temperatureUnit());
+        }
+
+        private List<?> draft() {
+            return Arrays.asList(machine.getSelectedItem(), wrap.getSelectedItem(), time.getText(), pressure.getSelectedItem(),
+                    kg.getText(), temperature.getText(), unit.getSelectedItem());
+        }
+
+        private HeatingSettings read() {
+            var selectedMachine = machine.getSelectedItem() instanceof HeatingSettings.Machine value ? value : null;
+            var selectedWrap = wrap.getSelectedItem() instanceof HeatingSettings.Wrap value ? value : null;
+            Integer seconds = time.getText().isBlank() ? null : integer(time, "heating time in whole seconds");
+            var mode = pressure.getSelectedItem() instanceof HeatingSettings.Pressure value ? value : null;
+            BigDecimal amount = mode == HeatingSettings.Pressure.KG ? decimal(kg, "pressure in kg", false) : null;
+            BigDecimal degrees = decimal(temperature, "temperature", false);
+            if (selectedMachine == null && selectedWrap == null && seconds == null && mode == null && degrees == null) return null;
+            var settings = new HeatingSettings(seconds, mode, amount, degrees,
+                    (HeatingSettings.TemperatureUnit) unit.getSelectedItem(), selectedMachine, selectedWrap);
+            settings.validate();
+            return settings;
+        }
     }
 
     private static void openOnActivation(JTable table, JButton edit) {
@@ -328,13 +435,13 @@ public final class CustomOrderItems extends JFrame {
                 if(state==null)return false;long id=((Number)entry.getValue(0)).longValue();
                 return state.items().stream().filter(item->item.itemId()==id).anyMatch(item->services.CustomCatalogSearch.matchesItem(item,v));
             }
-        });}));name.getDocument().addDocumentListener(listener(()->sku.setText(CustomOrderSkuGenerator.itemSku(name.getText()))));pricingType.addActionListener(e->fieldState());productType.addActionListener(e->fieldState());variants.addActionListener(e->fieldState());serviceCategory.addActionListener(e->shirtFieldState());shirtType.addActionListener(e->{if(!loadingShirtFields){shirtNeckline.setSelectedIndex(0);shirtFieldState();}});shirtFieldState();}
+        });}));name.getDocument().addDocumentListener(listener(()->sku.setText(CustomOrderSkuGenerator.itemSku(name.getText()))));pricingType.addActionListener(e->fieldState());productType.addActionListener(e->fieldState());variants.addActionListener(e->fieldState());serviceCategory.addActionListener(e->{shirtFieldState();heatingFieldState();});shirtType.addActionListener(e->{if(!loadingShirtFields){shirtNeckline.setSelectedIndex(0);shirtFieldState();}});shirtFieldState();}
     private void refresh(){CachedUiLoader.load(this,"custom-catalog:admin",LanCustomOrderCatalogAdminService.State.class,SessionDataCache.SCREEN_TTL,loadingState,catalog::load,this::applyCatalogState);}
-    private void applyCatalogState(LanCustomOrderCatalogAdminService.State loaded) { state=loaded;render();inventoryPanel.setState(loaded); }
+    private void applyCatalogState(LanCustomOrderCatalogAdminService.State loaded) { state=loaded;render();inventoryPanel.setState(loaded);quickPicksPanel.setState(loaded); }
     private void render(){Long keepItem=selectedId(itemTable,itemModel),keepMaterial=materialId;itemModel.setRowCount(0);for(var x:state.items())if(!x.archived())itemModel.addRow(new Object[]{x.itemId(),x.name(),x.size(),x.color(),x.sku(),x.categoryName(),x.itemType(),x.brand(),x.pricingType(),money(x.fixedPrice()),x.hasVariants()?"Yes":"No",x.quantity(),x.reorderLevel(),x.active(),x.sellInPos()});materialModel.setRowCount(0);for(var x:state.materials())materialModel.addRow(new Object[]{x.materialId(),x.name(),x.active(),x.description(),services.PrintMaterialColors.format(x.availableColors())});placementModel.setRowCount(0);for(var x:state.placements())placementModel.addRow(new Object[]{x.placementId(),x.name(),x.sortOrder(),x.active()});if(keepMaterial!=null)renderPresets(keepMaterial);selectRow(itemTable,itemModel,keepItem);selectRow(materialTable,materialModel,keepMaterial);}
     private void renderPresets(Long id){presetModel.setRowCount(0);if(id==null)return;for(var x:state.presets())if(x.materialId()==id)presetModel.addRow(new Object[]{x.presetId(),x.name(),x.pricingMode(),money(x.price()),x.active(),x.widthIn(),x.heightIn()});}
 
-    private void loadItem(LanCustomOrderCatalogAdminService.Item x){itemId=x.itemId();sellInPos.setSelected(x.sellInPos());serviceCategory.setSelectedItem(services.CustomItemCategories.choice(GSON.toJsonTree(x).getAsJsonObject(),state.customCategories()));name.setText(x.name());size.setText(x.size());color.setText(x.color());sku.setText(x.sku());barcode.setText(x.barcode());description.setText(x.description());department.setSelectedDepartment(x.categoryId(),x.categoryName());classification.setValues(x.categoryId(),x.itemType(),x.brand());image.setFallbackPictures(ui.helpers.CustomItemPictures.variants(x));image.setImageUrl(x.imageUrl());image.setAdditionalImageUrls(x.additionalImageUrls());shirtConfig=x.shirtDesignerConfig().deepCopy();loadShirtFields();productType.setSelectedItem(x.productType());pricingType.setSelectedItem(x.pricingType());price.setText(money(x.fixedPrice()));areaUnit.setSelectedItem(x.areaPriceUnit());dimensionUnit.setSelectedItem(x.dimensionUnit());maxWidth.setText(money(x.maxWidth()));maxLength.setText(money(x.maxLength()));templateWidth.setText(money(x.templateWidth()));templateHeight.setText(money(x.templateHeight()));templateUnit.setSelectedItem(x.templateUnit());templateUsesOrderArea.setSelected(x.templateUsesOrderArea());quantity.setText(money(x.quantity()));reorder.setText(money(x.reorderLevel()));variants.setSelected(x.hasVariants());active.setSelected(x.active());extraBarcodes.setText(String.join("\n",x.extraBarcodes()));fieldState();}
+    private void loadItem(LanCustomOrderCatalogAdminService.Item x){itemId=x.itemId();sellInPos.setSelected(x.sellInPos());serviceCategory.setSelectedItem(services.CustomItemCategories.choice(GSON.toJsonTree(x).getAsJsonObject(),state.customCategories()));loadHeatingPresets(x.heatingPresets(), x.heatingSettings());name.setText(x.name());size.setText(x.size());color.setText(x.color());sku.setText(x.sku());barcode.setText(x.barcode());description.setText(x.description());department.setSelectedDepartment(x.categoryId(),x.categoryName());classification.setValues(x.categoryId(),x.itemType(),x.brand());image.setFallbackPictures(ui.helpers.CustomItemPictures.variants(x));image.setImageUrl(x.imageUrl());image.setAdditionalImageUrls(x.additionalImageUrls());shirtConfig=x.shirtDesignerConfig().deepCopy();loadShirtFields();productType.setSelectedItem(x.productType());pricingType.setSelectedItem(x.pricingType());price.setText(money(x.fixedPrice()));areaUnit.setSelectedItem(x.areaPriceUnit());dimensionUnit.setSelectedItem(x.dimensionUnit());maxWidth.setText(money(x.maxWidth()));maxLength.setText(money(x.maxLength()));templateWidth.setText(money(x.templateWidth()));templateHeight.setText(money(x.templateHeight()));templateUnit.setSelectedItem(x.templateUnit());templateUsesOrderArea.setSelected(x.templateUsesOrderArea());quantity.setText(money(x.quantity()));reorder.setText(money(x.reorderLevel()));variants.setSelected(x.hasVariants());active.setSelected(x.active());extraBarcodes.setText(String.join("\n",x.extraBarcodes()));fieldState();}
     private void saveItem(Editor dialog, Runnable updateActions){
         try{
             Integer categoryId=department.getSelectedDepartmentId();
@@ -352,6 +459,7 @@ public final class CustomOrderItems extends JFrame {
             BigDecimal itemQuantity=decimal(quantity,"quantity",true),reorderLevel=decimal(reorder,"reorder level",true);
             boolean isActive=active.isSelected(), allowPos=sellInPos.isSelected(),isShirt=(serviceCategory.getSelectedItem()==services.CustomItemCategory.SHIRT),isSublimation=(serviceCategory.getSelectedItem()==services.CustomItemCategory.SUBLIMATION),isBusinessCards=(serviceCategory.getSelectedItem()==services.CustomItemCategory.BUSINESS_CARDS),isLargeFormatPrinting=(serviceCategory.getSelectedItem()==services.CustomItemCategory.LARGE_FORMAT),isLaser=(serviceCategory.getSelectedItem()==services.CustomItemCategory.LASER),orderArea=templateUsesOrderArea.isSelected();
             String customCategoryId=serviceCategory.getSelectedItem() instanceof services.CustomItemCategories.Choice choice?choice.id():"";
+            var heating = isSublimation ? readHeatingPresets() : null;
             JsonObject shirtSetup=currentShirtConfig();String canvasUnit=(String)templateUnit.getSelectedItem();
             String itemType=classification.itemTypeName(),brand=classification.brandName();
             dialog.setBusy(true);
@@ -360,10 +468,11 @@ public final class CustomOrderItems extends JFrame {
                         new ProductImageHelper.ProductImageNaming(
                                 itemName, brand, itemType, itemSize, ""),"CUSTOM_ITEM");
                 List<String> extras=ProductImageHelper.uploadAdditionalImages(sourceExtras,new ProductImageHelper.ProductImageNaming(itemName,brand,itemType,itemSize,""),"CUSTOM_ITEM");
-                var request=new LanCustomOrderCatalogAdminService.ItemSave(targetId,itemName,itemSize,itemColor,primaryBarcode,itemDescription,imageUrl,selectedProductType,selectedPricingType,itemPrice,selectedAreaUnit,selectedDimensionUnit,width,length,hasVariants,itemQuantity,reorderLevel,isActive,categoryId,itemType,brand,allowPos,codes,extras,canvasWidth,canvasHeight,canvasUnit,orderArea,isShirt,shirtSetup,isSublimation,isBusinessCards,isLargeFormatPrinting,isLaser,customCategoryId);
+                var request=new LanCustomOrderCatalogAdminService.ItemSave(targetId,itemName,itemSize,itemColor,primaryBarcode,itemDescription,imageUrl,selectedProductType,selectedPricingType,itemPrice,selectedAreaUnit,selectedDimensionUnit,width,length,hasVariants,itemQuantity,reorderLevel,isActive,categoryId,itemType,brand,allowPos,codes,extras,canvasWidth,canvasHeight,canvasUnit,orderArea,isShirt,shirtSetup,isSublimation,isBusinessCards,isLargeFormatPrinting,isLaser,customCategoryId,null,heating);
                 return new ItemMutationResult(mutate("SAVE_ITEM","item",request),imageUrl,extras);
             }, result -> reloadAfterSaved(dialog, () -> {
                 itemId = result.id();
+                if (!isSublimation) loadHeatingPresets(null, null);
                 image.setImageUrl(result.imageUrl());
                 image.setAdditionalImageUrls(result.additionalImageUrls());
                 dialog.setBusy(false);
@@ -415,7 +524,7 @@ public final class CustomOrderItems extends JFrame {
         shirtType.setEnabled(shirt);shirtFabric.setEnabled(shirt);shirtNeckline.setEnabled(shirt&&!polo);
     }
 
-    private void clearItem(){serviceCategory.setSelectedItem(services.CustomItemCategory.NONE);image.setFallbackPictures(List.of());shirtConfig=new JsonObject();loadShirtFields();itemId=null;name.setText("");size.setText("");color.setText("");sku.setText("");barcode.setText("");description.setText("");extraBarcodes.setText("");department.setSelectedDepartmentByName("Custom");classification.clearSelection();image.setImageUrl("");image.setAdditionalImageUrls(List.of());productType.setSelectedItem("INVENTORY");pricingType.setSelectedItem("VARIABLE");price.setText("");areaUnit.setSelectedIndex(0);dimensionUnit.setSelectedIndex(0);maxWidth.setText("");maxLength.setText("");templateWidth.setText("");templateHeight.setText("");templateUnit.setSelectedItem("IN");templateUsesOrderArea.setSelected(false);quantity.setText("0");reorder.setText("0");variants.setSelected(false);sellInPos.setSelected(false);active.setSelected(true);fieldState();}
+    private void clearItem(){serviceCategory.setSelectedItem(services.CustomItemCategory.NONE);loadHeatingPresets(null, null);image.setFallbackPictures(List.of());shirtConfig=new JsonObject();loadShirtFields();itemId=null;name.setText("");size.setText("");color.setText("");sku.setText("");barcode.setText("");description.setText("");extraBarcodes.setText("");department.setSelectedDepartmentByName("Custom");classification.clearSelection();image.setImageUrl("");image.setAdditionalImageUrls(List.of());productType.setSelectedItem("INVENTORY");pricingType.setSelectedItem("VARIABLE");price.setText("");areaUnit.setSelectedIndex(0);dimensionUnit.setSelectedIndex(0);maxWidth.setText("");maxLength.setText("");templateWidth.setText("");templateHeight.setText("");templateUnit.setSelectedItem("IN");templateUsesOrderArea.setSelected(false);quantity.setText("0");reorder.setText("0");variants.setSelected(false);sellInPos.setSelected(false);active.setSelected(true);fieldState();}
     private void fieldState(){boolean inventory="INVENTORY".equals(productType.getSelectedItem()),has=variants.isSelected(),area="AREA".equals(pricingType.getSelectedItem()),priced=!"VARIABLE".equals(pricingType.getSelectedItem())&&!has;price.setEnabled(priced);quantity.setEnabled(inventory&&!has);reorder.setEnabled(inventory&&!has);areaUnit.setEnabled(area);dimensionUnit.setEnabled(area);maxWidth.setEnabled(area);maxLength.setEnabled(area);templateUsesOrderArea.setEnabled(area);if(!area)templateUsesOrderArea.setSelected(false);image.setEnabled(true);}
 
     private void deactivateItem(Editor dialog) {

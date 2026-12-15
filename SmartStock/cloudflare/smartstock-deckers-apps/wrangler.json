@@ -7,5 +7,11 @@
   "preview_urls":false,
   "assets":{"directory":"../../src/shared-mobile","binding":"WORKSPACE_ASSETS","run_worker_first":true},
   "routes":[{"pattern":"deckersapps.deckers.gy","custom_domain":true}],
-  "vars":{"EMPLOYEE_TUNNEL_HOST":"scheduler.deckers.gy"}
+  "services":[{"binding":"NETWORK_PROVISIONER","service":"smartstock-network-provisioner"}],
+  "vars":{
+    "EMPLOYEE_TUNNEL_HOST":"scheduler.deckers.gy",
+    "COMPANY_DEVICE_APPROVAL":"false",
+    "MANAGED_STORE_DIRECTORY":"false",
+    "STORE_NETWORKS":[{"id":1,"name":"Skeldon"},{"id":2,"name":"Rosehall"}]
+  }
 }

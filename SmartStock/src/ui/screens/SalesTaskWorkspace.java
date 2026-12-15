@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Guided, testable presentation of a task. Persistence remains in SalesTasks/the LAN service. */
@@ -29,6 +30,7 @@ final class SalesTaskWorkspace extends JPanel {
         boolean discardChanges();
     }
     private final Handler handler;
+    private final Set<String> permissions;
     private final DefaultListModel<JsonObject> jobs=new DefaultListModel<>();
     final JList<JsonObject> jobList=new JList<>(jobs){@Override public Color getBackground(){return DeckersPalette.surface();}};
     final JTextField search=new JTextField(){@Override protected void paintComponent(Graphics graphics){super.paintComponent(graphics);if(getText().isEmpty()&&!hasFocus()){Graphics2D g=(Graphics2D)graphics.create();SalesTaskVisuals.antialias(g);SalesTaskVisuals.icon("search",DeckersPalette.muted(),17).paintIcon(this,g,12,(getHeight()-17)/2);g.setFont(font(Font.PLAIN,14));g.setColor(DeckersPalette.muted());g.drawString("Search by name, phone or task #",38,(getHeight()-g.getFontMetrics().getHeight())/2+g.getFontMetrics().getAscent());g.dispose();}}};
@@ -54,6 +56,8 @@ final class SalesTaskWorkspace extends JPanel {
     private final JTextArea history=new JTextArea();
     private final JList<String> files=new JList<>(fileNames){@Override public Color getBackground(){return DeckersPalette.surface();}};
     private final JButton attach=button("Add file…"),download=button("Save file…"),add=button("Add to task"),misc=button("Service charge…"),remove=button("Remove line");
+    private final JButton create=SalesTaskVisuals.button("New Task","plus",false);
+    private final JButton payment=button("Add advance / payment"),refund=button("Refund advance");
     private final JTextField saleDiscount=new JTextField("0",4),advance=new JTextField("0",8),advanceReference=new JTextField();
     private final JCheckBox customerDiscount=new JCheckBox("Apply customer sale discount");
     private final JComboBox<String> advanceMethod=new JComboBox<>(new String[]{"CASH","CARD","MMG","CHEQUE","BANK_TRANSFER"});
@@ -73,9 +77,13 @@ final class SalesTaskWorkspace extends JPanel {
     private record Employee(Integer id,String name){@Override public String toString(){return name;}}
 
     SalesTaskWorkspace(Handler handler) {
-        super(new BorderLayout());this.handler=handler;setBackground(DeckersPalette.background());
+        this(handler, Set.of("MANAGE_SALES_TASKS", "SALES_TASK_PAYMENT", "SALES_TASK_REFUND", "SALES_TASK_COLLECT"));
+    }
+
+    SalesTaskWorkspace(Handler handler, Set<String> permissions) {
+        super(new BorderLayout());this.handler=handler;this.permissions=Set.copyOf(permissions);setBackground(DeckersPalette.background());
         JPanel rail=new JPanel(new BorderLayout(8,10));rail.setBackground(DeckersPalette.background());rail.setBorder(new EmptyBorder(14,16,14,14));rail.setPreferredSize(new Dimension(338,500));
-        JPanel tools=new JPanel(new BorderLayout(0,8));tools.setOpaque(false);JButton create=SalesTaskVisuals.button("New Task","plus",false);create.setFont(font(Font.BOLD,18));create.setPreferredSize(new Dimension(200,48));create.addActionListener(e->{if(!busy&&canLeave())newTask();});
+        JPanel tools=new JPanel(new BorderLayout(0,8));tools.setOpaque(false);create.setFont(font(Font.BOLD,18));create.setPreferredSize(new Dimension(200,48));create.addActionListener(e->{if(!busy&&canLeave())newTask();});
         create.setIcon(SalesTaskVisuals.icon("plus",new Color(20,153,68),20));tools.add(create,BorderLayout.NORTH);
         JPanel find=new JPanel(new BorderLayout(4,6));find.setOpaque(false);search.setPreferredSize(new Dimension(250,40));search.setToolTipText("Search customer, phone, instructions or task number");DeckersSwing.styleField(search);
         JButton refresh=SalesTaskVisuals.button("", "more",false);refresh.setToolTipText("Filter or refresh tasks");refresh.setBorder(new EmptyBorder(4,7,4,7));refresh.addActionListener(e->{JPopupMenu menu=new JPopupMenu();for(int i=0;i<filter.getItemCount();i++){String choice=filter.getItemAt(i);JRadioButtonMenuItem entry=new JRadioButtonMenuItem(choice,choice.equals(filter.getSelectedItem()));entry.addActionListener(a->filter.setSelectedItem(choice));menu.add(entry);}menu.addSeparator();JMenuItem reload=new JMenuItem("Refresh tasks");reload.addActionListener(a->{if(canLeave())handler.refresh(search.getText().trim());});menu.add(reload);menu.show(refresh,0,refresh.getHeight());});
@@ -141,7 +149,7 @@ final class SalesTaskWorkspace extends JPanel {
     }
     private JPanel pickupPage(){
         JPanel body=vertical();body.add(label("Pickup & payment",21));body.add(Box.createVerticalStrut(10));body.add(muted("Take the remaining payment or use an eligible customer account, then hand over the work."));body.add(Box.createVerticalStrut(14));
-        pickupAmount.setFont(font(Font.BOLD,24));body.add(pickupAmount);body.add(Box.createVerticalStrut(14));JPanel buttons=flow();JButton payment=button("Add advance / payment"),refund=button("Refund advance"),receipt=button("Final receipt");buttons.add(payment);buttons.add(refund);buttons.add(receipt);payment.addActionListener(e->handler.action("PAYMENT"));refund.addActionListener(e->handler.action("REFUND"));receipt.addActionListener(e->handler.action("RECEIPT"));body.add(buttons);
+        pickupAmount.setFont(font(Font.BOLD,24));body.add(pickupAmount);body.add(Box.createVerticalStrut(14));JPanel buttons=flow();JButton receipt=button("Final receipt");buttons.add(payment);buttons.add(refund);buttons.add(receipt);payment.addActionListener(e->handler.action("PAYMENT"));refund.addActionListener(e->handler.action("REFUND"));receipt.addActionListener(e->handler.action("RECEIPT"));body.add(buttons);
         body.add(Box.createVerticalStrut(14));history.setEditable(false);history.setLineWrap(true);history.setWrapStyleWord(true);history.setFont(font(Font.PLAIN,14));history.setMargin(new Insets(10,10,10,10));JScrollPane scroll=new JScrollPane(history);scroll.setPreferredSize(new Dimension(600,270));body.add(scroll);return body;
     }
     private JPanel summary(){
@@ -181,12 +189,25 @@ final class SalesTaskWorkspace extends JPanel {
         customerPickerHost.revalidate();dueHost.revalidate();
     }
     private void updateView(){
-        JsonObject t=task();taskTitle.setText(details==null?"New Sales Task":"ST-"+selectedId+"   |   "+text(t,"customer_name"));String account=details==null?"":text(details,"customerAccountNumber");customerSubtitle.setText(details==null?"Save customer instructions now; confirm the final bill after the work is completed.":(account.isBlank()?"":"Account: "+account+"    |    ")+"Phone: "+text(t,"phone")+(bool(t,"due_asap")?"":"    Due: "+deadline(t)));
+        boolean manage = permissions.contains("MANAGE_SALES_TASKS");
+        editable = manage && !closed() && !finalized();
+        create.setEnabled(manage && !busy);
+        initialAdvance.setVisible(details == null && manage && permissions.contains("SALES_TASK_PAYMENT"));
+        payment.setEnabled(!busy && actionAllowed("PAYMENT"));
+        refund.setEnabled(!busy && actionAllowed("REFUND"));
+        JsonObject t=task();taskTitle.setText(details==null?(manage?"New Sales Task":"Sales Tasks"):"ST-"+selectedId+"   |   "+text(t,"customer_name"));String account=details==null?"":text(details,"customerAccountNumber");customerSubtitle.setText(details==null?"Save customer instructions now; confirm the final bill after the work is completed.":(account.isBlank()?"":"Account: "+account+"    |    ")+"Phone: "+text(t,"phone")+(bool(t,"due_asap")?"":"    Due: "+deadline(t)));
         workBadge.setText(stageName(state()));workBadge.tone(statusColor(state()));priceBadge.setText(finalized()?"Finalized":"Estimate");asapBadge.setVisible(bool(t,"due_asap"));
         steps[0].hint=details==null?"Find customer and set due date":text(t,"customer_name")+" · "+deadline(t);for(int i=0;i<steps.length;i++){steps[i].active=i==step;steps[i].done=i<step;steps[i].setEnabled(!busy&&(i<2||details!=null&&("COMPLETED".equals(state())||closed()))&&(i!=3||finalized()||closed()));steps[i].repaint();}
         ((CardLayout)pages.getLayout()).show(pages,String.valueOf(step));setTreeEnabled(customerPickerHost,editable&&!busy);setTreeEnabled(dueHost,editable&&!busy);if(editable&&!busy)duePicker.setAsap(duePicker.dueAsap());customerName.setEditable(editable&&!busy);phone.setEditable(editable&&!busy);itemTable.setEnabled(!busy);instructions.setEditable(editable&&!busy);employee.setEnabled(editable&&!busy);
-        product.setEnabled(editable&&!busy);quantity.setEnabled(editable&&!busy);add.setEnabled(editable&&!busy);misc.setEnabled(editable&&!busy);remove.setEnabled(editable&&!busy);attach.setEnabled(details!=null&&!closed()&&!busy);download.setEnabled(details!=null&&!fileNames.isEmpty()&&!busy);
-        saleDiscount.setEditable(editable&&!busy);customerDiscount.setEnabled(editable&&!busy);save.setEnabled(!busy&&editable);primary.setEnabled(!busy&&!closed());
+        product.setEnabled(editable&&!busy);quantity.setEnabled(editable&&!busy);add.setEnabled(editable&&!busy);misc.setEnabled(editable&&!busy);remove.setEnabled(editable&&!busy);attach.setEnabled(details!=null&&!closed()&&!busy&&manage);download.setEnabled(details!=null&&!fileNames.isEmpty()&&!busy);
+        saleDiscount.setEditable(editable&&!busy);customerDiscount.setEnabled(editable&&!busy);save.setEnabled(!busy&&editable);
+        boolean canProceed = switch (step) {
+            case 0 -> details != null || manage;
+            case 1 -> manage || "COMPLETED".equals(state());
+            case 2 -> finalized() || manage;
+            default -> actionAllowed("COLLECT");
+        };
+        primary.setEnabled(!busy&&!closed()&&canProceed);
         primary.setText(step==0?"Next: work & items":step==1?(details==null?"Create task":"RECEIVED".equals(state())?"Start work":"COMPLETED".equals(state())?"Next: final pricing":"Mark work completed"):step==2?(finalized()?"Next: pickup & payment":"Finalize bill"):closed()?"Task closed":"Collect & take payment");
         updateTotals();
     }
@@ -196,7 +217,19 @@ final class SalesTaskWorkspace extends JPanel {
         if(step==1){if(details==null)handler.save("SAVE");else if("RECEIVED".equals(state()))handler.save("START");else if("COMPLETED".equals(state()))goTo(2);else handler.save("COMPLETE");return;}
         if(step==2){if(finalized())goTo(3);else handler.save("FINALIZE");return;}handler.action("COLLECT");
     }
-    private void more(JButton owner){JPopupMenu menu=new JPopupMenu();String[][] actions={{"Add service charge","ADD_SERVICE"},{"Add advance / payment","PAYMENT"},{"Refund advance","REFUND"},{"Edit prices / discounts","PRICING"},{"View payment & activity history","HISTORY"},{"Reopen work","REOPEN"},{"Reopen pricing","REOPEN_PRICING"},{"Cancel task","CANCEL"},{"Final receipt","RECEIPT"}};for(String[] entry:actions){JMenuItem item=new JMenuItem(entry[0]);item.setEnabled(!busy&&("ADD_SERVICE".equals(entry[1])?editable:details!=null));item.addActionListener(e->{handler.action(entry[1]);});menu.add(item);}menu.show(owner,0,owner.getHeight());}
+    private void more(JButton owner){JPopupMenu menu=new JPopupMenu();String[][] actions={{"Add service charge","ADD_SERVICE"},{"Add advance / payment","PAYMENT"},{"Refund advance","REFUND"},{"Edit prices / discounts","PRICING"},{"View payment & activity history","HISTORY"},{"Reopen work","REOPEN"},{"Reopen pricing","REOPEN_PRICING"},{"Cancel task","CANCEL"},{"Final receipt","RECEIPT"}};for(String[] entry:actions){JMenuItem item=new JMenuItem(entry[0]);item.setEnabled(!busy&&actionAllowed(entry[1]));item.addActionListener(e->{handler.action(entry[1]);});menu.add(item);}menu.show(owner,0,owner.getHeight());}
+    private boolean actionAllowed(String action) {
+        return switch (action) {
+            case "ADD_SERVICE" -> editable;
+            case "PAYMENT" -> details != null && !closed() && permissions.contains("SALES_TASK_PAYMENT");
+            case "REFUND" -> details != null && !closed() && permissions.contains("SALES_TASK_REFUND");
+            case "COLLECT" -> details != null && !closed() && finalized() && permissions.contains("SALES_TASK_COLLECT")
+                    && (number(task(), "final_total").compareTo(number(details, "paid")) <= 0 || permissions.contains("SALES_TASK_PAYMENT"));
+            case "REOPEN", "REOPEN_PRICING", "CANCEL" -> details != null && !closed() && permissions.contains("MANAGE_SALES_TASKS");
+            default -> details != null;
+        };
+    }
+
     JsonObject draft(){
         commitEditor();JsonObject b=new JsonObject();b.addProperty("customerName",customerName.getText().trim());b.addProperty("phone",phone.getText().trim());b.addProperty("instructions",instructions.getText().trim());
         if(customerName.getText().isBlank()||instructions.getText().isBlank())throw new IllegalArgumentException("Enter a customer name and work instructions.");

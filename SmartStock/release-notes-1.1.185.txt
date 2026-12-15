@@ -1,0 +1,4 @@
+Updates custom-order inventory selection, order slips, and delivery from invoices.
+Adds product previews for overseas orders and updates employee schedule settings and store assignments.
+Adds server support for SmartStudio image generation, controlled by store permissions.
+Update the store server before registers and SmartStudio.

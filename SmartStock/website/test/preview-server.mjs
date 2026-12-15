@@ -2,7 +2,7 @@
 import http from 'node:http';import {readFile} from 'node:fs/promises';import path from 'node:path';import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../src/storefront-web');
 const stores=[{id:1,name:'Deckers · Preview store',address:'Local demonstration — synthetic products',timezone:'America/Guyana'},{id:2,name:'Deckers · Second preview store',address:'Local demonstration — second location',timezone:'America/Guyana'}];
-const products=[['Everyday cotton tee','Clothing',2400,'A comfortable everyday staple.','M','Sand'],['Everyday notebook','Stationery',950,'Room for your next good idea.','A5','Ivory'],['Cotton tote','Accessories',1800,'For the things that come along.','One size','Natural'],['Daily essentials set','Home',3200,'A small refresh for the everyday.','Set','']].map(([name,category,price,description,size,color],i)=>({id:i+1,name,category,price,description,size,color,image:'',available:12,featured:i<2}));
+const products=[['Everyday cotton tee','Clothing',2400,'A comfortable everyday staple.','M','Sand','Deckers'],['Everyday notebook','Stationery',950,'Room for your next good idea.','A5','Ivory','Studmark'],['Cotton tote','Accessories',1800,'For the things that come along.','One size','Natural','Deckers'],['Daily essentials set','Home',3200,'A small refresh for the everyday.','Set','','Pen+Gear']].map(([name,category,price,description,size,color,brand],i)=>({id:i+1,name,category,price,description,size,color,brand,image:'',available:12,featured:i<2}));
 const browseOnly=process.env.STOREFRONT_PREVIEW_BROWSE_ONLY==='true';
 let orders=[];
 const server=http.createServer(async(req,res)=>{try{

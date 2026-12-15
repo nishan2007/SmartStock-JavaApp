@@ -73,10 +73,22 @@ public class Quotations extends JFrame {
         title.setFont(new Font("SansSerif", Font.BOLD, 26));
         mainPanel.add(tablePanel(quotationTable, quotationButtons()), BorderLayout.CENTER);
         mainPanel.add(loadingState, BorderLayout.SOUTH);
-        add(DocumentStudio.shell(mainPanel, 0, null, this::openQuotationDialog, null,
-                () -> WindowHelper.showPosWindow(new Invoices(Invoices.InitialTab.INVOICES), this)), BorderLayout.CENTER);
+        add(DocumentStudio.overviewShell(mainPanel), BorderLayout.CENTER);
 
         refreshQuotations();
+        addWindowListener(new java.awt.event.WindowAdapter() {
+            private LocalDate day = LocalDate.now();
+            private final Timer rollover = new Timer(60_000, event -> {
+                LocalDate today = LocalDate.now();
+                if (!day.equals(today)) {
+                    day = today;
+                    refreshQuotations();
+                }
+            });
+
+            @Override public void windowOpened(java.awt.event.WindowEvent event) { rollover.start(); }
+            @Override public void windowClosed(java.awt.event.WindowEvent event) { rollover.stop(); }
+        });
         WindowHelper.configurePosWindow(this);
     }
 
@@ -84,12 +96,16 @@ public class Quotations extends JFrame {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         JButton newQuotation = new JButton("New Quotation");
         JButton editDraft = new JButton("Edit Quotation");
-        JButton issue = new JButton("Issue");
+        JButton issue = new JButton("Issue Quotation");
         JButton cancelQuotation = new JButton("Cancel Quotation");
         cancelQuotation.setEnabled(PermissionManager.hasPermission("CANCEL_QUOTATIONS"));
         JButton accept = new JButton("Accept Quotation");
         JButton preview = new JButton("Preview Quotation");
         JButton refresh = new JButton("Refresh");
+        JMenu browse = new JMenu("Browse all");
+        JMenuItem invoices = new JMenuItem("Invoices");
+        invoices.addActionListener(event -> WindowHelper.showPosWindow(new Invoices(Invoices.InitialTab.INVOICES), this));
+        browse.add(invoices);
         panel.add(newQuotation);
         panel.add(editDraft);
         panel.add(issue);
@@ -97,6 +113,7 @@ public class Quotations extends JFrame {
         panel.add(cancelQuotation);
         panel.add(preview);
         panel.add(refresh);
+        panel.add(browse);
         stylePrimaryButton(newQuotation);
         styleSecondaryButton(editDraft);
         styleSecondaryButton(issue);
@@ -108,6 +125,7 @@ public class Quotations extends JFrame {
         editDraft.addActionListener(e -> editSelectedDraftQuotation());
         issue.addActionListener(e -> issueSelectedQuotation());
         accept.addActionListener(e -> acceptSelectedQuotation());
+        updateQuotationActions(quotationTable, issue, accept);
         cancelQuotation.addActionListener(e -> cancelSelectedQuotation());
         preview.addActionListener(e -> previewQuotation());
         refresh.addActionListener(e -> refreshQuotations());
@@ -118,13 +136,16 @@ public class Quotations extends JFrame {
         table.setAutoCreateRowSorter(true);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         styleTable(table);
-        return SalesDocumentWorkspace.create(this, table, buttons, "QUOTATION");
+        var actions = new QuotationDetailPanel.Actions(this::editQuotation, id -> issueQuotation(id, false),
+                this::acceptQuotation, this::cancelQuotation, this::refreshQuotations);
+        return SalesDocumentWorkspace.create(this, table, buttons, "QUOTATION", actions);
     }
 
     void refreshQuotations() {
         CachedUiLoader.load(this, "quotations.snapshot", QuotationRows.class,
                 SessionDataCache.SCREEN_TTL, loadingState,
                 () -> new QuotationRows(QuotationInvoiceViewService.listQuotations()), rows -> {
+            Long selected = SalesDocumentWorkspace.selectedModelId(quotationTable);
             quotationModel.setRowCount(0);
             for (QuotationInvoiceViewService.QuotationSummary row : rows.values()) {
                 quotationModel.addRow(new Object[]{
@@ -133,9 +154,10 @@ public class Quotations extends JFrame {
                         row.customerName(),
                         row.status(),
                         row.validUntil(),
-                        row.totalAmount()
+                        row.usdExchangeRate() == null ? row.totalAmount() : utils.SalesDocumentCurrency.format(row.totalAmount(), row.usdExchangeRate())
                 });
             }
+            SalesDocumentWorkspace.restoreSelection(quotationTable, selected);
         });
     }
 
@@ -150,9 +172,12 @@ public class Quotations extends JFrame {
     }
 
     private void cancelSelectedQuotation() {
-        if (!PermissionManager.hasPermission("CANCEL_QUOTATIONS")) return;
         Long quotationId = selectedId(quotationTable);
-        if (quotationId == null) return;
+        if (quotationId != null) cancelQuotation(quotationId);
+    }
+
+    private void cancelQuotation(long quotationId) {
+        if (!PermissionManager.hasPermission("CANCEL_QUOTATIONS")) return;
         String reason = JOptionPane.showInputDialog(this,
                 "Cancel this quotation? Enter an optional reason:", "Cancel Quotation", JOptionPane.WARNING_MESSAGE);
         if (reason == null) return;
@@ -169,7 +194,10 @@ public class Quotations extends JFrame {
 
     void editSelectedDraftQuotation() {
         Long quotationId = selectedId(quotationTable);
-        if (quotationId == null) return;
+        if (quotationId != null) editQuotation(quotationId);
+    }
+
+    private void editQuotation(long quotationId) {
         try {
             QuotationInvoiceViewService.QuotationEditData quotation = ResponsiveTask.await(this,
                     "Loading quotation...", () -> QuotationInvoiceViewService.loadQuotationForEdit(quotationId));
@@ -190,7 +218,10 @@ public class Quotations extends JFrame {
 
     void issueSelectedQuotation() {
         Long quotationId = selectedId(quotationTable);
-        if (quotationId == null) return;
+        if (quotationId != null) issueQuotation(quotationId, true);
+    }
+
+    private void issueQuotation(long quotationId, boolean openPrint) {
         try {
             Boolean issued = ResponsiveTask.await(this, "Issuing quotation...", () -> {
                 QuotationInvoiceService.issueQuotation(quotationId);
@@ -198,7 +229,7 @@ public class Quotations extends JFrame {
             });
             if (issued == null) return;
             refreshQuotations();
-            openQuotationPrintDialog(quotationId);
+            if (openPrint) openQuotationPrintDialog(quotationId);
         } catch (Exception ex) {
             showError("Failed to issue quotation", ex);
         }
@@ -210,66 +241,89 @@ public class Quotations extends JFrame {
         acceptQuotation(quotationId);
     }
 
-    void acceptQuotation(long quotationId) {
-        try {
-            QuotationInvoiceService.InvoiceResult result = ResponsiveTask.await(this,
-                    "Accepting quotation...", () -> QuotationInvoiceService.acceptQuotation(quotationId));
-            if (result == null) return;
-            promptForAcceptedQuotationPayment(result.invoiceId());
-            Long deliveryEventId = promptForAcceptedQuotationDelivery(result.invoiceId());
-            refreshQuotations();
-            openSalesInvoicePrintDialog(result.invoiceId());
-            if (deliveryEventId != null) {
-                openDeliveryPrintDialog(deliveryEventId);
-            }
-        } catch (Exception ex) {
-            showError("Failed to accept quotation", ex);
-        }
+    private Long acceptQuotation(long quotationId) {
+        return acceptQuotation(this, quotationId, this::refreshQuotations);
     }
 
-    private void promptForAcceptedQuotationPayment(long invoiceId) {
+    static void updateQuotationActions(JTable table, JButton issue, JButton accept) {
+        Runnable update = () -> {
+            int row = table.getSelectedRow();
+            Object status = row < 0 ? null : table.getModel().getValueAt(table.convertRowIndexToModel(row), 3);
+            issue.setEnabled("DRAFT".equals(status));
+            accept.setEnabled("ISSUED".equals(status));
+        };
+        table.getSelectionModel().addListSelectionListener(e -> update.run());
+        table.getModel().addTableModelListener(e -> {
+            // Let the sorter update its view-to-model mapping first.
+            SwingUtilities.invokeLater(update);
+        });
+        update.run();
+    }
+
+    static Long acceptQuotation(JFrame owner, long quotationId, Runnable refresh) {
+        if (JOptionPane.showConfirmDialog(owner, "Accept this quotation and create its invoice?",
+                "Accept Quotation", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return null;
+        QuotationInvoiceService.InvoiceResult result;
         try {
-            QuotationInvoiceViewService.InvoiceFinancials financials = ResponsiveTask.await(this,
+            result = ResponsiveTask.await(owner,
+                    "Accepting quotation...", () -> QuotationInvoiceService.acceptQuotation(quotationId));
+        } catch (Exception ex) {
+            showError(owner, "Failed to accept quotation", ex);
+            return null;
+        }
+        if (result == null) return null;
+        long invoiceId = result.invoiceId();
+        try {
+            promptForAcceptedQuotationPayment(owner, invoiceId);
+            Long deliveryEventId = promptForAcceptedQuotationDelivery(owner, invoiceId);
+            WindowHelper.showPosWindow(new QuotationInvoiceDocumentPreview(
+                    "Invoice Print", true, "INVOICE", invoiceId), owner);
+            if (deliveryEventId != null) {
+                WindowHelper.showPosWindow(new QuotationInvoiceDocumentPreview(
+                        "Delivery Bill Print", true, "DELIVERY_BILL", deliveryEventId), owner);
+            }
+        } catch (Exception ex) {
+            showError(owner, "Quotation accepted. Continue fulfillment from its invoice", ex);
+        } finally {
+            refresh.run();
+        }
+        return invoiceId;
+    }
+
+    private static void promptForAcceptedQuotationPayment(JFrame owner, long invoiceId) {
+        try {
+            QuotationInvoiceViewService.InvoiceFinancials financials = ResponsiveTask.await(owner,
                     "Loading invoice balance...", () -> QuotationInvoiceViewService.loadInvoiceFinancials(invoiceId));
-            if (financials == null) return;
-            PaymentPrompt prompt = new PaymentPrompt(this, financials);
+            if (financials == null || financials.balanceDue().signum() <= 0) return;
+            PaymentPrompt prompt = new PaymentPrompt(owner, financials);
             prompt.setVisible(true);
             PaymentInput payment = prompt.paymentInput();
             if (payment == null) return;
-            boolean paymentRecorded = false;
-            if (payment.amount().compareTo(BigDecimal.ZERO) > 0) {
-                try {
-                    CreditOverride creditOverride = creditOverride(this, financials, payment.amount());
-                    if (creditOverride == null) return;
-                    QuotationInvoiceService.PaymentReceiptRef receiptRef = ResponsiveTask.await(this,
-                            "Recording invoice payment...", () -> QuotationInvoiceService.recordPayment(
-                                    invoiceId, payment.amount(), payment.method(), payment.reference(),
-                                    creditOverride.approvalToken(), creditOverride.reason()));
-                    if (receiptRef == null) return;
-                    paymentRecorded = true;
-                    openPaymentReceipt(receiptRef);
-                } catch (Exception ex) {
-                    showError("Payment was not recorded; remaining balance will be placed on account if possible", ex);
-                }
-            }
-            QuotationInvoiceViewService.InvoiceFinancials updated = ResponsiveTask.await(this,
-                    "Refreshing invoice balance...", () -> QuotationInvoiceViewService.loadInvoiceFinancials(invoiceId));
-            if (updated == null) return;
-            if (!paymentRecorded && updated.balanceDue().compareTo(BigDecimal.ZERO) > 0) {
-                if (!confirmAccountCharge(this, updated)) return;
-                CreditOverride creditOverride = creditOverride(this, updated, BigDecimal.ZERO);
+            if (payment.amount().signum() > 0) {
+                CreditOverride creditOverride = creditOverride(owner, financials, payment.amount());
                 if (creditOverride == null) return;
-                LanApiClient.ChargeAuthorization authorization=updated.requireChargeAuthorization()?ui.helpers.CustomerChargeAuthorizationDialog.capture(this,updated.customerName()):null;
-                if(updated.requireChargeAuthorization()&&authorization==null)return;
-                ResponsiveTask.await(this, "Charging remaining balance to account...", () -> {
-                    QuotationInvoiceService.chargeInvoiceToAccount(invoiceId,
-                            "Remaining balance from accepted quotation.",
-                            creditOverride.approvalToken(), creditOverride.reason(),authorization);
-                    return Boolean.TRUE;
-                });
+                var receipt = ResponsiveTask.await(owner, "Recording invoice payment...",
+                        () -> QuotationInvoiceService.recordPayment(invoiceId, payment.amount(), payment.method(),
+                                payment.reference(), creditOverride.approvalToken(), creditOverride.reason()));
+                if (receipt != null) {
+                    WindowHelper.showPosWindow(new AccountPaymentReceiptPreview(
+                            receipt.customerId(), receipt.transactionId()), owner);
+                }
+                return;
             }
+            if (!confirmAccountCharge(owner, financials)) return;
+            CreditOverride creditOverride = creditOverride(owner, financials, BigDecimal.ZERO);
+            if (creditOverride == null) return;
+            LanApiClient.ChargeAuthorization authorization = financials.requireChargeAuthorization()
+                    ? ui.helpers.CustomerChargeAuthorizationDialog.capture(owner, financials.customerName()) : null;
+            if (financials.requireChargeAuthorization() && authorization == null) return;
+            ResponsiveTask.await(owner, "Charging remaining balance to account...", () -> {
+                QuotationInvoiceService.chargeInvoiceToAccount(invoiceId, "Remaining balance from accepted quotation.",
+                        creditOverride.approvalToken(), creditOverride.reason(), authorization);
+                return Boolean.TRUE;
+            });
         } catch (Exception ex) {
-            showError("Failed to place remaining balance on customer account", ex);
+            showError(owner, "Could not complete invoice payment", ex);
         }
     }
 
@@ -293,6 +347,7 @@ public class Quotations extends JFrame {
         }
         ManagerApprovalService.ApprovalResult approval = ManagerApprovalService.requestApproval(
                 parent,
+                new ManagerApprovalService.OverrideContext("INVOICE", Long.toString(financials.invoiceId())),
                 CREDIT_LIMIT_OVERRIDE_PERMISSION,
                 "Customer Credit Limit Override",
                 "Reason for allowing " + remaining + " on account when available credit is " + available + ":"
@@ -302,14 +357,14 @@ public class Quotations extends JFrame {
 
     record CreditOverride(String approvalToken, String reason) { }
 
-    private Long promptForAcceptedQuotationDelivery(long invoiceId) throws Exception {
-        List<QuotationInvoiceViewService.DeliverableLine> lines = ResponsiveTask.await(this,
+    private static Long promptForAcceptedQuotationDelivery(JFrame owner, long invoiceId) throws Exception {
+        List<QuotationInvoiceViewService.DeliverableLine> lines = ResponsiveTask.await(owner,
                 "Loading deliverable lines...", () -> QuotationInvoiceViewService.listDeliverableLines(invoiceId));
         if (lines == null || lines.isEmpty()) {
             return null;
         }
         int choice = JOptionPane.showConfirmDialog(
-                this,
+                owner,
                 "Enter any quantities being delivered now?",
                 "Invoice Delivery",
                 JOptionPane.YES_NO_OPTION
@@ -317,7 +372,7 @@ public class Quotations extends JFrame {
         if (choice != JOptionPane.YES_OPTION) {
             return null;
         }
-        Invoices.DeliveryDialog dialog = new Invoices.DeliveryDialog(this, invoiceId);
+        Invoices.DeliveryDialog dialog = new Invoices.DeliveryDialog(owner, invoiceId);
         dialog.setVisible(true);
         return dialog.deliveryEventId();
     }
@@ -336,32 +391,6 @@ public class Quotations extends JFrame {
                 "QUOTATION",
                 quotationId
         ), this);
-    }
-
-    private void openSalesInvoicePrintDialog(long invoiceId) throws SQLException {
-        WindowHelper.showPosWindow(new QuotationInvoiceDocumentPreview(
-                "Invoice Print",
-                true,
-                "INVOICE",
-                invoiceId
-        ), this);
-    }
-
-    private void openDeliveryPrintDialog(long deliveryEventId) throws SQLException {
-        WindowHelper.showPosWindow(new QuotationInvoiceDocumentPreview(
-                "Delivery Bill Print",
-                true,
-                "DELIVERY_BILL",
-                deliveryEventId
-        ), this);
-    }
-
-    private void openPaymentReceipt(QuotationInvoiceService.PaymentReceiptRef receiptRef) {
-        if (receiptRef == null) {
-            return;
-        }
-        WindowHelper.showPosWindow(new AccountPaymentReceiptPreview(
-                receiptRef.customerId(), receiptRef.transactionId()), this);
     }
 
     Long selectedId(JTable table) {
@@ -521,7 +550,11 @@ public class Quotations extends JFrame {
     }
 
     void showError(String title, Exception ex) {
-        JOptionPane.showMessageDialog(this, title + ".\n\n" + ex.getMessage(), "Quotations", JOptionPane.ERROR_MESSAGE);
+        showError(this, title, ex);
+    }
+
+    private static void showError(Component owner, String title, Exception ex) {
+        JOptionPane.showMessageDialog(owner, title + ".\n\n" + ex.getMessage(), "Quotations", JOptionPane.ERROR_MESSAGE);
     }
 
     static class PaymentPrompt extends JDialog {
@@ -539,20 +572,32 @@ public class Quotations extends JFrame {
             JPanel main = DocumentStudio.surface(new BorderLayout(0, 18));
             main.setBorder(new EmptyBorder(22, 22, 22, 22));
             JLabel summary = new JLabel("<html>Invoice " + financials.invoiceNumber()
-                    + "<br>Total: " + financials.totalAmount()
-                    + "<br>Balance: " + financials.balanceDue()
-                    + "<br>Review any remaining balance after payment.</html>");
-            JPanel paymentFields = DocumentStudio.stack(DocumentStudio.workflow(2), summary,
+                    + "<br>Total: " + utils.SalesDocumentCurrency.format(financials.totalAmount(), financials.usdExchangeRate())
+                    + "<br>Balance: " + utils.SalesDocumentCurrency.format(financials.balanceDue(), financials.usdExchangeRate())
+                    + "<br>Any balance after a partial payment goes on the customer account.</html>");
+            JPanel paymentFields = DocumentStudio.stack(DocumentStudio.workflow(3), summary,
                     DocumentStudio.section("Record payment", DocumentStudio.stack(
-                            DocumentStudio.row(DocumentStudio.field("Amount paid now", amountField), DocumentStudio.field("Payment method", methodBox)),
+                            DocumentStudio.row(DocumentStudio.field("Amount paid now (GYD)", amountField), DocumentStudio.field("Payment method", methodBox)),
                             DocumentStudio.field("Reference · optional", referenceField))));
             main.add(DocumentStudio.scroll(DocumentStudio.topAligned(paymentFields)), BorderLayout.CENTER);
-            JPanel buttons = DocumentStudio.surface(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-            JButton continueButton = new JButton("Continue");
-            buttons.add(continueButton);
-            DocumentStudio.button(continueButton, true);
+            JPanel buttons = DocumentStudio.surface(new ui.components.WrappingToolbarLayout());
+            ((FlowLayout) buttons.getLayout()).setAlignment(FlowLayout.RIGHT);
+            JButton skip = new JButton("Skip Payment");
+            JButton account = new JButton("Charge to Account");
+            JButton record = new JButton("Record Payment");
+            DocumentStudio.button(skip, false);
+            DocumentStudio.button(account, false);
+            DocumentStudio.button(record, true);
+            buttons.add(skip);
+            buttons.add(account);
+            buttons.add(record);
             main.add(buttons, BorderLayout.SOUTH);
-            continueButton.addActionListener(e -> save());
+            skip.addActionListener(e -> dispose());
+            account.addActionListener(e -> {
+                paymentInput = new PaymentInput(BigDecimal.ZERO, "ACCOUNT", null);
+                dispose();
+            });
+            record.addActionListener(e -> save());
             SalesDocumentPanel preview = new SalesDocumentPanel(this);
             preview.showDocument("INVOICE", financials.invoiceId(), "Invoice before this payment");
             add(DocumentStudio.shell(new ui.components.DocumentWorkspace(main, preview), 3, this::dispose, null, null, null), BorderLayout.CENTER);
@@ -562,8 +607,8 @@ public class Quotations extends JFrame {
         private void save() {
             try {
                 BigDecimal amount = parseMoney(amountField.getText());
-                if (amount.compareTo(BigDecimal.ZERO) < 0) {
-                    throw new IllegalArgumentException("Payment amount cannot be negative.");
+                if (amount.signum() <= 0) {
+                    throw new IllegalArgumentException("Enter a payment amount greater than zero.");
                 }
                 paymentInput = new PaymentInput(amount, String.valueOf(methodBox.getSelectedItem()), referenceField.getText());
                 dispose();
@@ -592,23 +637,30 @@ public class Quotations extends JFrame {
         private final DefaultListModel<QuotationInvoiceViewService.ProductOption> catalogSearchModel = new DefaultListModel<>();
         private final JList<QuotationInvoiceViewService.ProductOption> catalogSearchList = new JList<>(catalogSearchModel);
         private final Long editQuotationId;
+        private final ManagerApprovalService.OverrideContext remoteOverride;
         private final String editQuotationNumber;
         private final Timer customerSearchTimer;
         private final Timer catalogSearchTimer;
         private final LetterDocumentView draftView = new LetterDocumentView();
+        private final JComboBox<String> documentCurrency = new JComboBox<>(new String[]{"GYD", "USD"});
+        private final JTextField usdExchangeRateField = new JTextField(10);
         private final JLabel draftTotal = new JLabel("Total: choose a customer and add items");
         private final JComboBox<String> draftTemplate = new JComboBox<>(new String[]{"Grid", "Compact"});
         private final Timer draftTimer = new Timer(500, e -> refreshDraftPreview());
         private long draftGeneration;
-        private boolean acceptAfterSave;
-        private JButton reviewButton;
+        private JButton issueButton;
         private JButton createButton;
         private JButton cancelButton;
         private boolean updatingCustomerResults;
         private long customerSearchGeneration;
         private QuotationInvoiceViewService.CustomerOption rememberedCustomer;
         private JPanel quickCatalogPanel;
+        private QuotationSave previousSave;
+        private String quotationMutationKey;
         boolean created;
+
+        private record QuotationSave(int customerId, LocalDate validUntil, LocalDate due, String notes,
+                List<QuotationInvoiceService.QuotationLineInput> lines, boolean discount, BigDecimal rate, boolean issue) { }
 
         QuotationEditor(JFrame owner) {
             this(owner, null);
@@ -617,6 +669,11 @@ public class Quotations extends JFrame {
         QuotationEditor(JFrame owner, QuotationInvoiceViewService.QuotationEditData editData) {
             super(owner, editData == null ? "New Quotation" : "Edit Quotation " + editData.quotationNumber(), true);
             this.editQuotationId = editData == null ? null : editData.quotationId();
+            remoteOverride = editQuotationId == null ? new ManagerApprovalService.OverrideContext("QUOTATION")
+                    : new ManagerApprovalService.OverrideContext("QUOTATION", editQuotationId.toString());
+            addWindowListener(new java.awt.event.WindowAdapter() {
+                @Override public void windowClosed(java.awt.event.WindowEvent event) { remoteOverride.endInBackground(); }
+            });
             this.editQuotationNumber = editData == null ? null : editData.quotationNumber();
             this.customerSearchTimer = new Timer(300, e -> refreshCustomerResults(editorText(customerBox)));
             customerSearchTimer.setRepeats(false);
@@ -689,7 +746,16 @@ public class Quotations extends JFrame {
             customerField.add(customerLabel, BorderLayout.NORTH);
             customerField.add(customerPicker, BorderLayout.CENTER);
             JPanel customer = DocumentStudio.stack(customerField, applyCustomerDiscountBox);
-            JPanel dates = DocumentStudio.stack(DocumentStudio.field("Valid until", validUntilField), DocumentStudio.field("Production due date", productionDueDateField));
+            JPanel rateInput = DocumentStudio.field("GYD per USD", usdExchangeRateField);
+            rateInput.setVisible("USD".equals(documentCurrency.getSelectedItem()));
+            JPanel dates = DocumentStudio.stack(DocumentStudio.field("Valid until", validUntilField),
+                    DocumentStudio.field("Production due date", productionDueDateField),
+                    DocumentStudio.field("Document currency (item prices in GYD)", documentCurrency), rateInput);
+            documentCurrency.addActionListener(e -> {
+                rateInput.setVisible("USD".equals(documentCurrency.getSelectedItem()));
+                dates.revalidate();
+                scheduleDraftPreview();
+            });
             JPanel customerDates = DocumentStudio.surface(new GridBagLayout());
             GridBagConstraints group = new GridBagConstraints(); group.gridy = 0; group.fill = GridBagConstraints.HORIZONTAL;
             group.anchor = GridBagConstraints.NORTH; group.gridx = 0; group.weightx = 0.65; group.insets = new Insets(0, 0, 0, 18); customerDates.add(customer, group);
@@ -699,7 +765,8 @@ public class Quotations extends JFrame {
             JButton notesToggle = new JButton("Notes"); DocumentStudio.button(notesToggle, false);
             notesToggle.addActionListener(e -> { noteFields.setVisible(!noteFields.isVisible()); main.revalidate(); });
             itemActions.add(notesToggle);
-            JPanel content = DocumentStudio.stack(DocumentStudio.workflow(0), customerDates, items, noteFields);
+            boolean alreadyIssued = editData != null && "ISSUED".equals(editData.status());
+            JPanel content = DocumentStudio.stack(DocumentStudio.workflow(alreadyIssued ? 1 : 0), customerDates, items, noteFields);
             main.setBackground(DeckersPalette.surface()); main.putClientProperty("SmartStock.preserveBackground", true);
             main.setBorder(new EmptyBorder(22, 22, 22, 22));
             main.add(DocumentStudio.scroll(DocumentStudio.topAligned(content)), BorderLayout.CENTER);
@@ -708,23 +775,26 @@ public class Quotations extends JFrame {
             footer.add(draftTotal, BorderLayout.NORTH);
             JPanel buttons = DocumentStudio.surface(new ui.components.WrappingToolbarLayout());
             ((FlowLayout)buttons.getLayout()).setAlignment(FlowLayout.RIGHT);
-            createButton = new JButton(editData == null ? "Save draft" : "Save quotation"); reviewButton = new JButton("Review & accept"); cancelButton = new JButton("Cancel");
-            DocumentStudio.button(createButton, false); DocumentStudio.button(reviewButton, true); DocumentStudio.button(cancelButton, false);
-            buttons.add(cancelButton); buttons.add(createButton); buttons.add(reviewButton); footer.add(buttons, BorderLayout.CENTER);
+            createButton = new JButton(alreadyIssued ? "Save quotation" : "Save draft");
+            issueButton = new JButton("Issue quotation");
+            cancelButton = new JButton("Cancel");
+            DocumentStudio.button(createButton, alreadyIssued);
+            DocumentStudio.button(issueButton, true);
+            DocumentStudio.button(cancelButton, false);
+            buttons.add(cancelButton);
+            buttons.add(createButton);
+            if (!alreadyIssued) buttons.add(issueButton);
+            footer.add(buttons, BorderLayout.CENTER);
             statusLabel.setVisible(false); statusLabel.setForeground(DeckersPalette.muted());
             statusLabel.addPropertyChangeListener("text", e -> statusLabel.setVisible(!statusLabel.getText().isBlank()));
             footer.add(statusLabel, BorderLayout.SOUTH); main.add(footer, BorderLayout.SOUTH);
             createButton.addActionListener(e -> {
                 if (lineTable.isEditing() && !lineTable.getCellEditor().stopCellEditing()) return;
-                acceptAfterSave = false; createQuotation();
+                saveQuotation(false);
             });
-            reviewButton.addActionListener(e -> {
+            issueButton.addActionListener(e -> {
                 if (lineTable.isEditing() && !lineTable.getCellEditor().stopCellEditing()) return;
-                if (JOptionPane.showConfirmDialog(this, "Accept this quotation and create its invoice?\n" + draftTotal.getText()
-                        + "\n\nSaving will validate the customer, prices and any required approvals.", "Review quotation",
-                        JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION) {
-                    acceptAfterSave = true; createQuotation();
-                }
+                saveQuotation(true);
             });
             cancelButton.addActionListener(e -> dispose());
             draftTimer.setRepeats(false);
@@ -734,9 +804,9 @@ public class Quotations extends JFrame {
             previewTools.add(DocumentStudio.templateSwitch(draftTemplate));
             preview.add(previewTools, BorderLayout.NORTH); preview.add(draftView, BorderLayout.CENTER);
             JComponent workspace = new ui.components.DocumentWorkspace(main, preview);
-            add(DocumentStudio.shell(workspace, 1, this::dispose, null, this::addCustomLine, null), BorderLayout.CENTER);
+            add(DocumentStudio.shell(workspace, 1, cancelButton::doClick, null, this::addCustomLine, null), BorderLayout.CENTER);
             lineModel.addTableModelListener(e -> scheduleDraftPreview());
-            for (javax.swing.text.JTextComponent field : new javax.swing.text.JTextComponent[]{validUntilField, productionDueDateField, notesArea}) {
+            for (javax.swing.text.JTextComponent field : new javax.swing.text.JTextComponent[]{validUntilField, productionDueDateField, notesArea, usdExchangeRateField}) {
                 field.getDocument().addDocumentListener(new DocumentListener() {
                     public void insertUpdate(DocumentEvent e) { scheduleDraftPreview(); }
                     public void removeUpdate(DocumentEvent e) { scheduleDraftPreview(); }
@@ -1004,6 +1074,10 @@ public class Quotations extends JFrame {
             validUntilField.setText(quotation.validUntil() == null ? LocalDate.now().plusDays(30).toString() : quotation.validUntil().toLocalDate().toString());
             productionDueDateField.setText(quotation.productionDueDate()==null?"":quotation.productionDueDate().toLocalDate().toString());
             notesArea.setText(quotation.notes() == null ? "" : quotation.notes());
+            if (quotation.usdExchangeRate() != null) {
+                documentCurrency.setSelectedItem("USD");
+                usdExchangeRateField.setText(quotation.usdExchangeRate().stripTrailingZeros().toPlainString());
+            }
             for (QuotationInvoiceViewService.QuotationEditLine line : quotation.lines()) {
                 lineModel.addRow(new Object[]{
                         line.productId(),
@@ -1042,6 +1116,15 @@ public class Quotations extends JFrame {
             draftTimer.restart();
         }
 
+        private BigDecimal selectedUsdExchangeRate() {
+            if (!"USD".equals(documentCurrency.getSelectedItem())) return null;
+            try {
+                return utils.SalesDocumentCurrency.validateRate(new BigDecimal(usdExchangeRateField.getText().trim()));
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("Enter the GYD-per-USD exchange rate.", invalid);
+            }
+        }
+
         private void refreshDraftPreview() {
             var customer = selectedCustomer();
             if (customer == null) {
@@ -1055,11 +1138,12 @@ public class Quotations extends JFrame {
                 LocalDate due = productionDueDateField.getText().isBlank() ? null : LocalDate.parse(productionDueDateField.getText().trim());
                 boolean compact = draftTemplate.getSelectedIndex() == 1;
                 boolean discount = applyCustomerDiscountBox.isSelected();
+                BigDecimal rate = selectedUsdExchangeRate();
                 UiTaskRunner.submit(this, "quotation.draft-preview", () ->
-                        QuotationInvoiceViewService.previewDraft(customer.customerId(), valid, due, lines, discount, compact),
+                        QuotationInvoiceViewService.previewDraft(customer.customerId(), valid, due, lines, discount, compact, rate),
                         preview -> { if (generation == draftGeneration) {
                             draftView.setDocument(preview.text());
-                            draftTotal.setText("Quotation total: " + utils.CurrencyFormatter.format(preview.total()));
+                            draftTotal.setText("Quotation total: " + utils.SalesDocumentCurrency.format(preview.total(), rate));
                         } },
                         error -> { if (generation == draftGeneration) {
                             draftView.showMessage("Preview unavailable. Check entries or reconnect to the store.");
@@ -1067,7 +1151,7 @@ public class Quotations extends JFrame {
                             draftView.setToolTipText(error.getMessage());
                         }});
             } catch (RuntimeException error) {
-                draftView.showMessage("Complete valid dates, quantities and prices to preview");
+                draftView.showMessage(error.getMessage() == null ? "Check dates, quantities, prices and currency" : error.getMessage());
                 draftTotal.setText("Total: complete valid entries");
             }
         }
@@ -1097,7 +1181,7 @@ public class Quotations extends JFrame {
             return lines;
         }
 
-        private void createQuotation() {
+        private void saveQuotation(boolean issue) {
             QuotationInvoiceViewService.CustomerOption customer = selectedCustomer();
             if (customer == null) {
                 JOptionPane.showMessageDialog(this, "Select an existing customer or use New Customer.");
@@ -1117,31 +1201,36 @@ public class Quotations extends JFrame {
                 JOptionPane.showMessageDialog(this, "Valid Until must be a date like 2026-07-11.", "Quotation", JOptionPane.ERROR_MESSAGE);
                 return;
             }
+            BigDecimal exchangeRate;
+            try { exchangeRate = selectedUsdExchangeRate(); }
+            catch (IllegalArgumentException invalid) { showQuotationError(invalid.getMessage()); return; }
+            boolean applyDiscount = applyCustomerDiscountBox.isSelected();
             String notes = notesArea.getText();
             LocalDate dueDate=productionDueDate;
+            var save = new QuotationSave(customer.customerId(), validUntil, dueDate, notes, lines, applyDiscount, exchangeRate, issue);
+            if (!save.equals(previousSave)) {
+                quotationMutationKey = UUID.randomUUID().toString();
+                previousSave = save;
+            }
+            String mutationKey = quotationMutationKey;
             setCreatingQuotation(true);
             statusLabel.setForeground(new Color(248, 113, 113));
-            statusLabel.setText(editQuotationId == null ? "Creating quotation..." : "Saving quotation...");
+            statusLabel.setText(issue ? "Issuing quotation..." : "Saving quotation...");
             Thread createThread = new Thread(() -> {
                 try {
-                    QuotationInvoiceService.QuotationResult result = editQuotationId == null
-                            ? QuotationInvoiceService.createQuotation(customer.customerId(), validUntil, dueDate, notes, lines,applyCustomerDiscountBox.isSelected())
-                            : QuotationInvoiceService.updateDraftQuotation(editQuotationId, customer.customerId(), validUntil, dueDate, notes, lines,applyCustomerDiscountBox.isSelected());
+                    var result = QuotationInvoiceService.saveQuotation(editQuotationId, customer.customerId(),
+                            validUntil, dueDate, notes, lines, applyDiscount, exchangeRate, issue, mutationKey);
                     SwingUtilities.invokeLater(() -> {
                         created = true;
-                        setCreatingQuotation(false);
-                        statusLabel.setForeground(new Color(74, 222, 128));
-                        statusLabel.setText((editQuotationId == null ? "Created quotation " : "Saved quotation ") + result.quotationNumber() + ".");
                         dispose();
-                        if (acceptAfterSave) SwingUtilities.invokeLater(() -> {
-                            if (getOwner() instanceof Invoices invoices) invoices.acceptQuotation(result.quotationId());
-                            else if (getOwner() instanceof Quotations quotations) quotations.acceptQuotation(result.quotationId());
-                        });
+                        if (issue) SwingUtilities.invokeLater(() -> WindowHelper.showPosWindow(
+                                new QuotationInvoiceDocumentPreview("Quotation Print", true, "QUOTATION", result.quotationId()),
+                                getOwner()));
                     });
                 } catch (Exception ex) {
                     SwingUtilities.invokeLater(() -> {
                         setCreatingQuotation(false);
-                        showQuotationError((editQuotationId == null ? "Failed to create quotation." : "Failed to save quotation.") + "\n\n" + ex.getMessage());
+                        showQuotationError((issue ? "Failed to issue quotation." : "Failed to save quotation.") + "\n\n" + ex.getMessage());
                     });
                 }
             }, "sales-quotation-create");
@@ -1165,9 +1254,9 @@ public class Quotations extends JFrame {
 
         private void setCreatingQuotation(boolean creating) {
             createButton.setEnabled(!creating);
-            if (reviewButton != null) reviewButton.setEnabled(!creating);
+            issueButton.setEnabled(!creating);
             cancelButton.setEnabled(!creating);
-            createButton.setText(creating ? "Saving…" : "Save quotation");
+            setDefaultCloseOperation(creating ? DO_NOTHING_ON_CLOSE : DISPOSE_ON_CLOSE);
             setCursor(Cursor.getPredefinedCursor(creating ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
         }
 
@@ -1441,8 +1530,9 @@ public class Quotations extends JFrame {
                     LocalDate due = source.productionDueDateField.getText().isBlank() ? null : LocalDate.parse(source.productionDueDateField.getText().trim());
                     boolean compact = template.getSelectedIndex() == 1;
                     boolean discount = source.applyCustomerDiscountBox.isSelected();
+                    BigDecimal rate = source.selectedUsdExchangeRate();
                     UiTaskRunner.submit(dialog, "quotation.item-preview", () -> QuotationInvoiceViewService.previewDraft(
-                            customer.customerId(), valid, due, lines, discount, compact),
+                            customer.customerId(), valid, due, lines, discount, compact, rate),
                             preview -> { if (request == generation) view.setDocument(preview.text()); },
                             error -> { if (request == generation) view.showMessage("Preview unavailable. Check entries or reconnect."); });
                 } catch (RuntimeException error) { view.showMessage("Complete the item details to preview"); }
@@ -1593,6 +1683,7 @@ public class Quotations extends JFrame {
                     if (!existingApprovalStillMatches) {
                         ManagerApprovalService.ApprovalResult approval = ManagerApprovalService.requestApproval(
                                 this,
+                                ((QuotationEditor) getOwner()).remoteOverride,
                                 CHANGE_SALE_ITEM_PRICE_PERMISSION,
                                 "Quotation Price Override",
                                 "Reason for price change on " + itemName + ":"
@@ -1828,6 +1919,7 @@ public class Quotations extends JFrame {
             priceOptions.addActionListener(e -> { extraPricing.setVisible(!extraPricing.isVisible()); revalidate(); });
             JButton findItem = new JButton("Find / scan item"); DocumentStudio.button(findItem, false);
             JButton manualItem = new JButton("Manual Item…"); DocumentStudio.button(manualItem, false);
+            manualItem.setVisible(PermissionManager.hasPermission("MANUAL_CUSTOM_ORDER_ENTRY"));
             manualItem.addActionListener(e -> enterManualItem());
             JPanel scan = DocumentStudio.field("Name, SKU or barcode", itemSearch);
             scan.setVisible(false);
@@ -2019,7 +2111,7 @@ public class Quotations extends JFrame {
             for(JTextField field:new JTextField[]{price,width,length}) ui.helpers.DiscountPriceFields.listen(field,discountPrices::refresh);
             addons.addTableModelListener(e->discountPrices.refresh());
         }
-        private void save(){try{var item=(CustomOrderDataService.CustomItemOption)itemBox.getSelectedItem();if(item==null)throw new IllegalArgumentException("Select a custom item.");var variant=(CustomOrderDataService.VariantOption)variantBox.getSelectedItem();if(item.hasVariants()&&variant==null)throw new IllegalArgumentException("Select a variant.");int quantity=Integer.parseInt(qty.getText().trim());if(quantity<=0)throw new IllegalArgumentException("Quantity must be greater than zero.");BigDecimal entered=parseMoney(price.getText()),configured=customQuotationCatalogPrice(item,variant);BigDecimal w=width.getText().isBlank()?null:new BigDecimal(width.getText().trim()),l=length.getText().isBlank()?null:new BigDecimal(length.getText().trim()),area=null,base=entered;if("AREA".equals(item.pricingType())){if(w==null||l==null||w.signum()<=0||l.signum()<=0)throw new IllegalArgumentException("Enter valid width and length for area pricing.");area=w.multiply(l);base=area.multiply(entered).setScale(2,RoundingMode.HALF_UP);}List<QuotationInvoiceService.PrintAddonInput>print=new ArrayList<>();BigDecimal addonTotal=BigDecimal.ZERO;for(int r=0;r<addons.getRowCount();r++){BigDecimal charge=parseMoney(String.valueOf(addons.getValueAt(r,7)));addonTotal=addonTotal.add(charge);print.add(new QuotationInvoiceService.PrintAddonInput(((Number)addons.getValueAt(r,0)).longValue(),String.valueOf(addons.getValueAt(r,1)),addons.getValueAt(r,2)==null?null:((Number)addons.getValueAt(r,2)).longValue(),String.valueOf(addons.getValueAt(r,3)),String.valueOf(addons.getValueAt(r,4)),String.valueOf(addons.getValueAt(r,5)),Integer.parseInt(String.valueOf(addons.getValueAt(r,6))),charge));}BigDecimal unit=base.add(addonTotal),pct=discountPrices.validatedPercent();if(pct.signum()<0||pct.compareTo(BigDecimal.valueOf(100))>0)throw new IllegalArgumentException("Discount must be between 0 and 100%.");String overrideReason=null,token=null;if(configured!=null&&entered.compareTo(configured)!=0){overrideReason=JOptionPane.showInputDialog(this,"Reason for custom-item price override:");if(overrideReason==null||overrideReason.isBlank())return;if(!PermissionManager.hasPermission("CUSTOM_ORDER_PRICE_OVERRIDE")&&!PermissionManager.hasPermission("CUSTOM_ORDER_OVERRIDES")){var approval=ManagerApprovalService.requestApproval(this,"CUSTOM_ORDER_PRICE_OVERRIDE","Custom Order Price Override","Reason for custom-item price override:");if(approval==null)return;token=approval.lanApprovalToken();}}var custom=new QuotationInvoiceService.CustomLineInput(item.customItemId(),variant==null?null:variant.variantId(),variant==null?null:variant.name(),item.pricingType(),w,l,item.dimensionUnit(),area,item.areaPriceUnit(),entered,design.getText().trim(),instructions.getText().trim(),print,variant==null?item.size():variant.effectiveSize(),variant==null?item.color():variant.effectiveColor());String notesText=condensed(custom);line=new LineInput(null,item.name(),item.sku(),quantity,unit,unit,pct,String.valueOf(delivery.getSelectedItem()),notesText,overrideReason,null,null,token,custom);dispose();}catch(Exception e){JOptionPane.showMessageDialog(this,e.getMessage(),"Custom Item",JOptionPane.ERROR_MESSAGE);}}
+        private void save(){try{var item=(CustomOrderDataService.CustomItemOption)itemBox.getSelectedItem();if(item==null)throw new IllegalArgumentException("Select a custom item.");var variant=(CustomOrderDataService.VariantOption)variantBox.getSelectedItem();if(item.hasVariants()&&variant==null)throw new IllegalArgumentException("Select a variant.");int quantity=Integer.parseInt(qty.getText().trim());if(quantity<=0)throw new IllegalArgumentException("Quantity must be greater than zero.");BigDecimal entered=parseMoney(price.getText()),configured=customQuotationCatalogPrice(item,variant);BigDecimal w=width.getText().isBlank()?null:new BigDecimal(width.getText().trim()),l=length.getText().isBlank()?null:new BigDecimal(length.getText().trim()),area=null,base=entered;if("AREA".equals(item.pricingType())){if(w==null||l==null||w.signum()<=0||l.signum()<=0)throw new IllegalArgumentException("Enter valid width and length for area pricing.");area=w.multiply(l);base=area.multiply(entered).setScale(2,RoundingMode.HALF_UP);}List<QuotationInvoiceService.PrintAddonInput>print=new ArrayList<>();BigDecimal addonTotal=BigDecimal.ZERO;for(int r=0;r<addons.getRowCount();r++){BigDecimal charge=parseMoney(String.valueOf(addons.getValueAt(r,7)));addonTotal=addonTotal.add(charge);print.add(new QuotationInvoiceService.PrintAddonInput(((Number)addons.getValueAt(r,0)).longValue(),String.valueOf(addons.getValueAt(r,1)),addons.getValueAt(r,2)==null?null:((Number)addons.getValueAt(r,2)).longValue(),String.valueOf(addons.getValueAt(r,3)),String.valueOf(addons.getValueAt(r,4)),String.valueOf(addons.getValueAt(r,5)),Integer.parseInt(String.valueOf(addons.getValueAt(r,6))),charge));}BigDecimal unit=base.add(addonTotal),pct=discountPrices.validatedPercent();if(pct.signum()<0||pct.compareTo(BigDecimal.valueOf(100))>0)throw new IllegalArgumentException("Discount must be between 0 and 100%.");String overrideReason=null,token=null;if(configured!=null&&entered.compareTo(configured)!=0){overrideReason=JOptionPane.showInputDialog(this,"Reason for custom-item price override:");if(overrideReason==null||overrideReason.isBlank())return;if(!PermissionManager.hasPermission("CUSTOM_ORDER_PRICE_OVERRIDE")&&!PermissionManager.hasPermission("CUSTOM_ORDER_OVERRIDES")){var approval=ManagerApprovalService.requestApproval(this,((QuotationEditor) getOwner()).remoteOverride,"CUSTOM_ORDER_PRICE_OVERRIDE","Custom Order Price Override","Reason for custom-item price override:");if(approval==null)return;token=approval.lanApprovalToken();}}var custom=new QuotationInvoiceService.CustomLineInput(item.customItemId(),variant==null?null:variant.variantId(),variant==null?null:variant.name(),item.pricingType(),w,l,item.dimensionUnit(),area,item.areaPriceUnit(),entered,design.getText().trim(),instructions.getText().trim(),print,variant==null?item.size():variant.effectiveSize(),variant==null?item.color():variant.effectiveColor());String notesText=condensed(custom);line=new LineInput(null,item.name(),item.sku(),quantity,unit,unit,pct,String.valueOf(delivery.getSelectedItem()),notesText,overrideReason,null,null,token,custom);dispose();}catch(Exception e){JOptionPane.showMessageDialog(this,e.getMessage(),"Custom Item",JOptionPane.ERROR_MESSAGE);}}
         private static String condensed(QuotationInvoiceService.CustomLineInput c){List<String>parts=new ArrayList<>();if(c.variantName()!=null&&!c.variantName().isBlank())parts.add("Variant: "+c.variantName());if(c.itemSize()!=null&&!c.itemSize().isBlank())parts.add("Item size: "+c.itemSize());if(c.itemColor()!=null&&!c.itemColor().isBlank())parts.add("Color: "+c.itemColor());if(c.widthValue()!=null&&c.lengthValue()!=null)parts.add("Dimensions: "+c.widthValue()+" x "+c.lengthValue()+" "+c.dimensionUnit());if(c.customizationDetails()!=null&&!c.customizationDetails().isBlank())parts.add("Design: "+c.customizationDetails());if(c.orderInstructions()!=null&&!c.orderInstructions().isBlank())parts.add(c.orderInstructions());if(c.printAddons()!=null&&!c.printAddons().isEmpty())parts.add("Print: "+c.printAddons().stream().map(a->a.materialName()+" / "+a.printSizeName()).reduce((a,b)->a+", "+b).orElse(""));return String.join(" | ",parts);}
         private static void hideAddonIds(JTable t){t.removeColumn(t.getColumnModel().getColumn(2));t.removeColumn(t.getColumnModel().getColumn(0));}
     }

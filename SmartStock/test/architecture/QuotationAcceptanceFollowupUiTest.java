@@ -18,9 +18,16 @@ class QuotationAcceptanceFollowupUiTest {
         String invoices = source("src/ui/screens/Invoices.java");
 
         assertTrue(quotations.contains("if (payment == null) return;"));
-        assertTrue(quotations.contains("confirmAccountCharge(this, updated)"));
-        assertTrue(invoices.contains("Quotations.confirmAccountCharge(this, updated)"));
+        assertTrue(quotations.contains("if (!confirmAccountCharge(owner, financials)) return;"));
+        assertTrue(invoices.contains("Quotations.acceptQuotation(this, quotationId, this::refreshAll)"));
         assertTrue(quotations.contains("Choose No to leave the invoice open and unpaid."));
+    }
+
+    @Test
+    void issuedQuotationDetailsUseTheSharedAcceptanceFlow() throws Exception {
+        String details = source("src/ui/screens/QuotationDetailPanel.java");
+        assertTrue(details.contains("\"ISSUED\".equals(quote.status()) && snapshot.invoices().isEmpty()"));
+        assertTrue(details.contains("actions.accept().apply(id)"));
     }
 
     @Test

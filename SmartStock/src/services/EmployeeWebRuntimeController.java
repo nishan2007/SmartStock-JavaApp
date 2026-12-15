@@ -25,7 +25,9 @@ public final class EmployeeWebRuntimeController implements AutoCloseable {
 
     private Object runningGeneration;
 
-    private EmployeeWebRuntimeController() {
+    private final LanApiServer owner;
+    private EmployeeWebRuntimeController(LanApiServer owner) {
+        this.owner=owner;
         watcher = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "smartstock-employee-web-runtime");
             thread.setDaemon(true);
@@ -33,8 +35,8 @@ public final class EmployeeWebRuntimeController implements AutoCloseable {
         });
     }
 
-    public static EmployeeWebRuntimeController start() {
-        EmployeeWebRuntimeController controller = new EmployeeWebRuntimeController();
+    public static EmployeeWebRuntimeController start(LanApiServer owner) {
+        EmployeeWebRuntimeController controller = new EmployeeWebRuntimeController(owner);
         controller.watcher.scheduleWithFixedDelay(controller::reconcile,
                 0, HEARTBEAT_INTERVAL.toSeconds(), TimeUnit.SECONDS);
         return controller;
@@ -76,6 +78,7 @@ public final class EmployeeWebRuntimeController implements AutoCloseable {
                 heartbeat.executeUpdate();
             }
         } catch (Exception exception) {
+            WebStatusService.failed("employee",exception);
             stopServer();
             retryAfter = Instant.now().plusSeconds(30);
             releaseLease();
@@ -122,7 +125,7 @@ public final class EmployeeWebRuntimeController implements AutoCloseable {
             publicOrigin = quickTunnel.publicOrigin();
         } else publicOrigin = configuredOrigin.trim();
         try {
-            server = EmployeeWebServer.start(publicOrigin);
+            server = EmployeeWebServer.start(publicOrigin,owner);
 
         } catch (Exception exception) {
             if (quickTunnel != null) { quickTunnel.close(); quickTunnel = null; }

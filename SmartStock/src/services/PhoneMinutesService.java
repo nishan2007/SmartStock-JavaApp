@@ -64,7 +64,11 @@ final class PhoneMinutesService {
         String enteredPhone = phoneValue == null || phoneValue.isJsonNull() ? "" : phoneValue.getAsString();
         String phone = customer != null && enteredPhone.isBlank() ? "" : phone(enteredPhone);
         // Minutes have no credit ceiling: stale remote balances must not block local recording.
-        if(customer!=null){lockCustomer(c,customer,true);CustomerAccountLedgerService.repairCustomerBalance(c,customer);}
+        if (customer != null) {
+            lockCustomer(c, customer, true);
+            if ("CREDIT".equals(method)) CustomerCreditHold.requireCreditAvailable(c, customer);
+            CustomerAccountLedgerService.repairCustomerBalance(c, customer);
+        }
         CashDrawerContext drawer="CASH".equals(method)?(browser==null?drawer(c,location,device):browserDrawer(c,location,user,browser.drawerSessionId())):new CashDrawerContext(null,null);
         String deviceName=browser==null?LanCustomerAccountService.deviceName(c,device):browser.name();UUID identity=browser==null?device:browser.browser();
         long id;

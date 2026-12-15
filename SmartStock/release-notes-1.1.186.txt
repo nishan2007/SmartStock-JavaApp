@@ -1,0 +1,4 @@
+Adds item notes and private file attachments to the Deckers Custom Orders quantity step.
+Improves Overseas Orders customer search, product-link import and handling of listings that require verification.
+Fixes paired SmartStudio access to server image generation for employees with permission.
+Update the SmartStock server before registers and SmartStudio.

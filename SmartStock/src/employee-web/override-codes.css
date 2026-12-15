@@ -1,0 +1,16 @@
+.override-codes { max-width: 36rem; padding: 1rem; margin-inline: auto; color: #38243e; }
+.override-codes h1 { margin: 0 0 1rem; }
+.override-codes h2 { margin: 0; font-size: 1.15rem; }
+.override-codes form, .override-codes #issued-code, .override-codes #override-history > li {
+  background: #fffdfb; border: 1px solid #e2d6e9; border-radius: .75rem;
+  padding: 1rem; margin-block: .75rem;
+}
+.override-codes form { display: grid; gap: .65rem; }
+.override-codes textarea { font: inherit; padding: .5rem; border: 1px solid #ad96b6; border-radius: .4rem; resize: vertical; }
+.override-codes button { font: inherit; padding: .45rem .8rem; border-radius: .5rem; border: 1px solid #d4c2e1; background: #f1e8f8; color: #38243e; cursor: pointer; }
+.override-codes button:disabled { opacity: .55; cursor: default; }
+.override-codes button[type=submit] { background: #573965; color: white; justify-self: start; }
+.override-codes output { display: inline-block; margin-right: .6rem; font: 700 1.25rem monospace; user-select: all; }
+.override-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+.override-codes #override-history { list-style: none; padding: 0; }
+.override-codes #override-history p { margin: .4rem 0; overflow-wrap: anywhere; }

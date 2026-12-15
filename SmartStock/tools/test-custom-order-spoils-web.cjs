@@ -20,10 +20,10 @@ const server=http.createServer(async(req,res)=>{if(req.url.startsWith('/api/v1/'
 try{browser=await chromium.launch({headless:true,...(process.env.SMARTSTOCK_BROWSER_CHANNEL?{channel:process.env.SMARTSTOCK_BROWSER_CHANNEL}:{})});const page=await browser.newPage({viewport:{width:390,height:844}});let errors=[];page.on('pageerror',e=>errors.push(e.message));
 page.on('dialog',async d=>d.type()==='prompt'?d.accept('Wrong report'):d.accept());
 await page.goto(`http://127.0.0.1:${server.address().port}/?spoils=1`);await page.locator('#spoilOrders button').click();
-await page.locator('#spoilReason').fill('Print smudged');await page.locator('#spoilSubmit').click();await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('photo'));assert.equal(requests.length,0);
+await page.locator('#spoilReason').fill('Print smudged');await page.locator('#spoilSubmit').click();await page.waitForFunction(()=>document.querySelector('#spoilStatus').textContent.includes('photo'));assert.equal(requests.length,0);
 await page.locator('#spoilPhotos').setInputFiles({name:'spoil.png',mimeType:'image/png',buffer:png});await page.locator('#spoilPreviews img').waitFor();
-await page.locator('#spoilSubmit').click();await page.waitForFunction(()=>document.querySelector('#spoilSubmit').textContent.includes('Retry'));
-await page.reload();await page.locator('#spoilSubmit').click();await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('below zero'));
+await page.locator('#spoilSubmit').click();await page.locator('#spoilConfirm').click();await page.waitForFunction(()=>document.querySelector('#spoilSubmit').textContent.includes('Retry'));
+await page.reload();await page.locator('#spoilSubmit').click();await page.waitForFunction(()=>document.querySelector('#spoilStatus').textContent.includes('below zero'));
 assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
 await page.locator('#spoilHistory button',{hasText:'View spoil photo'}).click();await page.locator('#spoilHistory img').waitFor();
 if(process.env.SMARTSTOCK_SPOIL_SCREENSHOT)await page.screenshot({path:process.env.SMARTSTOCK_SPOIL_SCREENSHOT,fullPage:true});

@@ -1,0 +1,1 @@
+Choose Qwen Image Edit for jobs with a reference photo when the store server has enabled it.

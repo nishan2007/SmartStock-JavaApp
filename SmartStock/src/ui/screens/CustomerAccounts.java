@@ -104,6 +104,33 @@ public class CustomerAccounts extends JFrame {
     private JButton saveButton, allFilter, activeFilter, businessFilter;
     private SalesTaskVisuals.Badge statusBadge;
     private JTabbedPane accountTabs;
+    private CustomerFileLibrary library;
+    private final java.util.Map<Integer,Icon> photoIcons=new java.util.HashMap<>();
+    private int photoGeneration;
+    private void loadPhotos(java.util.List<LanApiClient.CustomerAccountRecord> rows){
+        int version=++photoGeneration;
+        photoIcons.clear();
+        customerTable.putClientProperty("customerPhotos",photoIcons);
+        new SwingWorker<Void,Void>(){
+            protected Void doInBackground(){
+                for(var row:rows){
+                    if(version!=photoGeneration)break;
+                    if(row.customerPhotoUrl()==null||row.customerPhotoUrl().isBlank())continue;
+                    var image=utils.ImageCacheManager.loadImage(row.customerPhotoUrl());
+                    if(image==null)continue;
+                    double ratio=42d/Math.max(image.getWidth(),image.getHeight());
+                    Icon icon=new ImageIcon(image.getScaledInstance(Math.max(1,(int)(image.getWidth()*ratio)),Math.max(1,(int)(image.getHeight()*ratio)),Image.SCALE_SMOOTH));
+                    SwingUtilities.invokeLater(()->{
+                        if(version!=photoGeneration)return;
+                        photoIcons.put(row.customerId(),icon);
+                        if(java.util.Objects.equals(selectedCustomerId,row.customerId())){customerAvatar.setText("");customerAvatar.setIcon(icon);}
+                        customerTable.repaint();
+                    });
+                }
+                return null;
+            }
+        }.execute();
+    }
     private CustomerActivityPanel activityHistory;
     private long activityGeneration;
     private Integer activityCustomerId;
@@ -390,8 +417,13 @@ public class CustomerAccounts extends JFrame {
         }
         activityHistory=new CustomerActivityPanel(()->loadActivity(true),this::openAccountDetails,this::openPaymentHistory);
         accountTabs.addTab("Activity",activityHistory);
+        library=new CustomerFileLibrary(ref->{
+            customerPhotoSelector.setImageUrl(ref);
+            loadCustomers();
+        });
+        accountTabs.addTab("Files",library);
         accountTabs.addTab("More", scrollForm(activity));
-        accountTabs.addChangeListener(e->{if(accountTabs.getSelectedComponent()==activityHistory)loadActivity(false);});
+        accountTabs.addChangeListener(e->{if(accountTabs.getSelectedComponent()==library)library.select(selectedCustomerId);if(accountTabs.getSelectedComponent()==activityHistory)loadActivity(false);});
         wrapper.add(accountTabs, BorderLayout.CENTER);
 
         saveActions = CustomerAccountsDesign.panel(new FlowLayout(FlowLayout.LEFT, 10, 0));
@@ -540,6 +572,8 @@ public class CustomerAccounts extends JFrame {
         customerHeading.setText(selectedAccount == null ? "New Customer" : selectedAccount.name());
         customerSubheading.setText(selectedAccount == null ? "Account created on save" : selectedAccount.accountNumber());
         customerAvatar.setText(selectedAccount == null ? "" : CustomerAccountsDesign.initials(selectedAccount.name()));
+        customerAvatar.setIcon(photoIcons.get(selectedCustomerId));
+        if(customerAvatar.getIcon()!=null)customerAvatar.setText("");
         boolean active = selectedAccount == null || selectedAccount.active();
         statusBadge.setText(active ? "Active" : "Inactive");
         statusBadge.tone(active ? new Color(25, 155, 55) : DeckersPalette.muted());
@@ -615,6 +649,7 @@ public class CustomerAccounts extends JFrame {
         Integer previousCustomerId = selectedCustomerId;
         customerModel.setRowCount(0);
         customerRecords.clear();
+        loadPhotos(snapshot.rows());
         for (LanApiClient.CustomerAccountRecord row : snapshot.rows()) {
                     customerRecords.put(row.customerId(),row);
                     customerModel.addRow(new Object[]{
@@ -647,6 +682,7 @@ public class CustomerAccounts extends JFrame {
         int modelRow = customerTable.convertRowIndexToModel(row);
         selectedCustomerId = Integer.parseInt(String.valueOf(customerModel.getValueAt(modelRow, 0)));
         selectedAccount=customerRecords.get(selectedCustomerId);
+        if(accountTabs.getSelectedComponent()==library)library.select(selectedCustomerId);
         accountNumberField.setText(valueAt(modelRow, 1));
         accountNumberField.setEditable(PermissionManager.hasPermission("EDIT_ACCOUNT_NUMBER"));
         nameField.setText(valueAt(modelRow, 2));
@@ -768,7 +804,7 @@ public class CustomerAccounts extends JFrame {
         try {
             if(pendingSaveKey==null||!fingerprint.equals(pendingSaveFingerprint)){pendingSaveKey=UUID.randomUUID().toString();pendingSaveFingerprint=fingerprint;}
             String mutationKey=pendingSaveKey;
-            UiTaskRunner.submit(this,"customer-accounts.create",()->LanApiClient.saveCustomerAccount(uploadCustomerPhoto(request, mutationKey),mutationKey),saved->{SessionDataCache.invalidate("customer-accounts:");pendingSaveKey=null;pendingSaveFingerprint=null;accountNumberField.setText(saved.accountNumber());
+            UiTaskRunner.submit(this,"customer-accounts.create",()->saveWithPhoto(request,mutationKey),saved->{SessionDataCache.invalidate("customer-accounts:");pendingSaveKey=null;pendingSaveFingerprint=null;accountNumberField.setText(saved.accountNumber());
             JOptionPane.showMessageDialog(this, "Customer account added.");
             clearFields();
             loadCustomers();
@@ -821,7 +857,7 @@ public class CustomerAccounts extends JFrame {
         try {
             if(pendingSaveKey==null||!fingerprint.equals(pendingSaveFingerprint)){pendingSaveKey=UUID.randomUUID().toString();pendingSaveFingerprint=fingerprint;}
             String mutationKey=pendingSaveKey;
-            UiTaskRunner.submit(this,"customer-accounts.update",()->{LanApiClient.saveCustomerAccount(uploadCustomerPhoto(request, mutationKey),mutationKey);return Boolean.TRUE;},ignored->{SessionDataCache.invalidate("customer-accounts:");pendingSaveKey=null;pendingSaveFingerprint=null;
+            UiTaskRunner.submit(this,"customer-accounts.update",()->{saveWithPhoto(request,mutationKey);return Boolean.TRUE;},ignored->{SessionDataCache.invalidate("customer-accounts:");pendingSaveKey=null;pendingSaveFingerprint=null;
             JOptionPane.showMessageDialog(this, "Customer account updated.");
             loadCustomers();
             },ex->JOptionPane.showMessageDialog(this,"Failed to update customer account: "+ex.getMessage()));
@@ -842,10 +878,16 @@ public class CustomerAccounts extends JFrame {
         }
     }
 
+    private LanApiClient.SavedCustomerAccount saveWithPhoto(LanApiClient.CustomerAccountSaveRequest request,String key)throws Exception{
+        var saved=LanApiClient.saveCustomerAccount(uploadCustomerPhoto(request,key),key);
+        CustomerFileLibrary.savePhoto(saved.customerId(),request.customerPhotoUrl(),key);
+        return saved;
+    }
+
     private synchronized LanApiClient.CustomerAccountSaveRequest uploadCustomerPhoto(LanApiClient.CustomerAccountSaveRequest request, String mutationKey) throws Exception {
         // A retry must send the same uploaded reference with the same idempotency key.
         if (mutationKey.equals(preparedPhotoKey)) return preparedPhotoRequest;
-        String photo = ui.helpers.CustomerPhotoHelper.uploadIfNeeded(request.customerPhotoUrl());
+        String photo = CustomerFileLibrary.existing(request.customerPhotoUrl());
         preparedPhotoRequest = new LanApiClient.CustomerAccountSaveRequest(request.customerId(), request.accountNumber(),
                 request.name(), request.customerTypeId(), request.phone(), request.email(), request.creditLimit(),
                 request.active(), request.accountNotes(), request.customerSince(), photo,
@@ -944,6 +986,7 @@ public class CustomerAccounts extends JFrame {
         activityCustomerId=null;
         if(activityHistory!=null)activityHistory.message("Select a customer to view activity.");
         selectedCustomerId = null;
+        if(library!=null)library.select(null);
         selectedAccount = null;
         accountNumberField.setText("Generated on save");
         accountNumberField.setEditable(false);

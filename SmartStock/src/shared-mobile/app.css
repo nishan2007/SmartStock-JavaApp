@@ -61,9 +61,40 @@ dialog{border:0;border-radius:22px 22px 0 0;background:#fff;color:var(--ink);pad
 .header-inner{display:grid;grid-template-columns:minmax(70px,1fr) minmax(0,2fr) minmax(42px,1fr);gap:10px}.header-inner .brand{max-width:100%;justify-self:start}.header-inner .avatar{justify-self:end;grid-column:3}.workspace-title{grid-column:2;grid-row:1;margin:0;color:#fff;text-align:center;font-size:22px;line-height:1.15;letter-spacing:-.4px;overflow-wrap:break-word}.screen-heading{margin:0 0 8px;padding:0}.screen-heading #screenTitle{display:none}.screen-back{min-height:36px}.masthead:has(.workspace-title:not([hidden])) .brand{width:100px}
 @media(min-width:600px){.workspace-title{font-size:27px}}
 .screen-back{border:0;background:transparent;color:#8d7599;padding:0 4px;text-align:left;font-weight:600;font-size:15px}.screen-heading{display:flex;align-items:center;min-height:34px;margin:0 0 10px}#screenPanel{margin-top:-5px}
+.workspace-stores{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 16px}.workspace-store-field{display:grid;gap:5px}.workspace-stores label{font-weight:650;font-size:14px}.workspace-stores select{max-width:100%;width:100%;min-height:44px;border:1px solid #ccc5cf;border-radius:12px;background:#fff;color:var(--ink);padding:8px 10px;font:inherit;font-size:16px}.screen-store{color:var(--muted);font-size:14px;margin-left:auto}#storeSignIn{width:min(410px,calc(100% - 32px));max-height:90dvh;overflow:auto}#storeMfaQr{max-width:100%}#screenPanel[data-app='CUSTOMERS'] .screen-heading:has(.screen-store:not([hidden])){display:flex}
 .workspace-title{font-size:26px}.workspace-title.long-title{font-size:20px}
 body:has(#screenPanel[data-app='PAYROLL']:not([hidden]))>main{padding-top:12px}body:has(#screenPanel[data-app='PAYROLL']:not([hidden])) .screen-heading{min-height:26px;margin-bottom:6px}body:has(#screenPanel[data-app='PAYROLL']:not([hidden])) .screen-back{min-height:26px}
 #screenPanel[data-app='CUSTOMERS'] .screen-heading{display:none}
 body:has(#screenPanel[data-app='CUSTOMERS']:not([hidden]))>main{padding-top:8px}body:has(#screenPanel[data-app='PAYROLL']:not([hidden])) .navigation{padding-top:6px;padding-bottom:max(6px,env(safe-area-inset-bottom))}body:has(#screenPanel[data-app='PAYROLL']:not([hidden])) .navigation button{min-height:42px;padding-top:4px;padding-bottom:4px}
 .screen-back:before{font-family:DeckersIcons;content:'\f060';margin-right:6px}
+
+body:has(#screenPanel[data-app="INVENTORY_EXPENSE"]:not([hidden])) {
+  background:#fcf9fb;
+}
+body:has(#screenPanel[data-app="INVENTORY_EXPENSE"]:not([hidden])) :is(.masthead,.navigation),
+#screenPanel[data-app="INVENTORY_EXPENSE"] .screen-heading {display:none}
+body:has(#screenPanel[data-app="INVENTORY_EXPENSE"]:not([hidden])) > main {
+  padding:0;
+  max-width:none;
+}
+body:has(#screenPanel[data-app="INVENTORY_EXPENSE"]:not([hidden])) > main > .notice:not(:empty) {
+  padding:0 16px;
+}
+#screenPanel[data-app="INVENTORY_EXPENSE"] {margin:0}
 #home>h1{display:none}
+
+/* Balance Sheet supplies its own bottom navigation. Home and Account remain in the header area. */
+@media screen and (max-width:760px){
+ body:has(#screenPanel[data-app="BALANCE_SHEET"]:not([hidden])) .masthead{background:#25272b}
+ body:has(#screenPanel[data-app="BALANCE_SHEET"]:not([hidden])) > .navigation{display:none}
+ body:has(#screenPanel[data-app="BALANCE_SHEET"]:not([hidden])) > main{padding:10px 12px calc(78px + env(safe-area-inset-bottom))}
+ #screenPanel[data-app="BALANCE_SHEET"] .screen-heading{margin:0}
+ body:has(#screenPanel[data-app="BALANCE_SHEET"]:not([hidden])) .workspace-title:before{
+  content:"";display:inline-block;background:url("icons/BALANCE_SHEET.png") center/contain no-repeat;
+  width:24px;height:24px;vertical-align:middle;margin-right:6px
+ }
+}
+body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden])) #workspaceTitle,
+#screenPanel[data-app="EMPLOYEES"] .screen-heading{display:none}
+body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden]))>main{padding:24px 18px calc(96px + env(safe-area-inset-bottom));max-width:800px}
+body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden])) .header-inner{grid-template-columns:1fr auto auto}

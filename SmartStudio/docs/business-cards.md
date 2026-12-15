@@ -27,7 +27,10 @@ cards using the shared Publisher document, renderer and sheet-packing engine.
 - Fill number series fills an existing or new column using a starting number,
   step, number of values, starting table row and optional minimum digits.
   For example start 10, step 5, count 3, minimum digits 4 gives 0010, 0015, 0020.
-  Negative and decimal steps are supported. Other columns remain intact, and
+  Optional **Prefix** and **Suffix** add literal text to each generated value.
+  Use `Receipt number:` followed by a space and the suffix `-2027` to turn
+  `0001` into `Receipt number: 0001-2027`. Negative and decimal steps are
+  supported. Other columns remain intact, and
   replacing populated cells requires confirmation.
 - Connect Excel supports `.xlsx` and `.xls`, with worksheet selection. The first
   populated row must contain unique field names using letters, digits and

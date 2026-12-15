@@ -8,6 +8,9 @@ import org.apache.pdfbox.io.MemoryUsageSetting;
 import java.io.IOException;
 import java.nio.file.*;
 import java.awt.image.BufferedImage;
+import java.awt.Graphics2D;
+import java.util.function.BiConsumer;
+import javax.print.attribute.standard.Sides;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
@@ -22,13 +25,25 @@ final class PublicationPdf {
         var renderer=new PublicationRenderer(source);
         if(first<0||last<first||last>=renderer.sheets()||last-first>999)
             throw new IOException("Choose a valid export range of at most 1000 sheets.");
+        writeSheets(target,source.print.width,source.print.height,PublicationPrintOptions.sides(source),
+                first,last,renderer::sheet);
+    }
+
+    static void writeSheets(Path target,double widthMm,double heightMm,Sides sides,
+                            int first,int last,BiConsumer<Graphics2D,Integer> paint)throws IOException{
+        writeSheets(target,widthMm,heightMm,sides,first,last,paint,false);
+    }
+
+    static void writeSheets(Path target,double widthMm,double heightMm,Sides sides,
+                            int first,int last,BiConsumer<Graphics2D,Integer> paint,boolean large)throws IOException{
+        double unit=large?Math.max(1,Math.ceil(Math.max(widthMm,heightMm)/5080.)):1;
         Path temporary=Files.createTempFile(target.toAbsolutePath().getParent(),"studio-sheet-",".pdf");
         try{
             try(PDDocument document=new PDDocument(MemoryUsageSetting.setupTempFileOnly())){
                 var preferences=new org.apache.pdfbox.pdmodel.interactive.viewerpreferences.PDViewerPreferences(new org.apache.pdfbox.cos.COSDictionary());
                 preferences.setPrintScaling(org.apache.pdfbox.pdmodel.interactive.viewerpreferences.PDViewerPreferences.PRINT_SCALING.None);
-                preferences.setDuplex(source.print.duplex
-                        ?(PublicationPrintOptions.sides(source)==javax.print.attribute.standard.Sides.TWO_SIDED_SHORT_EDGE
+                preferences.setDuplex(!Sides.ONE_SIDED.equals(sides)
+                        ?(Sides.TWO_SIDED_SHORT_EDGE.equals(sides)
                             ?org.apache.pdfbox.pdmodel.interactive.viewerpreferences.PDViewerPreferences.DUPLEX.DuplexFlipShortEdge
                             :org.apache.pdfbox.pdmodel.interactive.viewerpreferences.PDViewerPreferences.DUPLEX.DuplexFlipLongEdge)
                         :org.apache.pdfbox.pdmodel.interactive.viewerpreferences.PDViewerPreferences.DUPLEX.Simplex);
@@ -37,10 +52,13 @@ final class PublicationPdf {
                 Map<String,PDImageXObject> encoded=new LinkedHashMap<>(){
                     protected boolean removeEldestEntry(Map.Entry<String,PDImageXObject> entry){return size()>128;}
                 };
-                float width=(float)(source.print.width*72/25.4),height=(float)(source.print.height*72/25.4);
+                if(large)document.setVersion(1.6f);
+                float width=(float)(widthMm*72/25.4/unit),height=(float)(heightMm*72/25.4/unit);
                 for(int sheet=first;sheet<=last;sheet++){
                     if(Thread.currentThread().isInterrupted())throw new IOException("Export cancelled.");
-                    var page=new PDPage(new PDRectangle(width,height));document.addPage(page);
+                    var page=new PDPage(new PDRectangle(width,height));
+                    if(large)page.setUserUnit((float)unit);
+                    document.addPage(page);
                     var graphics=new PdfBoxGraphics2D(document,width,height);
                     graphics.setImageEncoder((doc,content,image,environment)->{
                         // Repeated card slots may decode separate BufferedImages of
@@ -52,7 +70,7 @@ final class PublicationPdf {
                         if(key!=null)encoded.put(key,result);
                         return result;
                     });
-                    try{graphics.scale(72/25.4,72/25.4);renderer.sheet(graphics,sheet);}finally{graphics.dispose();}
+                    try{graphics.scale(72/25.4/unit,72/25.4/unit);paint.accept(graphics,sheet);}finally{graphics.dispose();}
                     try(var content=new PDPageContentStream(document,page)){content.drawForm(graphics.getXFormObject());}
                 }
                 document.save(temporary.toFile());

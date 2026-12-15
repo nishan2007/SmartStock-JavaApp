@@ -376,6 +376,25 @@ public final class PostgresRuntimeService {
                 """, Duration.ofSeconds(30));
     }
 
+    @FunctionalInterface
+    interface StartupStep {
+        CommandResult run() throws Exception;
+    }
+
+    static CommandResult startWindowsProcesses(StartupStep database, StartupStep task,
+                                                StartupStep repair) throws Exception {
+        // A standard user cannot normally start a stopped Windows service. The
+        // elevated repair starts both processes, so do not launch the task again.
+        return database.run().success() ? task.run() : repair.run();
+    }
+
+    public static CommandResult startConfiguredServer() throws Exception {
+        if (!isWindows()) return startServerProcesses();
+        return startWindowsProcesses(PostgresRuntimeService::startPostgres,
+                PostgresRuntimeService::ensureSyncServiceInstalled,
+                PostgresRuntimeService::startServerProcesses);
+    }
+
     public static CommandResult startServerProcesses() throws Exception {
         if (isWindows()) {
             return installWindowsServer(SupabaseProjectConfig.load(),
@@ -605,7 +624,11 @@ public final class PostgresRuntimeService {
             if(isWindows()){
                 if(!isWindowsTaskActionHardened())return installWindowsServer(SupabaseProjectConfig.load(),
                         EnvironmentProfile.active(),SupabaseProjectConfig.loadLanSubnet());
-                if(!isSyncServiceRunning(status.output()))restartInstalledSyncService();
+                if (!isSyncServiceRunning(status.output())) {
+                    CommandResult start = restartInstalledSyncService();
+                    if (!start.success()) return startServerProcesses();
+                    return start;
+                }
                 return new CommandResult(true,"SmartStock background server is already installed.\n\n"+status.output());
             }
             boolean repairedLauncher = repairInstalledSyncLauncherIfNeeded();
@@ -633,7 +656,7 @@ public final class PostgresRuntimeService {
     private static boolean isWindowsTaskActionHardened() throws Exception {
         CommandResult result=runPowerShell("""
                 $task=Get-ScheduledTask -TaskName SmartStockServerService -ErrorAction SilentlyContinue
-                if(-not $task){exit 1}
+                if(-not $task -or $task.State -eq 'Disabled'){exit 1}
                 # VERIFY_SMARTSTOCK_FIREWALL
                 $action=$task.Actions | Select-Object -First 1
                 if($action.Execute -and
@@ -960,8 +983,12 @@ public final class PostgresRuntimeService {
                   $TaskPrincipal = New-ScheduledTaskPrincipal `
                     -UserId $ServiceUser `
                     -LogonType Interactive -RunLevel Limited
+                  $TaskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
+                    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+                    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
                   Register-ScheduledTask -TaskName SmartStockServerService `
                     -Action $TaskAction -Trigger $TaskTrigger -Principal $TaskPrincipal `
+                    -Settings $TaskSettings `
                     -Description 'SmartStock HTTPS LAN and synchronization service' `
                     -Force -ErrorAction Stop | Out-Null
                   $PostgresServices = Get-Service 'postgresql*' -ErrorAction SilentlyContinue
@@ -1149,13 +1176,13 @@ public final class PostgresRuntimeService {
         return path.toString().replace('\\', '/');
     }
 
-    private static void restartInstalledSyncService() throws Exception {
+    private static CommandResult restartInstalledSyncService() throws Exception {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("win")) {
-            runPowerShell("Start-ScheduledTask -TaskName SmartStockServerService -ErrorAction Stop",
+            return runPowerShell("Start-ScheduledTask -TaskName SmartStockServerService -ErrorAction Stop",
                     Duration.ofSeconds(30));
         } else {
-            runShell("launchctl kickstart -k \"gui/$(id -u)/com.smartstock.sync\"", Duration.ofSeconds(30));
+            return runShell("launchctl kickstart -k \"gui/$(id -u)/com.smartstock.sync\"", Duration.ofSeconds(30));
         }
     }
 

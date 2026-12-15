@@ -109,9 +109,10 @@ class CustomerAccountsDesignTest {
                 ((JButton)field(screen,"activeFilter")).doClick();
                 assertEquals(7,table.getRowCount());
                 JTabbedPane tabs=(JTabbedPane)field(screen,"accountTabs");
-                assertEquals(4,tabs.getTabCount());
+                assertEquals(5,tabs.getTabCount());
                 assertEquals("Activity",tabs.getTitleAt(2));
-                assertEquals("More",tabs.getTitleAt(3));
+                assertEquals("Files",tabs.getTitleAt(3));
+                assertEquals("More",tabs.getTitleAt(4));
             } catch (Exception e) { throw new RuntimeException(e); }
             finally { if(screen!=null)screen.dispose(); }
         });

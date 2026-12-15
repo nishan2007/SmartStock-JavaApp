@@ -85,6 +85,7 @@ public final class InvoiceCancellationService {
                 }
             }
         }
+        InvoiceCustomOrderDelivery.reverse(c, invoiceId, eventId, reason);
         String status = recomputeDeliveryStatus(c, invoiceId);
         updateInvoiceStatus(c, invoiceId, status);
         QuotationInvoiceAuditService.recordInvoiceStatus(c, invoiceId, invoice.status(), status, reason);

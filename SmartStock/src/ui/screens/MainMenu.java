@@ -143,7 +143,7 @@ public class MainMenu extends JFrame {
 
         makeSaleButton = createMenuButtonLazy("Make a Sale", "Create a new sale transaction", "src/ICONS/MainMenuMakeSale.png");
         salesTasksButton = createMenuButtonLazy("Sales Tasks", "Copying, printing and service work for later pickup", "src/ICONS/MainMenuOrders.png");
-        salesTasksButton.addActionListener(e->{if(PermissionManager.requirePermission("MANAGE_SALES_TASKS",this,"Sales Tasks"))NavigationManager.openSalesTasks(this);});
+        salesTasksButton.addActionListener(e->{if(PermissionManager.requirePermission("VIEW_SALES_TASKS",this,"Sales Tasks"))NavigationManager.openSalesTasks(this);});
         workQueueButton = createMenuButtonLazy("Work Queue", "Custom orders and sales tasks in production or ready for pickup", "src/ICONS/MainMenuOrders.png");
         workQueueButton.addActionListener(e->NavigationManager.openWorkQueue(this));
         returnSaleButton = createMenuButtonLazy("Returns", "Return items from a completed sale", "src/ICONS/MainMenuReturns.png");
@@ -1212,7 +1212,7 @@ public class MainMenu extends JFrame {
         boolean canOrders = PermissionManager.hasPermission("CREATE_CUSTOM_ORDER")
                 || PermissionManager.hasPermission("MANAGE_CUSTOM_ORDERS")
                 || PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS")
-                || PermissionManager.hasPermission("MANAGE_SALES_TASKS");
+                || PermissionManager.hasPermission("VIEW_SALES_TASKS");
         boolean canViewInventory = PermissionManager.hasPermission("VIEW_INVENTORY");
         boolean canAddItem = PermissionManager.hasPermission("NEW_ITEM");
         boolean canEditItem = PermissionManager.hasPermission("EDIT_ITEM");
@@ -1230,7 +1230,7 @@ public class MainMenu extends JFrame {
         boolean canWorkstationPreferences = hasWorkstationPreferencesPermission();
 
         setMenuButtonAuthorized(makeSaleButton, canMakeSale);
-        setMenuButtonAuthorized(salesTasksButton, PermissionManager.hasPermission("MANAGE_SALES_TASKS"));
+        setMenuButtonAuthorized(salesTasksButton, PermissionManager.hasPermission("VIEW_SALES_TASKS"));
         setMenuButtonAuthorized(returnSaleButton, canProcessReturns);
         setMenuButtonAuthorized(balanceDrawButton, canBalanceDrawer);
         setMenuButtonAuthorized(changeBasketButton, canBalanceDrawer);
@@ -1250,10 +1250,9 @@ public class MainMenu extends JFrame {
         setMenuButtonAuthorized(customerTransactionHistoryButton, canCustomerAccounts);
         setMenuButtonAuthorized(invoicesButton, canQuotationsInvoices);
         setMenuButtonAuthorized(customOrdersButton, canCustomOrders);
-        // Overseas permissions are resolved by the workflow server, including mobile role grants.
-        setMenuButtonAuthorized(overseasOrdersButton, true);
+        setMenuButtonAuthorized(overseasOrdersButton, PermissionManager.hasPermission("OVERSEAS_ORDERS_VIEW"));
         setMenuButtonAuthorized(ordersButton, canOrders);
-        setMenuButtonAuthorized(workQueueButton, canOrders || canOrdersManagerDashboard || PermissionManager.hasPermission("MANAGE_SALES_TASKS") || PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS"));
+        setMenuButtonAuthorized(workQueueButton, canOrders || canOrdersManagerDashboard || PermissionManager.hasPermission("VIEW_SALES_TASKS") || PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS"));
         setMenuButtonAuthorized(viewInventoryButton, canViewInventory);
         setMenuButtonAuthorized(priceTagPrintingButton, canViewInventory);
         setMenuButtonAuthorized(addItemButton, canAddItem);
@@ -1450,7 +1449,7 @@ public class MainMenu extends JFrame {
             NavigationManager.openInvoices(this);
         });
         overseasOrdersButton.addActionListener(e -> {
-            NavigationManager.openOverseasOrders(this);
+            if (PermissionManager.requirePermission("OVERSEAS_ORDERS_VIEW", this, "Overseas Orders")) NavigationManager.openOverseasOrders(this);
         });
         customOrdersButton.addActionListener(e -> {
             if (!PermissionManager.hasPermission("CREATE_CUSTOM_ORDER")) {
@@ -1463,7 +1462,7 @@ public class MainMenu extends JFrame {
             boolean canOrders = PermissionManager.hasPermission("CREATE_CUSTOM_ORDER")
                     || PermissionManager.hasPermission("MANAGE_CUSTOM_ORDERS")
                     || PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS")
-                || PermissionManager.hasPermission("MANAGE_SALES_TASKS");
+                || PermissionManager.hasPermission("VIEW_SALES_TASKS");
             if (!canOrders) {
                 JOptionPane.showMessageDialog(this, "You do not have permission to access Orders.", "Access Denied", JOptionPane.WARNING_MESSAGE);
                 return;

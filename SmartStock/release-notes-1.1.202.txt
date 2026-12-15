@@ -1,0 +1,8 @@
+SmartStock 1.1.202
+- Web Status groups Deckers, Customer Website, PICS and Store Infrastructure. View connection problems, service errors and recent HTTP failures together.
+- The active server console retains individual controls and adds employee workspace and managed connector controls.
+- Approved phones can monitor Web Status in Deckers. Enable Web Status in Mobile Management for employees with Device Management access at the selected store.
+- PICS reports public page availability and store photo uploads separately.
+- Custom Order Spoils improves camera and gallery photo handling and the Record Spoil confirmation on phones.
+
+Update the store server first, then the registers. Reload Deckers after the server restarts.

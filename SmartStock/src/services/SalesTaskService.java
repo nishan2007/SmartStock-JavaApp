@@ -15,7 +15,7 @@ final class SalesTaskService {
     private SalesTaskService() { }
 
     static Map<String,Object> read(Connection c, JsonObject b, Actor a) throws Exception {
-        permit(a,"MANAGE_SALES_TASKS");
+        permit(a,"VIEW_SALES_TASKS");
         String action=text(b,"action",30,true);
         if(action.equals("CUSTOMERS")) {
             String search="%"+text(b,"search",200,false)+"%";
@@ -63,14 +63,21 @@ final class SalesTaskService {
     }
 
     static Map<String,Object> mutate(Connection c,JsonObject b,Actor a,LanSalesService.ApprovalConsumer approvals) throws Exception {
-        permit(a,"MANAGE_SALES_TASKS");
-        StorefrontService.lock(c,a.location);
+        permit(a,"VIEW_SALES_TASKS");
         String action=text(b,"action",30,true);
+        permit(a, switch (action) {
+            case "PAYMENT" -> "SALES_TASK_PAYMENT";
+            case "REFUND" -> "SALES_TASK_REFUND";
+            case "COLLECT" -> "SALES_TASK_COLLECT";
+            default -> "MANAGE_SALES_TASKS";
+        });
+        StorefrontService.lock(c,a.location);
         if(action.equals("CREATE")) {
             String customer=text(b,"customerName",300,true),instructions=text(b,"instructions",20000,true);
             Integer customerId=optionalInt(b,"customerId"),assigned=optionalInt(b,"assignedUserId");
             BigDecimal initialAdvance=b.has("advance")?money(b.get("advance").getAsBigDecimal()):BigDecimal.ZERO;
             if(initialAdvance.signum()<0)throw new SQLException("An advance cannot be negative.");
+            if(initialAdvance.signum()>0)permit(a,"SALES_TASK_PAYMENT");
             validateCustomer(c,customerId);
             validateAssignee(c,assigned,a.location);
             long id;
@@ -108,7 +115,7 @@ final class SalesTaskService {
                 transition(status,"COMPLETED");
                 if(t.get("billing_status").getAsString().equals("FINALIZED"))throw new SQLException("Reopen pricing before revising this bill.");
                 JsonObject request=checkout(t,b);
-                Map<String,Object> quote=LanSalesService.preview(c,request,a.device,a.user,a.name,a.location,approvals);
+                Map<String,Object> quote=LanSalesService.previewSalesTask(c,request,a.device,a.user,a.name,a.location,approvals);
                 if(((BigDecimal)quote.get("total")).signum()<=0)throw new SQLException("The final bill must have a positive total.");
                 request.remove("saleDiscountApprovalToken");
                 for(JsonElement line:request.getAsJsonArray("lines")){line.getAsJsonObject().remove("priceApprovalToken");line.getAsJsonObject().remove("discountApprovalToken");}
@@ -136,6 +143,7 @@ final class SalesTaskService {
                 if(!t.get("billing_status").getAsString().equals("FINALIZED"))throw new SQLException("Finalize the bill before collection.");
                 BigDecimal total=t.get("final_total").getAsBigDecimal(),advance=paid(c,id),remaining=total.subtract(advance);
                 if(remaining.signum()<0)throw new SQLException("Refund the excess advance before collection.");
+                if(remaining.signum()>0)permit(a,"SALES_TASK_PAYMENT");
                 JsonObject request=JsonParser.parseString(t.get("checkout_request").getAsString()).getAsJsonObject();
                 String method=text(b,"method",30,true);
                 request.addProperty("paymentMethod",method);request.addProperty("paymentReference",text(b,"reference",500,false));
@@ -175,7 +183,6 @@ final class SalesTaskService {
         return r;
     }
     private static void payment(Connection c,long id,JsonObject b,Actor a,boolean refund,BigDecimal raw) throws Exception {
-        permit(a,refund?"PROCESS_RETURNS":"MAKE_SALE");
         BigDecimal amount=money(raw);
         if(amount.signum()<=0)throw new SQLException("Payment amount must be greater than zero.");
         if(refund&&amount.compareTo(paid(c,id))>0)throw new SQLException("Refund exceeds the advance held.");

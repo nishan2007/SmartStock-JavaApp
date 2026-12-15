@@ -19,7 +19,7 @@ public final class OrdersWorkQueueService {
     public static Snapshot load(Connection c, int location, int user, Set<String> permissions, ZoneId zone) throws SQLException {
         boolean allCustom = permissions.stream().anyMatch(ALL_CUSTOM::contains);
         boolean assignedCustom = permissions.contains("VIEW_ASSIGNED_CUSTOM_ORDERS");
-        boolean tasks = permissions.contains("MANAGE_SALES_TASKS");
+        boolean tasks = permissions.contains("VIEW_SALES_TASKS");
         if (!allCustom && !assignedCustom && !tasks) throw new SQLException("You do not have permission to view the work queue.");
         List<Row> rows = new ArrayList<>();
         LocalDate today = LocalDate.now(zone);

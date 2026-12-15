@@ -6,6 +6,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeckersScreensTest {
+    @Test void webStatusRequiresItsOwnGrantAndOnlyReadsStatus()throws Exception{
+        var grants=java.util.List.of("WEB_STATUS");
+        var permissions=java.util.Set.of("DEVICE_MANAGEMENT");
+        assertTrue(DeckersWorkspace.apps(grants,java.util.Set.of("ACCESS_EMPLOYEE_WEB")).isEmpty());
+        assertTrue(DeckersWorkspace.apps(java.util.List.of("EMPLOYEE_WEB"),permissions).isEmpty());
+        assertEquals("Web Status",DeckersWorkspace.apps(grants,permissions).get(0).get("name"));
+        assertTrue(DeckersScreens.allows("WEB_STATUS","web/status",new JsonObject()));
+        assertFalse(DeckersScreens.allows("WEB_STATUS","web/mutation",new JsonObject()));
+        assertFalse(DeckersScreens.allows("EMPLOYEE_WEB","web/status",new JsonObject()));
+    }
+    @Test void managementHasItsOwnGrantPermissionAndRoutes() throws Exception {
+        var permissions=java.util.Set.of("EMPLOYEE_MANAGEMENT");
+        assertTrue(DeckersWorkspace.apps(java.util.List.of("EMPLOYEE_WEB"),permissions).isEmpty());
+        assertFalse(DeckersWorkspace.canOpen("EMPLOYEES",java.util.Set.of("ACCESS_EMPLOYEE_WEB")));
+        assertEquals(1,DeckersWorkspace.apps(java.util.List.of("EMPLOYEES"),permissions).size());
+        assertTrue(DeckersScreens.allows("EMPLOYEES","staff",new JsonObject()));
+        assertFalse(DeckersScreens.allows("EMPLOYEE_WEB","staff",new JsonObject()));
+        assertFalse(DeckersScreens.allows("EMPLOYEES","payroll/pay",new JsonObject()));
+    }
+
     @Test void everyRegisteredAppHasAnInDocumentController() throws Exception {
         Path directory=Files.createTempDirectory("deckers-screen-modules-");
         try {
@@ -31,6 +51,12 @@ class DeckersScreensTest {
         assertTrue(DeckersScreens.allows("RECEIVING","mobile/receiving/search",body));
         assertFalse(DeckersScreens.allows("RECEIVING","mobile/products/save",body));
         assertFalse(DeckersScreens.allows("INVENTORY","customers/save",body));
+        assertTrue(DeckersScreens.allows("INVENTORY_EXPENSE","inventory-expense/post",body));
+        assertFalse(DeckersScreens.allows("INVENTORY","inventory-expense/post",body));
+        assertTrue(DeckersScreens.allows("OVERRIDE_CODES","overrides/issue",body));
+        assertFalse(DeckersScreens.allows("EMPLOYEE_WEB","overrides/issue",body));
+        assertFalse(DeckersScreens.allows("OVERRIDE_CODES","orders/intake",body));
+        assertFalse(DeckersScreens.allows("INVENTORY_EXPENSE","mobile/receiving/post",body));
         assertTrue(DeckersScreens.allows("PAYROLL","payroll/pay",body));
         assertFalse(DeckersScreens.allows("EMPLOYEE_WEB","payroll/pay",body));
         assertFalse(DeckersScreens.allows("PAYROLL","history/correct",body));

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><title>Web Status</title></head>
+<body>
+<main>
+  <div class="toolbar">
+    <h1>Web Status</h1>
+    <button id="refresh" type="button">Refresh</button>
+  </div>
+  <div class="toolbar options">
+    <span id="updated" role="status">Checking this store…</span>
+    <label><input id="auto" type="checkbox" checked> Auto · 15s</label>
+  </div>
+  <p id="failure" role="alert" hidden></p>
+  <section id="snapshot" hidden>
+    <div class="summary">
+      <div id="server"></div>
+      <dl id="usage"></dl>
+    </div>
+    <div class="filters" aria-label="Filter services" role="group">
+      <button id="all" type="button" aria-pressed="true">All</button>
+      <button id="issues" type="button" aria-pressed="false">Issues</button>
+    </div>
+    <div id="services"></div>
+    <p class="hint">To start, stop or restart services, open Web Status on the active SmartStock server.</p>
+  </section>
+</main>
+</body>
+</html>

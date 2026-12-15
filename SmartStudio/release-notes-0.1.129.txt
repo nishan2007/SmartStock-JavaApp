@@ -1,0 +1,1 @@
+Product proof opens the current design on the 3D product model. Windows opens a Smart Studio preview window when the Microsoft Edge WebView2 runtime is available, with the desktop browser as a fallback. Draft surfaces can be previewed, and Photo proof retains reference views and PNG export. The local viewer now uses a valid port on Windows.

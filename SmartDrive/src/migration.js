@@ -16,7 +16,8 @@ const categories = [
     { folder: '', kind: 'BADGE', extension: '.sstbadge' },
     { folder: 'business_cards', kind: 'BUSINESS_CARDS', extension: '.sspub' },
     { folder: 'labels', kind: 'LABELS', extension: '.sspub' },
-    { folder: 'bill_books', kind: 'BILL_BOOKS', extension: '.sspub' }
+    { folder: 'bill_books', kind: 'BILL_BOOKS', extension: '.sspub' },
+    { folder: 'sublimation', kind: 'SUBLIMATION', extension: '.sspub' }
 ];
 
 export async function exportStudioLibrary({ source, destination, dryRun = false }) {

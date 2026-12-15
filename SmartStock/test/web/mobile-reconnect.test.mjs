@@ -77,7 +77,7 @@ test('expired employee login and disabled apps never offer a device-permission b
 });
 test('paired Safari asks for explicit confirmation before linking an installed app',async()=>{
   const elements=new Map(),calls=[];const element=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
-  const context={document:{getElementById:element,createElement:tag=>new Element(tag),addEventListener(){}},window:{addEventListener(){}},location:{href:'https://timeclock.deckers.gy/employees/mobile-management/#link=request-1',pathname:'/employees/mobile-management/',hash:'#link=request-1'},history:{replaceState(){}},URLSearchParams,AbortController,setTimeout,clearTimeout,
+  const context={document:{getElementById:element,createElement:tag=>new Element(tag),addEventListener(){}},window:{addEventListener(){}},location:{href:'https://timeclock.deckers.gy/employees/mobile-management/#link=request-1',pathname:'/employees/mobile-management/',hash:'#link=request-1'},history:{replaceState(){}},URL,URLSearchParams,AbortController,setTimeout,clearTimeout,
     fetch:async(route,init)=>{calls.push({route,init});return Response.json({ok:true,data:route==='link-info'?{appName:'Inventory',deviceName:'My iPhone'}:{approved:true}});}};
   vm.runInNewContext(launcher,context);await tick();
   assert.deepEqual(calls.map(call=>call.route),['link-info']);

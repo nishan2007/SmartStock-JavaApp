@@ -123,7 +123,16 @@ public class LocationManagementPanel extends JPanel {
         buttons.add(processEmailButton);
         buttons.add(whatsappButton);
         JButton keysButton=new JButton("Store Keys");
-        keysButton.addActionListener(e->{if(selectedLocationId==null){JOptionPane.showMessageDialog(this,"Select a saved location first.");return;}new StoreKeysDialog(SwingUtilities.getWindowAncestor(this),selectedLocationId).setVisible(true);});
+        keysButton.addActionListener(e -> {
+            int row = locationTable.getSelectedRow();
+            if (selectedLocationId == null || row < 0) {
+                JOptionPane.showMessageDialog(this, "Select a saved location first.");
+                return;
+            }
+            int modelRow = locationTable.convertRowIndexToModel(row);
+            new StoreKeysDialog(SwingUtilities.getWindowAncestor(this), selectedLocationId,
+                    nullableCell(modelRow, 1), nullableCell(modelRow, 20)).setVisible(true);
+        });
         buttons.add(keysButton);
         searchPanel.add(buttons, BorderLayout.EAST);
 

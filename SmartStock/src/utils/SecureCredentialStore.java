@@ -25,6 +25,11 @@ public final class SecureCredentialStore {
     private SecureCredentialStore() {
     }
 
+    /** Reload a credential changed by another process under this account. */
+    public static void invalidate(String key) {
+        READ_CACHE.remove(key);
+    }
+
     public static String read(String key) {
         if (key == null || key.isBlank()) {
             return null;

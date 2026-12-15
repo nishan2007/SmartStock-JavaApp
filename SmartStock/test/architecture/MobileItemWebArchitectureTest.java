@@ -108,8 +108,10 @@ class MobileItemWebArchitectureTest {
     @Test void addVariantsSelectsACustomItemWithVariantsEnabled()throws Exception{
         String html=source("src/mobile-web/index.html");
         String js=source("src/mobile-web/app.js");
-        assertTrue(html.contains("data-go=\"variants\""));
-        assertTrue(html.contains("Select a custom item with variants enabled"));
+        int chooserStart=html.indexOf("<section id=\"kind\"");
+        String chooser=html.substring(chooserStart,html.indexOf("</section>",chooserStart));
+        assertTrue(chooser.contains("data-go=\"variants\""));
+        assertTrue(chooser.contains("Select a custom item with variants enabled"));
         assertTrue(js.contains("item.hasVariants&&"));
         assertTrue(js.contains("openEditor('variant',{itemId:x.itemId,parent:x})"));
         assertTrue(js.contains("action:'SAVE_VARIANT'"));

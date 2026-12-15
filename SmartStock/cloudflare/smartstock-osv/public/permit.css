@@ -139,6 +139,7 @@ input, select {
   color: inherit;
 }
 input:hover, select:hover { border-color: var(--leaf); }
+#field-eyeColor::-webkit-calendar-picker-indicator { opacity: 1; cursor: pointer; }
 input[type="range"] { border: 0; }
 input[type="file"] { color: var(--muted); font-size: .88rem; }
 input::file-selector-button {
@@ -166,7 +167,32 @@ button:hover:not(:disabled) { background: var(--leaf); }
 button:disabled { opacity: .55; cursor: default; }
 button.secondary { background: white; color: var(--forest); border-color: #a3b1a3; }
 button.secondary:hover:not(:disabled) { background: #edf4eb; }
+#choose-birth-date { width: 100%; padding: .68rem .75rem; text-align: start; }
+#birth-calendar {
+  width: min(100% - 1.5rem, 23rem);
+  border: 1px solid var(--border);
+  border-radius: .8rem;
+  padding: 1rem;
+  color: inherit;
+}
+#birth-calendar::backdrop { background: #102d2266; }
+#birth-calendar-date { margin: .5rem 0; }
+#birth-calendar-status:not(:empty) { color: var(--red); font-size: .85rem; margin-bottom: .5rem; }
+.birth-calendar-navigation { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+#birth-calendar-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .2rem;
+  margin: .6rem 0 1rem;
+  text-align: center;
+}
+#birth-calendar-days span { color: var(--muted); font-size: .8rem; }
+#birth-calendar-days button { min-height: 2rem; padding: .15rem; }
+#birth-calendar-days button[aria-pressed="true"] { background: var(--forest); color: white; }
+.birth-calendar-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 #save { grid-column: 1 / -1; justify-self: start; min-width: 10rem; }
+#permit-errors { grid-column: 1 / -1; }
+#permit-errors ul { margin: .4rem 0 0; padding-inline-start: 1.5rem; }
 #sign-in { margin-top: .7rem; }
 
 .portrait {

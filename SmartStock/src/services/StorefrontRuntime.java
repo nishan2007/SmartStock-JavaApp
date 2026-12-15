@@ -34,6 +34,20 @@ public final class StorefrontRuntime implements AutoCloseable {
     public static synchronized StorefrontRuntime startIfConfigured()throws Exception{
         if(active!=null&&active.running)return active;
         var config=StorefrontConfig.load();if(config==null)return null;
+        return start(config);
+    }
+    static synchronized StorefrontRuntime refreshManaged()throws Exception{
+        var next=StorefrontConfig.load();
+        if(next==null)return active;
+        if(active!=null&&active.running){
+            var current=active.config;
+            if(current.instanceId().equals(next.instanceId())&&current.edgeKey().equals(next.edgeKey())
+                &&java.util.Arrays.equals(current.sessionKey(),next.sessionKey()))return active;
+            active.close();
+        }
+        return start(next);
+    }
+    private static StorefrontRuntime start(StorefrontConfig config)throws Exception{
         try(var c=DB.getConnection()){StorefrontSchema.ensure(c);}var runtime=new StorefrontRuntime(config);active=runtime;return runtime;
     }
     private void synchronize(){

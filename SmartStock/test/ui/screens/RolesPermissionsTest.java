@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.awt.*;
+import java.awt.event.ComponentEvent;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.List;
@@ -12,6 +13,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.*;
 import org.junit.jupiter.api.Test;
 import services.LanApiClient;
+import ui.components.AppMenuBar;
+import ui.helpers.ThemeManager;
 
 class RolesPermissionsTest {
   static final LanApiClient.RoleRecord ROLE =
@@ -104,6 +107,42 @@ class RolesPermissionsTest {
       else if (c instanceof Container child) out.addAll(checks(child));
     }
     return out;
+  }
+
+  @Test
+  void menuBarMatchesSharedNavigationAfterResizing() throws Exception {
+    assumeFalse(GraphicsEnvironment.isHeadless());
+    edt(
+        () -> {
+          var frame = new Roles_Permission(true, false, new Stub());
+          var reference = new JFrame();
+          try {
+            JMenuBar expected = AppMenuBar.create(reference, "Roles_Permission");
+            reference.setJMenuBar(expected);
+            ThemeManager.applyToWindow(reference);
+            frame.getContentPane().setSize(1024, 720);
+            frame.getContentPane().dispatchEvent(
+                new ComponentEvent(frame.getContentPane(), ComponentEvent.COMPONENT_RESIZED));
+
+            JMenuBar actual = frame.getJMenuBar();
+            assertEquals(expected.getBackground(), actual.getBackground());
+            assertEquals(expected.getInsets(), actual.getInsets());
+            assertEquals(expected.getComponentCount(), actual.getComponentCount());
+            for (int i = 0; i < expected.getComponentCount(); i++) {
+              assertEquals(expected.getComponent(i).getClass(), actual.getComponent(i).getClass());
+              if (expected.getComponent(i) instanceof JMenu menu) {
+                JMenu actualMenu = (JMenu) actual.getComponent(i);
+                assertEquals(menu.getText(), actualMenu.getText());
+                assertEquals(menu.getFont(), actualMenu.getFont());
+                assertEquals(menu.getInsets(), actualMenu.getInsets());
+              }
+            }
+          } finally {
+            reference.dispose();
+            frame.dispose();
+          }
+          return null;
+        });
   }
 
   @Test

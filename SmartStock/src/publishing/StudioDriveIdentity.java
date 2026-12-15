@@ -31,7 +31,7 @@ public final class StudioDriveIdentity {
     public void validate() {
         if(id==null||!id.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")||
                 storageStoreId==null||!storageStoreId.matches("[1-9][0-9]{0,8}")||kind==null||
-                !Set.of("BADGE","BUSINESS_CARDS","LABELS","BILL_BOOKS").contains(kind))
+                !Set.of("BADGE","BUSINESS_CARDS","LABELS","BILL_BOOKS","SUBLIMATION").contains(kind))
             throw new IllegalArgumentException("Invalid SmartDrive template identity.");
     }
 }

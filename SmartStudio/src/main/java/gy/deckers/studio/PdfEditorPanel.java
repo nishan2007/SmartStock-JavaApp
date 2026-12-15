@@ -81,6 +81,7 @@ public final class PdfEditorPanel extends JPanel {
     toolbar.add(redo);
     toolbar.add(button("Save As…", () -> save(false)));
     toolbar.add(button("Print…", this::print));
+    toolbar.add(button("Check output", this::checkPdfOutput));
     JButton cancel = new JButton("Cancel task");
     DeckersSwing.styleUtilityButton(cancel, DeckersPalette.PURPLE);
     cancel.addActionListener(
@@ -692,6 +693,7 @@ public final class PdfEditorPanel extends JPanel {
   private void save(boolean extract) {
     requirePage();
     int[] selection = extract ? selected() : null;
+    if (extract && !reviewPdf(selection,"Continue to export…")) return;
     Path path = output("pdf");
     if (path != null)
       work(
@@ -716,9 +718,10 @@ public final class PdfEditorPanel extends JPanel {
 
   private void split() {
     requirePage();
+    int count = document.size();
+    if (!reviewPdf(java.util.stream.IntStream.range(0,count).toArray(),"Continue to export…")) return;
     Path directory = directory();
     if (directory == null) return;
-    int count = document.size();
     if (!confirm("Create " + count + " PDFs? Existing page-N.pdf files will stop the operation."))
       return;
     work(
@@ -737,27 +740,44 @@ public final class PdfEditorPanel extends JPanel {
         v -> message("Pages saved."));
   }
 
+  private void checkPdfOutput() {
+    requirePage();
+    reviewPdf(java.util.stream.IntStream.range(0, document.size()).toArray(),null);
+  }
+
+  private boolean reviewPdf(int[] output,String action) {
+    return PrintCheck.review(this, action, () -> {
+      try (var snapshot = PDDocument.load(document.bytes())) {
+        return PrintCheck.pdf(snapshot, output, false);
+      }
+    });
+  }
+
   private void exportPng() {
     int[] selection = selected();
-    Path directory = directory();
-    if (directory == null) return;
-    work(
-        "Exporting PNG",
-        () -> {
-          for (int i : selection)
-            if (Files.exists(directory.resolve("page-" + (i + 1) + ".png")))
-              throw new IllegalArgumentException(
-                  "An output PNG already exists. Choose an empty folder.");
+    work("Preparing PNG", document::bytes, bytes -> {
+      if (!PrintCheck.review(this, "Continue to export…", () -> {
+        try (var snapshot = PDDocument.load(bytes)) {
+          return PrintCheck.pdf(snapshot, selection, true);
+        }
+      })) return;
+      Path directory = directory();
+      if (directory == null) return;
+      SwingUtilities.invokeLater(() -> work("Exporting PNG", () -> {
+        for (int i : selection)
+          if (Files.exists(directory.resolve("page-" + (i + 1) + ".png")))
+            throw new IllegalArgumentException("An output PNG already exists. Choose an empty folder.");
+        try (var snapshot = PDDocument.load(bytes)) {
+          var renderer = new org.apache.pdfbox.rendering.PDFRenderer(snapshot);
           for (int i : selection) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            ImageIO.write(
-                document.render(i, 2),
-                "png",
+            ImageIO.write(renderer.renderImage(i, 2), "png",
                 directory.resolve("page-" + (i + 1) + ".png").toFile());
           }
-          return null;
-        },
-        v -> message("Images saved."));
+        }
+        return null;
+      }, v -> message("Images saved.")));
+    });
   }
 
   private void selectRange() {
@@ -1208,35 +1228,40 @@ public final class PdfEditorPanel extends JPanel {
 
   private void print() {
     requirePage();
-    PrinterJob job = PrinterJob.getPrinterJob();
-    work(
-        "Preparing print",
-        () -> PDDocument.load(document.bytes()),
-        copy -> {
-          job.setPageable(new PDFPageable(copy));
-          if (!job.printDialog()) {
-            try {
-              copy.close();
-            } catch (Exception ex) {
-              error(ex);
-            }
-            return;
-          }
-          SwingUtilities.invokeLater(
-              () ->
-                  work(
-                      "Printing",
-                      () -> {
-                        activePrintJob = job;
-                        try (copy) {
-                          job.print();
-                        } finally {
-                          activePrintJob = null;
-                        }
-                        return null;
-                      },
-                      v -> {}));
-        });
+    work("Preparing print", document::bytes, bytes -> {
+      if (!PrintCheck.review(this, "Continue to print setup…", () -> {
+        try (var snapshot = PDDocument.load(bytes)) {
+          int[] output = java.util.stream.IntStream.range(0, snapshot.getNumberOfPages()).toArray();
+          return PrintCheck.pdf(snapshot, output, false);
+        }
+      })) return;
+      PrinterJob job = PrinterJob.getPrinterJob();
+      var settings = new javax.print.attribute.HashPrintRequestAttributeSet();
+      try (var preview = PDDocument.load(bytes)) {
+        job.setPageable(new PDFPageable(preview));
+        if (!job.printDialog(settings)) return;
+        var sides=settings.get(javax.print.attribute.standard.Sides.class);
+        if (sides!=null && sides!=javax.print.attribute.standard.Sides.ONE_SIDED
+            && (job.getPrintService()==null || !job.getPrintService().isAttributeValueSupported(sides,null,settings)))
+          throw new java.awt.print.PrinterException("Choose one-sided output or a printer that supports the selected duplex mode.");
+        var result = PrintCheck.pdfMedia(preview, job.getPageFormat(settings), settings);
+        if (!result.warnings().isEmpty()
+            && !PrintCheck.review(this, "Continue to printer…", () -> result)) return;
+      } catch (Exception ex) {
+        error(ex);
+        return;
+      }
+      SwingUtilities.invokeLater(() -> work("Printing", () -> {
+        activePrintJob = job;
+        try (var output = PDDocument.load(bytes)) {
+          job.setPageable(new PDFPageable(output));
+          job.print(settings);
+        } finally {
+          activePrintJob = null;
+        }
+        return null;
+      }, v -> {}));
+    });
   }
 
   private void checkOcr() {

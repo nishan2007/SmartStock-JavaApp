@@ -51,7 +51,7 @@ public final class StudioTemplateLibraryRouter {
         }
         int source=request.has("storageStoreId")?request.get("storageStoreId").getAsInt():current;
         permitted(stores.containsKey(source));
-        if(action.equals("GET")||action.equals("READ")){
+        if(action.equals("GET")||action.equals("READ")||action.equals("HISTORY")){
             JsonObject row=read(source,request);permitted(allowed.stream().anyMatch(id->visible(row,source,id)));
         }else if(action.equals("DELETE")){
             JsonObject row=read(source,request);permitted(allowed.contains(owner(row,source)));

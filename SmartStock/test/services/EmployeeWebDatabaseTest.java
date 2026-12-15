@@ -43,6 +43,7 @@ class EmployeeWebDatabaseTest {
                 .replace("CREATE TABLE IF NOT EXISTS public.","CREATE TEMP TABLE IF NOT EXISTS ").replace("public.","");
         SqlScriptRunner.runSql(c,migration);
         SqlScriptRunner.runSql(c,Files.readString(Path.of("database/migrations/v1_after/20261120120000_employee_web_remember_device.sql")).replace("public.",""));
+        SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/migrations/v1_after/20261203150000_employee_web_session_assurance.sql").replace("public.",""));
         String mobile=SqlScriptRunner.readResource("database/migrations/v1_after/20261119120000_shared_mobile_management.sql")
                 .replace("CREATE TABLE IF NOT EXISTS public.","CREATE TEMP TABLE IF NOT EXISTS ").replace("public.","");
         SqlScriptRunner.runSql(c,mobile);
@@ -123,13 +124,33 @@ class EmployeeWebDatabaseTest {
             assertThrows(MobileDeviceService.Denied.class,()->MobileDeviceService.redeemPairing(c,"expired","browser"));
             UUID phone=MobileDeviceService.redeemPairing(c,"valid","browser");
             EmployeeWebServer app=app();Exchange x=new Exchange();x.request.set("Cookie","ss_mobile_device=browser");
-            UUID browser=(UUID)call(app,"requireBrowser",c,x);
+            UUID browser=(UUID)call(app,"requireBrowser",c,x,null);
             assertNotNull(browser);
             assertThrows(MobileDeviceService.Denied.class,()->MobileDeviceService.redeemPairing(c,"valid","second-browser"));
             JsonObject revoke=new JsonObject();revoke.addProperty("action","REVOKE");revoke.addProperty("deviceId",phone.toString());
             EmployeeWebAdminService.execute(c,1,revoke);
-            assertThrows(MobileDeviceService.Denied.class,()->call(app,"requireBrowser",c,x));
+            assertThrows(MobileDeviceService.Denied.class,()->call(app,"requireBrowser",c,x,null));
             try(Statement statement=c.createStatement();ResultSet result=statement.executeQuery("SELECT revoked_at IS NOT NULL FROM mobile_managed_devices WHERE device_id='"+phone+"'")) {result.next();assertTrue(result.getBoolean(1));}
+        }
+    }
+    @Test void carriedLoginCreatesAnAssuredLocalSession()throws Exception {
+        try(Connection c=open()) {
+            UUID auth=UUID.fromString("00000000-0000-0000-0000-000000000001");
+            UUID browser=UUID.randomUUID();
+            try(PreparedStatement p=c.prepareStatement("INSERT INTO employee_web_devices(device_id,browser_hash,device_name) VALUES(?,'browser','Phone')")) {
+                p.setObject(1,browser);p.executeUpdate();
+            }
+            var approval=new CompanyDeviceApproval(UUID.randomUUID(),"Phone",false,Set.of("EMPLOYEE_WEB"),
+                    LanSecurity.sha256(auth.toString()),auth,"aal2","company");
+            UUID subject=EmployeeWebServer.companyHandoffIdentity(approval,"company",true);
+            EmployeeWebServer app=app();
+            Object employee=call(app,"activeUser",c,subject,false);
+            assertNotNull(call(app,"storeSession",c,new Exchange(),browser,employee,subject,false,approval.assurance()));
+            try(Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT auth_user_id, browser_device_id, auth_assurance, remember_device FROM employee_web_sessions")) {
+                assertTrue(r.next());
+                assertEquals(auth,r.getObject(1));assertEquals(browser,r.getObject(2));
+                assertEquals("aal2",r.getString(3));assertFalse(r.getBoolean(4));assertFalse(r.next());
+            }
         }
     }
     @Test void sessionsLogoutExpiryAndAccountPermissionChanges()throws Exception {
@@ -144,26 +165,26 @@ class EmployeeWebDatabaseTest {
                 statement.execute("INSERT INTO mobile_device_credentials(credential_hash,device_id) VALUES('"+LanSecurity.sha256("paired-browser")+"','"+managed+"')");
             }
             EmployeeWebServer app=app();Exchange x=new Exchange();x.request.set("Cookie","ss_employee=session; ss_mobile_device=paired-browser");x.request.set("X-CSRF-Token","csrf");
-            Object session=call(app,"requireSession",c,x,browser,true,false);
+            Object session=call(app,"requireSession",c,x,browser,true,false,null);
             try(Statement s=c.createStatement()){s.execute("UPDATE users SET is_active=false WHERE user_id=1");}
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
             try(Statement s=c.createStatement()){s.execute("UPDATE users SET is_active=true WHERE user_id=1");s.execute("DELETE FROM role_mobile_permissions");}
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
             try(Statement s=c.createStatement()){s.execute("INSERT INTO role_mobile_permissions VALUES(1,'ACCESS_EMPLOYEE_WEB')");s.execute("UPDATE employee_web_sessions SET absolute_expires_at=now()-interval '1 second'");}
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
             try(Statement s=c.createStatement()){s.execute("UPDATE employee_web_sessions SET absolute_expires_at=now()+interval '8 hours'");}
             try(Statement s=c.createStatement()){s.execute("UPDATE employee_web_sessions SET expires_at=now()-interval '1 second'");}
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
             try(Statement s=c.createStatement()){s.execute("UPDATE employee_web_sessions SET expires_at=now()+interval '15 minutes'");}
             try(Statement s=c.createStatement()){s.execute("UPDATE employee_web_sessions SET remember_device=true");s.execute("UPDATE mobile_managed_devices SET remember_login=true");}
-            call(app,"requireSession",c,x,browser,true,false);
+            call(app,"requireSession",c,x,browser,true,false,null);
             assertTrue(x.response.getFirst("Set-Cookie").contains("Max-Age=34560000"));
             try(Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT expires_at > now()+interval '399 days' AND absolute_expires_at > now()+interval '399 days' FROM employee_web_sessions")){r.next();assertTrue(r.getBoolean(1));}
             try(Statement st=c.createStatement()){st.execute("UPDATE mobile_managed_devices SET remember_login=false");}
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
             try(Statement st=c.createStatement()){st.execute("UPDATE mobile_managed_devices SET remember_login=true");}
             call(app,"logout",c,x,session);
-            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false));
+            assertThrows(EmployeeWebServer.WebError.class,()->call(app,"requireSession",c,x,browser,true,false,null));
         }
     }
 

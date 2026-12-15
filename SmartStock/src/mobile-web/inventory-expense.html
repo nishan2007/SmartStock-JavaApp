@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Inventory Expense</title></head>
+<body>
+<div class="expense-shell">
+  <header class="expense-header">
+    <button id="expenseBack" type="button" aria-label="Back"><i class="expense-icon icon-back" aria-hidden="true"></i>Deckers</button>
+    <span>Inventory Expense</span>
+    <button id="expenseHome" type="button" aria-label="Workspace home"><i class="expense-icon icon-home" aria-hidden="true"></i></button>
+  </header>
+  <div class="expense-connection" role="status"><span id="expenseDot" aria-hidden="true"></span><span id="expenseConnection"></span></div>
+
+  <section id="expenseEntry" class="expense-content" aria-labelledby="expenseTitle">
+    <h1 id="expenseTitle">Inventory Expense</h1>
+    <p class="expense-intro">Record a noncash inventory expense and deduct stock from a store.</p>
+    <label class="expense-label" for="expenseStore">Transaction store</label>
+    <div class="expense-store">
+      <i class="expense-icon icon-store" aria-hidden="true"></i>
+      <select id="expenseStore"></select>
+      <i class="expense-icon icon-next" aria-hidden="true"></i>
+    </div>
+    <form id="expenseSearch" role="search">
+      <label class="expense-search">
+        <i class="expense-icon icon-search" aria-hidden="true"></i>
+        <input id="expenseQuery" type="search" maxlength="300" autocomplete="off" enterkeyhint="search"
+               aria-label="Search name, SKU, or barcode" placeholder="Search name, SKU, or barcode">
+      </label>
+    </form>
+    <button id="expenseScan" class="expense-scan" type="button">
+      <i class="expense-icon icon-barcode" aria-hidden="true"></i>Scan barcode
+    </button>
+    <p id="expenseSearchStatus" class="expense-message" role="status"></p>
+    <div id="expenseResults" class="expense-results" aria-label="Matching inventory" hidden></div>
+    <div id="expenseSelected" hidden>
+      <h2>Selected item</h2>
+      <div class="expense-card">
+        <div class="expense-item">
+          <span class="expense-photo"><i class="expense-icon icon-stock" aria-hidden="true"></i><img id="expenseItemPhoto" alt="" hidden></span>
+          <span class="expense-item-text"><strong id="expenseItemName"></strong><span id="expenseItemSku"></span></span>
+          <button id="expenseRemove" type="button" aria-label="Remove selected item"><i class="expense-icon icon-close" aria-hidden="true"></i></button>
+        </div>
+        <div class="expense-quantity"><strong>Quantity</strong>
+          <div class="expense-stepper">
+            <button id="expenseMinus" type="button" aria-label="Decrease quantity">−</button>
+            <input id="expenseQuantity" type="text" inputmode="numeric" maxlength="7" aria-label="Quantity">
+            <button id="expensePlus" type="button" aria-label="Increase quantity">+</button>
+          </div>
+        </div>
+        <div class="expense-stock"><i class="expense-icon icon-stock" aria-hidden="true"></i><span class="expense-stock-label"></span><strong id="expenseProjected"></strong></div>
+      </div>
+    </div>
+    <div class="expense-actions"><button id="expenseReview" type="button" disabled>Review expense<i class="expense-icon icon-arrow" aria-hidden="true"></i></button></div>
+  </section>
+
+  <section id="expenseReviewPanel" class="expense-content" aria-labelledby="expenseReviewTitle" hidden>
+    <h1 id="expenseReviewTitle" tabindex="-1">Review Expense</h1>
+    <p class="expense-intro">Confirm the details and post the inventory expense to the selected store.</p>
+    <div class="expense-card expense-review-item">
+      <div class="expense-item">
+        <span class="expense-photo"><i class="expense-icon icon-stock" aria-hidden="true"></i><img id="expenseReviewPhoto" alt="" hidden></span>
+        <span class="expense-item-text"><strong id="expenseReviewName"></strong><span id="expenseReviewSku"></span></span>
+        <span id="expenseReviewQty"></span>
+      </div>
+      <div class="expense-stock"><i class="expense-icon icon-stock" aria-hidden="true"></i><span class="expense-stock-label"></span><strong id="expenseReviewStock"></strong></div>
+    </div>
+    <div class="expense-card expense-account">
+      <div><i class="expense-icon icon-account" aria-hidden="true"></i><span>Account<strong>Deckers Store Account</strong></span></div>
+      <div><i class="expense-icon icon-tag" aria-hidden="true"></i><span>Category<strong>Company Use</strong></span></div>
+      <div class="expense-noncash"><i class="expense-icon icon-layer" aria-hidden="true"></i><strong>Noncash expense</strong><i class="expense-icon icon-check" aria-hidden="true"></i></div>
+    </div>
+    <form id="expensePostForm">
+      <label class="expense-label" for="expenseReason">Business reason</label>
+      <textarea id="expenseReason" rows="2" maxlength="2000" placeholder="What was this inventory used for?" required></textarea>
+      <label class="expense-label" id="expenseSignatureLabel" for="expenseSignature">Employee signature</label>
+      <div class="expense-signature"><canvas id="expenseSignature" width="720" height="220" role="img" aria-labelledby="expenseSignatureLabel"></canvas><button id="expenseClear" type="button">Clear</button></div>
+      <p id="expensePostStatus" class="expense-message" role="status"></p>
+      <div class="expense-actions"><button id="expensePost" type="submit"><span></span><i class="expense-icon icon-arrow" aria-hidden="true"></i></button></div>
+    </form>
+  </section>
+
+  <section id="expenseDone" class="expense-content" aria-labelledby="expenseDoneTitle" hidden>
+    <h1 id="expenseDoneTitle" tabindex="-1"></h1>
+    <p id="expenseReceipt"></p>
+    <div class="expense-actions"><button id="expenseAnother" type="button">Record another expense</button></div>
+  </section>
+
+  <dialog id="expenseScanner" class="expense-scanner" aria-labelledby="expenseScannerTitle">
+    <div class="expense-scanner-title">
+      <h2 id="expenseScannerTitle">Scan barcode</h2>
+      <button id="expenseCloseScanner" type="button" aria-label="Close barcode scanner"><i class="expense-icon icon-close" aria-hidden="true"></i></button>
+    </div>
+    <video id="expenseVideo" playsinline muted hidden></video>
+    <p id="expenseCameraStatus" role="status"></p>
+    <button id="expenseManual" type="button">Search manually</button>
+  </dialog>
+</div>
+</body>
+</html>

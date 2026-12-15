@@ -1,0 +1,3 @@
+SmartStock 1.1.196
+- Confirm Order now fills the available window height, with more room for notes and the balance due near the confirmation buttons.
+- Review items and print instructions above the payment controls when space allows. Smaller screens keep a scrollable layout.

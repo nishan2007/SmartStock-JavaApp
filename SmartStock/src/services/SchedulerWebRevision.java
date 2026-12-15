@@ -11,10 +11,11 @@ final class SchedulerWebRevision {
         StringBuilder result=new StringBuilder();
         for(String table:new String[]{"employee_schedule_assignments","employee_schedule_holidays","employee_schedule_shifts"}) {
             boolean holiday=table.endsWith("holidays"),shift=table.endsWith("shifts");
-            String filter=holiday?"holiday_date BETWEEN ? AND ?":shift?"location_id=?":"location_id=? AND work_date BETWEEN ? AND ?";
+            String filter=holiday?"holiday_date BETWEEN ? AND ?":shift?"location_id=?":"(location_id=? OR origin_location_id=?) AND work_date BETWEEN ? AND ?";
             String sql="SELECT md5(COALESCE(string_agg(v,E'\\n' ORDER BY v),'')) FROM (SELECT row_to_json(t)::text||':'||t.xmin::text v FROM "+table+" t WHERE "+filter+") q";
             try(PreparedStatement p=c.prepareStatement(sql)) {
                 int i=1;if(!holiday)p.setInt(i++,location);
+                if(!holiday&&!shift)p.setInt(i++,location);
                 if(!shift){p.setDate(i++,Date.valueOf(start));p.setDate(i,Date.valueOf(end));}
                 try(ResultSet r=p.executeQuery()){r.next();result.append(r.getString(1)).append(':');}
             }

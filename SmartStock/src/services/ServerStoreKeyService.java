@@ -1,6 +1,8 @@
 package services;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.sql.*;
 import java.util.*;
 
@@ -8,6 +10,7 @@ import java.util.*;
 final class ServerStoreKeyService {
     static final String SELF="STORE_KEYS_SELF", ASSIST="STORE_KEYS_ASSIST", CONFIG="STORE_KEYS_CONFIGURE",
             FORCE="STORE_KEYS_FORCE_RETURN", HISTORY="STORE_KEYS_HISTORY";
+    private static final Gson GSON = new Gson();
     private ServerStoreKeyService() { }
 
     static boolean allowed(Connection c,int user,String permission)throws SQLException {
@@ -22,9 +25,89 @@ final class ServerStoreKeyService {
         for(String p:List.of(SELF,ASSIST,CONFIG,FORCE,HISTORY))if(allowed(c,actor,p))return;
         throw new Rule(403,"PERMISSION_DENIED","You do not have access to store keys.");
     }
+
+    static void requireRemoteAction(Connection c, int actor, int location, String action, JsonObject body) throws Exception {
+        access(c, actor, location);
+        switch (action) {
+            case "list", "resolve", "history" -> { }
+            case "count", "label", "pair", "retire" -> require(c, actor, CONFIG);
+            case "checkout", "return" -> require(c, actor, body.has("employeeId") ? ASSIST : SELF);
+            default -> throw new Rule(403, "KEY_ACTION_REQUIRES_LOCAL_STORE", "Use the selected store’s register for this key operation.");
+        }
+    }
+
+    static UUID resolveCard(Connection c, int location, String token) throws Exception {
+        validateCardToken(token);
+        try (var query = prepare(c, "SELECT key_id FROM store_keys WHERE location_id=? AND card_hash=? AND NOT retired",
+                location, LanSecurity.sha256(token)); var result = query.executeQuery()) {
+            if (result.next()) return result.getObject(1, UUID.class);
+        }
+        throw new Rule(404, "KEY_CARD_UNKNOWN", "This key tag is not paired to an active key at this store.");
+    }
+
+    static StoreKeys.Stores stores(Connection c, int actor, int origin) throws Exception {
+        access(c, actor, origin);
+        List<StoreKeys.Store> stores = new ArrayList<>();
+        try (var p = prepare(c, """
+                SELECT l.location_id, l.name, l.timezone FROM locations l
+                JOIN user_locations ul ON ul.location_id=l.location_id WHERE ul.user_id=? ORDER BY l.name, l.location_id
+                """, actor); var r = p.executeQuery()) {
+            while (r.next()) stores.add(new StoreKeys.Store(r.getInt(1), r.getString(2), r.getString(3)));
+        }
+        return new StoreKeys.Stores(stores);
+    }
+
+    static UUID remoteActorIdentity(Connection c, int actor) throws Exception {
+        try (var p = prepare(c, "SELECT auth_user_id FROM users WHERE user_id=?", actor); var r = p.executeQuery()) {
+            if (r.next()) {
+                UUID identity = r.getObject(1, UUID.class);
+                if (identity != null) return identity;
+            }
+        }
+        throw new Rule(403, "KEY_REMOTE_IDENTITY_REQUIRED", "Remote key management requires a linked employee account.");
+    }
+
+    static int resolveRemoteActor(Connection c, UUID identity) throws Exception {
+        try (var p = prepare(c, "SELECT user_id FROM users WHERE auth_user_id=? AND COALESCE(is_active,TRUE)", identity);
+             var r = p.executeQuery()) {
+            if (r.next()) {
+                int actor = r.getInt(1);
+                if (!r.next()) return actor;
+            }
+        }
+        throw new Rule(403, "KEY_REMOTE_IDENTITY_REQUIRED", "The employee account is unavailable at the selected store.");
+    }
+
+    static JsonObject mutateFromPeer(Connection c, int origin, int actor, int location, String action,
+                                     UUID requestId, JsonObject body) throws Exception {
+        if (c.getAutoCommit()) throw new SQLException("Key changes require a transaction.");
+        requireRemoteAction(c, actor, location, action, body);
+        String hash = LanSecurity.sha256(actor + ":" + location + ":" + action + ":" + body);
+        // The receipt and the custody change commit together. A concurrent retry waits for that commit.
+        int inserted;
+        try (var p = prepare(c, """
+                INSERT INTO store_key_peer_requests(origin_location_id, request_id, request_hash)
+                VALUES (?,?,?) ON CONFLICT DO NOTHING
+                """, origin, requestId, hash)) {
+            inserted = p.executeUpdate();
+        }
+        if (inserted == 0) {
+            try (var p = prepare(c, "SELECT request_hash, result FROM store_key_peer_requests WHERE origin_location_id=? AND request_id=?",
+                    origin, requestId); var r = p.executeQuery()) {
+                if (!r.next() || !hash.equals(r.getString(1)))
+                    throw new Rule(409, "IDEMPOTENCY_KEY_REUSED", "This request ID was already used for a different key change.");
+                return JsonParser.parseString(r.getString(2)).getAsJsonObject();
+            }
+        }
+        JsonObject result = GSON.toJsonTree(mutate(c, actor, location, action, body, true)).getAsJsonObject();
+        update(c, "UPDATE store_key_peer_requests SET result=?::jsonb WHERE origin_location_id=? AND request_id=?",
+                result.toString(), origin, requestId);
+        return result;
+    }
     static StoreKeys.Dashboard list(Connection c,int actor,int location)throws Exception {
         access(c,actor,location);
-        boolean all=allowed(c,actor,ASSIST)||allowed(c,actor,FORCE)||allowed(c,actor,HISTORY)||allowed(c,actor,CONFIG);
+        boolean configure=allowed(c,actor,CONFIG);
+        boolean all=configure||allowed(c,actor,ASSIST)||allowed(c,actor,FORCE)||allowed(c,actor,HISTORY);
         List<StoreKeys.Key> keys=new ArrayList<>();
         try(var p=prepare(c,"""
                 SELECT k.key_id,k.key_number,k.label,k.retired,k.card_hash IS NOT NULL,k.version,
@@ -42,10 +125,14 @@ final class ServerStoreKeyService {
         if(allowed(c,actor,ASSIST))try(var p=prepare(c,"SELECT u.user_id,COALESCE(NULLIF(u.full_name,''),u.username) FROM users u JOIN user_locations ul ON ul.user_id=u.user_id WHERE ul.location_id=? AND COALESCE(u.is_active,TRUE) ORDER BY 2",location);var r=p.executeQuery()) {
             while(r.next())employees.add(new StoreKeys.Employee(r.getInt(1),r.getString(2)));
         }
-        return new StoreKeys.Dashboard(keys,employees,actor);
+        return new StoreKeys.Dashboard(keys,employees,actor,configure);
     }
 
     static Map<String,Object> mutate(Connection c,int actor,int location,String action,JsonObject b)throws Exception {
+        return mutate(c, actor, location, action, b, false);
+    }
+
+    private static Map<String,Object> mutate(Connection c,int actor,int location,String action,JsonObject b,boolean remote)throws Exception {
         if(c.getAutoCommit())throw new SQLException("Key changes require a transaction.");
         access(c,actor,location);
         try(var lock=prepare(c,"SELECT location_id FROM locations WHERE location_id=? FOR UPDATE",location);var locked=lock.executeQuery()){if(!locked.next())throw conflict("Location not found.");}
@@ -75,7 +162,7 @@ final class ServerStoreKeyService {
                 update(c,"UPDATE store_keys SET retired=TRUE,card_hash=NULL WHERE key_id=?",key);
             } else if("checkout".equals(action)) {
                 holder=b.has("employeeId")?b.get("employeeId").getAsInt():actor;
-                require(c,actor,holder==actor?SELF:ASSIST);
+                require(c,actor,holder!=actor || remote && b.has("employeeId")?ASSIST:SELF);
                 if(retired||custody!=null)throw conflict("This key is not available for checkout.");
                 if(!exists(c,"SELECT 1 FROM users u JOIN user_locations ul ON ul.user_id=u.user_id WHERE u.user_id=? AND ul.location_id=? AND COALESCE(u.is_active,TRUE) FOR SHARE OF u,ul",holder,location))
                     throw new Rule(400,"EMPLOYEE_UNAVAILABLE","Choose an active employee assigned to this store.");
@@ -85,7 +172,12 @@ final class ServerStoreKeyService {
                 if(custody==null)throw conflict("This key has already been returned.");
                 if(!custody.equals(uuid(b,"custodyId")))throw conflict("The key holder changed. Refresh and try again.");
                 boolean force="force-return".equals(action);
-                require(c,actor,force?FORCE:holder==actor?SELF:ASSIST);
+                boolean assisted = b.has("employeeId");
+                if (remote && !assisted && !Objects.equals(holder, actor))
+                    throw new Rule(403, "PERMISSION_DENIED", "You can only return a key checked out to you.");
+                require(c,actor,force?FORCE:holder!=actor || remote && assisted?ASSIST:SELF);
+                if(assisted && !Objects.equals(holder,b.get("employeeId").getAsInt()))
+                    throw conflict("The key holder changed. Refresh and try again.");
                 if(force){reason=text(b,"reason",1000,true);if(!b.has("recovered")||!b.get("recovered").getAsBoolean())throw new Rule(400,"RECOVERY_REQUIRED","Confirm the key has physically been recovered.");}
                 else method=method(c,b,key);
                 update(c,"UPDATE store_key_custody SET returned_by=?,returned_at=CURRENT_TIMESTAMP,return_kind=?,return_reason=? WHERE custody_id=?",actor,force?"FORCED_RETURN":"RETURN",reason,custody);

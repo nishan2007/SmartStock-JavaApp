@@ -11,6 +11,10 @@ import java.util.function.Consumer;
 /** Occasional regular-stock lookup, separate from the custom catalog search. */
 final class CustomOrderInventorySearch {
     static void show(Window owner, Consumer<LanApiClient.CatalogProduct> selected) {
+        show(owner,selected,false);
+    }
+
+    static void show(Window owner, Consumer<LanApiClient.CatalogProduct> selected,boolean quickPickPart) {
         JDialog dialog=new JDialog(owner,"Add from Inventory",Dialog.ModalityType.APPLICATION_MODAL);
         JPanel content=new JPanel(new BorderLayout(8,8));
         content.setBorder(BorderFactory.createEmptyBorder(12,12,12,12));
@@ -19,7 +23,7 @@ final class CustomOrderInventorySearch {
         JPanel top=new JPanel(new BorderLayout(8,8));top.add(new JLabel("Name, SKU or barcode:"),BorderLayout.WEST);top.add(query);top.add(search,BorderLayout.EAST);
         DefaultTableModel model=new DefaultTableModel(new String[]{"Item","Size","Colour","SKU","Selling Price","Available"},0){@Override public boolean isCellEditable(int r,int c){return false;}};
         JTable table=new JTable(model);table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);table.setRowHeight(28);
-        JLabel status=new JLabel("Search inventory, then add printing or engraving to the selected item.");
+        JLabel status=new JLabel(quickPickPart?"Search for a part to include in the Quick Pick.":"Search inventory, then add printing or engraving to the selected item.");
         class State {
             List<LanApiClient.CatalogProduct> products=List.of();
             void search() {
@@ -29,7 +33,7 @@ final class CustomOrderInventorySearch {
                     products=results.stream().filter(p->p.productId()>0).toList();model.setRowCount(0);
                     for(var p:products)model.addRow(new Object[]{p.name(),p.size(),p.color(),p.sku(),p.price(),p.quantityOnHand()});
                     if(!products.isEmpty())table.setRowSelectionInterval(0,0);
-                    search.setEnabled(true);add.setEnabled(!products.isEmpty());status.setText(products.isEmpty()?"No inventory items found.":"Selling price plus your print add-ons will be charged.");
+                    search.setEnabled(true);add.setEnabled(!products.isEmpty());status.setText(products.isEmpty()?"No inventory items found.":quickPickPart?"Select a part to set its quantity.":"Selling price plus your print add-ons will be charged.");
                 },failure->{search.setEnabled(true);status.setText("Search failed: "+failure.getMessage());});
             }
             void select(){int row=table.getSelectedRow();if(row<0)return;var p=products.get(table.convertRowIndexToModel(row));if(p.quantityOnHand()<1){status.setText("This item has no stock available.");return;}selected.accept(p);dialog.dispose();}

@@ -162,7 +162,7 @@ public class AppMenuBar {
         boolean canOrders = PermissionManager.hasPermission("CREATE_CUSTOM_ORDER")
                 || PermissionManager.hasPermission("MANAGE_CUSTOM_ORDERS")
                 || PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS")
-                || PermissionManager.hasPermission("MANAGE_SALES_TASKS");
+                || PermissionManager.hasPermission("VIEW_SALES_TASKS");
 
         boolean canEmployeeMgmt = PermissionManager.hasPermission("EMPLOYEE_MANAGEMENT");
         boolean canTimeClock = PermissionManager.hasPermission("TIME_CLOCK");
@@ -176,7 +176,7 @@ public class AppMenuBar {
         boolean canWorkstationPreferences = hasWorkstationPreferencesPermission();
         boolean canChangeStore = DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN
                 || (PermissionManager.hasPermission("CHANGE_STORE") && !isStoreLockedToConfiguredLocation());
-        boolean canOpenMainMenu = PermissionManager.hasPermission("STORE_KEYS_SELF") || PermissionManager.hasPermission("STORE_KEYS_ASSIST")
+        boolean canOpenMainMenu = PermissionManager.hasPermission("OVERSEAS_ORDERS_VIEW") || PermissionManager.hasPermission("STORE_KEYS_SELF") || PermissionManager.hasPermission("STORE_KEYS_ASSIST")
                 || PermissionManager.hasPermission("STORE_KEYS_CONFIGURE") || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN")
                 || PermissionManager.hasPermission("STORE_KEYS_HISTORY") || canMakeSale || canProcessReturns || canBalanceDrawer || canBalanceSheet || canReports || canOrdersManagerDashboard || canNewItem || canEditItem || canEnterInventory || canReceivingHistory || canStoreTransfer || canCustomOrderItems || canDepartmentManagement || canVendorManagement || canMaintenanceManagement || canViewSales || canViewInventory || canCustomerAccounts || canQuotationsInvoices || canCustomOrders || canOrders || canEmployeeMgmt || canTimeClock || canPayrollDashboard || canViewEmployeeSchedule || canRoleManagement || canDeviceManagement || canMachineManagement || canPartsManagement || canCompanyCustomization || canWorkstationPreferences;
         String screenKey = currentScreen == null ? "" : currentScreen.trim();
@@ -690,8 +690,8 @@ public class AppMenuBar {
         pointOfSaleMenu.addSeparator();
         pointOfSaleMenu.add(makeSaleItem);
         JMenuItem salesTasksItem=new JMenuItem("Sales Tasks");
-        salesTasksItem.setEnabled(PermissionManager.hasPermission("MANAGE_SALES_TASKS")&&!"SalesTasks".equalsIgnoreCase(screenKey));
-        salesTasksItem.addActionListener(e->{if(PermissionManager.requirePermission("MANAGE_SALES_TASKS",parent,"Sales Tasks"))NavigationManager.openSalesTasks(parent);});
+        salesTasksItem.setEnabled(PermissionManager.hasPermission("VIEW_SALES_TASKS")&&!"SalesTasks".equalsIgnoreCase(screenKey));
+        salesTasksItem.addActionListener(e->{if(PermissionManager.requirePermission("VIEW_SALES_TASKS",parent,"Sales Tasks"))NavigationManager.openSalesTasks(parent);});
         pointOfSaleMenu.add(salesTasksItem);
         pointOfSaleMenu.add(returnSaleItem);
         pointOfSaleMenu.add(ViewSalesItem);
@@ -703,14 +703,17 @@ public class AppMenuBar {
         operationsMenu.add(maintenanceManagementItem);
 
         JMenuItem workQueueItem=new JMenuItem("Work Queue");
-        workQueueItem.setEnabled(!"WorkQueue".equalsIgnoreCase(screenKey)&&(PermissionManager.hasPermission("MANAGE_SALES_TASKS")||PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS")||canOrders||canOrdersManagerDashboard));
+        workQueueItem.setEnabled(!"WorkQueue".equalsIgnoreCase(screenKey)&&(PermissionManager.hasPermission("VIEW_SALES_TASKS")||PermissionManager.hasPermission("VIEW_ASSIGNED_CUSTOM_ORDERS")||canOrders||canOrdersManagerDashboard));
         workQueueItem.addActionListener(e->NavigationManager.openWorkQueue(parent));
         ordersMenu.add(workQueueItem);
         ordersMenu.add(ordersManagerDashboardItem);
         ordersMenu.add(invoicesItem);
         ordersMenu.add(customOrdersItem);
         JMenuItem overseasOrdersItem = new JMenuItem("Overseas Orders");
-        overseasOrdersItem.addActionListener(e -> { if (!WindowHelper.focusIfAlreadyOpen(ui.screens.OverseasOrders.class)) new ui.screens.OverseasOrders().setVisible(true); });
+        overseasOrdersItem.setEnabled(PermissionManager.hasPermission("OVERSEAS_ORDERS_VIEW") && !"OverseasOrders".equalsIgnoreCase(screenKey));
+        overseasOrdersItem.addActionListener(e -> {
+            if(PermissionManager.requirePermission("OVERSEAS_ORDERS_VIEW",parent,"Overseas Orders"))NavigationManager.openOverseasOrders(parent);
+        });
         ordersMenu.add(overseasOrdersItem);
         ordersMenu.add(ordersItem);
 
@@ -731,6 +734,7 @@ public class AppMenuBar {
                 || PermissionManager.hasPermission("STORE_KEYS_CONFIGURE") || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN")
                 || PermissionManager.hasPermission("STORE_KEYS_HISTORY")) {
             JMenuItem storeKeysItem=new JMenuItem("Store Keys");
+            storeKeysItem.setEnabled(!"StoreKeys".equals(screenKey));
             storeKeysItem.addActionListener(e->{Integer location=managers.SessionManager.getCurrentLocationId();if(location!=null)new ui.screens.StoreKeysDialog(parent,location).setVisible(true);});
             employeeMenu.add(storeKeysItem);
         }

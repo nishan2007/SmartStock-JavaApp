@@ -2,6 +2,10 @@ package services;
 
 import data.DB;
 import managers.SessionManager;
+import services.QuotationInvoiceViewService.QuotationWorkspace;
+import services.QuotationInvoiceViewService.WorkspaceDelivery;
+import services.QuotationInvoiceViewService.WorkspaceInvoice;
+import services.QuotationInvoiceViewService.WorkspacePayment;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -13,14 +17,123 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class ServerQuotationInvoiceViewService {
+    private static final String RELATED_INVOICES = """
+            WITH related_invoices AS (
+                SELECT invoice_id, invoice_number, status, invoice_date, total_amount, amount_paid, balance_due, usd_exchange_rate
+                FROM invoices WHERE quotation_id = ?
+            )
+            """;
+
     private ServerQuotationInvoiceViewService() {
+    }
+
+    public static QuotationWorkspace loadQuotationWorkspace(Connection connection, long quotationId) throws SQLException {
+        var quotations = workspaceRows(connection, quotationId, """
+                SELECT quotation_id, quotation_number, customer_name, status, valid_until, total_amount, usd_exchange_rate
+                FROM quotations WHERE quotation_id = ?
+                """, row -> new QuotationInvoiceViewService.QuotationSummary(row.getLong(1), row.getString(2),
+                row.getString(3), quotationStatus(row), row.getDate(5), row.getBigDecimal(6), row.getBigDecimal(7)));
+        if (quotations.isEmpty()) return null;
+
+        var invoices = workspaceRows(connection, quotationId, RELATED_INVOICES + """
+                SELECT i.invoice_id, i.invoice_number, i.status, i.invoice_date, i.total_amount,
+                       i.amount_paid, i.balance_due, quantities.ordered, quantities.delivered, i.usd_exchange_rate
+                FROM related_invoices i
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(SUM(l.quantity_invoiced), 0) AS ordered,
+                           COALESCE(SUM(l.quantity_delivered), 0) AS delivered
+                    FROM invoice_lines l WHERE l.invoice_id = i.invoice_id
+                ) quantities
+                ORDER BY i.invoice_date DESC, i.invoice_id DESC
+                """, row -> new WorkspaceInvoice(row.getLong(1), row.getString(2), row.getString(3),
+                row.getString(4), row.getBigDecimal(5), row.getBigDecimal(6), row.getBigDecimal(7),
+                row.getLong(8), row.getLong(9), row.getBigDecimal(10)));
+        var deliveries = workspaceRows(connection, quotationId, RELATED_INVOICES + """
+                SELECT d.invoice_delivery_event_id, i.invoice_id, d.delivery_number,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM invoice_audit_log a WHERE a.invoice_id = i.invoice_id
+                           AND a.action_type = 'DELIVERY_CANCELLED' AND a.field_name = 'cancelled_document_id'
+                           AND a.old_value = d.invoice_delivery_event_id::text
+                       ) THEN 'CANCELLED' ELSE 'POSTED' END,
+                       d.created_at, d.delivery_method, quantities.units
+                FROM related_invoices i
+                JOIN invoice_delivery_events d ON d.invoice_id = i.invoice_id
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(SUM(l.quantity_delivered), 0) AS units
+                    FROM invoice_delivery_lines l WHERE l.invoice_delivery_event_id = d.invoice_delivery_event_id
+                ) quantities
+                ORDER BY d.created_at DESC, d.invoice_delivery_event_id DESC
+                """, row -> new WorkspaceDelivery(row.getLong(1), row.getLong(2), row.getString(3),
+                row.getString(4), row.getString(5), row.getString(6), row.getLong(7)));
+        var payments = workspaceRows(connection, quotationId, RELATED_INVOICES + """
+                , allocations AS (
+                    SELECT a.invoice_id, a.payment_transaction_id AS transaction_id, SUM(a.amount) AS amount
+                    FROM related_invoices i JOIN customer_account_payment_allocations a ON a.invoice_id = i.invoice_id
+                    GROUP BY a.invoice_id, a.payment_transaction_id
+                ), payment_targets AS (
+                    SELECT invoice_id, transaction_id FROM allocations
+                    UNION
+                    SELECT t.invoice_id, t.transaction_id
+                    FROM related_invoices i JOIN customer_account_transactions t ON t.invoice_id = i.invoice_id
+                    WHERE t.transaction_type = 'PAYMENT'
+                )
+                SELECT t.transaction_id, p.invoice_id, t.customer_id,
+                       COALESCE(t.payment_id, 'PAY-' || LPAD(t.transaction_id::text, 6, '0')),
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM invoice_audit_log a WHERE a.invoice_id = p.invoice_id
+                           AND a.action_type = 'PAYMENT_CANCELLED' AND a.field_name = 'cancelled_document_id'
+                           AND a.old_value = t.transaction_id::text
+                       ) THEN 'CANCELLED' ELSE 'POSTED' END,
+                       t.created_at, t.payment_method, COALESCE(a.amount, ABS(t.amount)), t.invoice_id = p.invoice_id
+                FROM payment_targets p JOIN customer_account_transactions t ON t.transaction_id = p.transaction_id
+                LEFT JOIN allocations a ON a.invoice_id = p.invoice_id AND a.transaction_id = p.transaction_id
+                WHERE t.transaction_type = 'PAYMENT'
+                ORDER BY t.created_at DESC, t.transaction_id DESC, p.invoice_id DESC
+                """, row -> new WorkspacePayment(row.getLong(1), row.getLong(2), row.getInt(3), row.getString(4),
+                row.getString(5), row.getString(6), row.getString(7), row.getBigDecimal(8), row.getBoolean(9)));
+        var audit = workspaceRows(connection, quotationId, """
+                WITH selected_quote AS (SELECT quotation_id, quotation_number FROM quotations WHERE quotation_id = ?)
+                SELECT a.created_at, 'Quotation #' || q.quotation_number AS document,
+                       a.action_type, a.field_name, a.old_value, a.new_value, a.user_name, a.reason,
+                       a.quotation_audit_id AS audit_id
+                FROM selected_quote q JOIN quotation_audit_log a ON a.quotation_id = q.quotation_id
+                UNION ALL
+                SELECT a.created_at, 'Invoice #' || i.invoice_number,
+                       a.action_type, a.field_name, a.old_value, a.new_value, a.user_name, a.reason, a.invoice_audit_id
+                FROM selected_quote q JOIN invoices i ON i.quotation_id = q.quotation_id
+                JOIN invoice_audit_log a ON a.invoice_id = i.invoice_id
+                ORDER BY created_at DESC, document, audit_id DESC
+                """, row -> new QuotationInvoiceViewService.AuditEntry(row.getString(1), row.getString(2),
+                row.getString(3), row.getString(4), row.getString(5), row.getString(6), row.getString(7), row.getString(8)));
+        return new QuotationWorkspace(quotations.get(0), invoices, deliveries, payments, audit);
+    }
+
+    @FunctionalInterface
+    private interface WorkspaceRow<T> {
+        T read(ResultSet row) throws SQLException;
+    }
+
+    private static <T> List<T> workspaceRows(Connection connection, long id, String sql, WorkspaceRow<T> mapper)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, id);
+            try (ResultSet rows = statement.executeQuery()) {
+                List<T> result = new ArrayList<>();
+                while (rows.next()) result.add(mapper.read(rows));
+                return result;
+            }
+        }
+    }
+
+    private static String quotationStatus(ResultSet row) throws SQLException {
+        return QuotationExpiry.effectiveStatus(row.getString("status"), row.getObject("valid_until", java.time.LocalDate.class));
     }
 
     public static List<QuotationSummary> listQuotations() throws SQLException {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT quotation_id, quotation_number, customer_name, status, valid_until, total_amount
+                    SELECT quotation_id, quotation_number, customer_name, status, valid_until, total_amount, usd_exchange_rate
                     FROM quotations
                     ORDER BY created_at DESC, quotation_id DESC
                     LIMIT 300
@@ -32,9 +145,9 @@ public final class ServerQuotationInvoiceViewService {
                             rs.getLong("quotation_id"),
                             rs.getString("quotation_number"),
                             rs.getString("customer_name"),
-                            rs.getString("status"),
+                            quotationStatus(rs),
                             rs.getDate("valid_until"),
-                            rs.getBigDecimal("total_amount")
+                            rs.getBigDecimal("total_amount"), rs.getBigDecimal("usd_exchange_rate")
                     ));
                 }
                 return rows;
@@ -46,7 +159,7 @@ public final class ServerQuotationInvoiceViewService {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT invoice_id, invoice_number, customer_name, status, payment_status, balance_due, quotation_number
+                    SELECT invoice_id, invoice_number, customer_name, status, payment_status, balance_due, quotation_number, usd_exchange_rate
                     FROM invoices
                     ORDER BY created_at DESC, invoice_id DESC
                     LIMIT 300
@@ -61,7 +174,7 @@ public final class ServerQuotationInvoiceViewService {
                             rs.getString("status"),
                             rs.getString("payment_status"),
                             rs.getBigDecimal("balance_due"),
-                            rs.getString("quotation_number")
+                            rs.getString("quotation_number"), rs.getBigDecimal("usd_exchange_rate")
                     ));
                 }
                 return rows;
@@ -255,7 +368,7 @@ public final class ServerQuotationInvoiceViewService {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT quotation_id, quotation_number, customer_id, customer_name, status, valid_until, production_due_date, quotation_notes
+                    SELECT quotation_id, quotation_number, customer_id, customer_name, status, valid_until, production_due_date, quotation_notes, usd_exchange_rate
                     FROM quotations
                     WHERE quotation_id = ?
                     """)) {
@@ -269,11 +382,11 @@ public final class ServerQuotationInvoiceViewService {
                             rs.getString("quotation_number"),
                             rs.getInt("customer_id"),
                             rs.getString("customer_name"),
-                            rs.getString("status"),
+                            quotationStatus(rs),
                             rs.getDate("valid_until"),
                             rs.getDate("production_due_date"),
                             rs.getString("quotation_notes"),
-                            loadQuotationLines(conn, quotationId)
+                            loadQuotationLines(conn, quotationId), rs.getBigDecimal("usd_exchange_rate")
                     );
                     return header;
                 }
@@ -359,7 +472,12 @@ public final class ServerQuotationInvoiceViewService {
     public static List<DeliverableLine> listDeliverableLines(long invoiceId) throws SQLException {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
-            try (PreparedStatement ps = conn.prepareStatement("""
+            return listDeliverableLines(conn, invoiceId);
+        }
+    }
+
+    static List<DeliverableLine> listDeliverableLines(Connection conn, long invoiceId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
                     SELECT sol.invoice_line_id, sol.product_id, sol.item_name,
                            sol.quantity_invoiced, sol.quantity_delivered,
                            sol.quantity_invoiced - sol.quantity_delivered AS remaining,
@@ -367,28 +485,26 @@ public final class ServerQuotationInvoiceViewService {
                     FROM invoice_lines sol
                     JOIN invoices so ON so.invoice_id = sol.invoice_id
                     WHERE sol.invoice_id = ?
-                      AND sol.custom_item_id IS NULL
                       AND sol.quantity_invoiced > sol.quantity_delivered
                     ORDER BY sol.sort_order, sol.invoice_line_id
-                    """)) {
-                ps.setLong(1, invoiceId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    List<DeliverableLine> rows = new ArrayList<>();
-                    while (rs.next()) {
-                        Integer productId = rs.getObject("product_id") == null ? null : rs.getInt("product_id");
-                        Integer locationId = rs.getObject("location_id") == null ? null : rs.getInt("location_id");
-                        rows.add(new DeliverableLine(
-                                rs.getLong("invoice_line_id"),
-                                productId,
-                                rs.getString("item_name"),
-                                rs.getInt("quantity_invoiced"),
-                                rs.getInt("quantity_delivered"),
-                                rs.getInt("remaining"),
-                                ServerQuotationInvoiceService.availableStock(conn, productId, locationId)
-                        ));
-                    }
-                    return rows;
+                """)) {
+            ps.setLong(1, invoiceId);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<DeliverableLine> rows = new ArrayList<>();
+                while (rs.next()) {
+                    Integer productId = rs.getObject("product_id") == null ? null : rs.getInt("product_id");
+                    Integer locationId = rs.getObject("location_id") == null ? null : rs.getInt("location_id");
+                    rows.add(new DeliverableLine(
+                            rs.getLong("invoice_line_id"),
+                            productId,
+                            rs.getString("item_name"),
+                            rs.getInt("quantity_invoiced"),
+                            rs.getInt("quantity_delivered"),
+                            rs.getInt("remaining"),
+                            ServerQuotationInvoiceService.availableStock(conn, productId, locationId)
+                    ));
                 }
+                return rows;
             }
         }
     }
@@ -397,7 +513,7 @@ public final class ServerQuotationInvoiceViewService {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
             try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT i.invoice_id, i.invoice_number, i.total_amount, i.amount_paid, i.balance_due,
+                    SELECT i.invoice_id, i.invoice_number, i.total_amount, i.amount_paid, i.balance_due, i.usd_exchange_rate,
                            COALESCE(ca.current_balance, 0) AS customer_balance,
                            COALESCE(ca.credit_limit, 0) AS credit_limit,
                            GREATEST(COALESCE(ca.credit_limit, 0) - GREATEST(COALESCE(ca.current_balance, 0) - (COALESCE((SELECT SUM(pm.amount-pm.amount_paid) FROM phone_minutes_sales pm WHERE pm.customer_id=ca.customer_id AND pm.payment_method='CREDIT' AND pm.reversed_at IS NULL),0)+COALESCE((SELECT SUM(mr.document_balance) FROM sync_cross_store_customer_history_cache mr WHERE mr.customer_id=ca.customer_id AND mr.event_type='MINUTES' AND mr.cache_status='CURRENT'),0)),0), 0) AS available_credit,
@@ -433,7 +549,7 @@ public final class ServerQuotationInvoiceViewService {
                             rs.getBigDecimal("customer_balance"),
                             rs.getBigDecimal("credit_limit"),
                             rs.getBigDecimal("available_credit"), rs.getInt("customer_id"),
-                            rs.getString("customer_name"), rs.getBoolean("require_charge_authorization")
+                            rs.getString("customer_name"), rs.getBoolean("require_charge_authorization"), rs.getBigDecimal("usd_exchange_rate")
                     );
                 }
             }
@@ -441,11 +557,11 @@ public final class ServerQuotationInvoiceViewService {
     }
 
     public record QuotationSummary(long quotationId, String quotationNumber, String customerName, String status,
-                               java.sql.Date validUntil, BigDecimal totalAmount) {
+                               java.sql.Date validUntil, BigDecimal totalAmount, BigDecimal usdExchangeRate) {
     }
 
     public record QuotationEditData(long quotationId, String quotationNumber, int customerId, String customerName,
-                                String status, Date validUntil, Date productionDueDate,String notes, List<QuotationEditLine> lines) {
+                                String status, Date validUntil, Date productionDueDate,String notes, List<QuotationEditLine> lines, BigDecimal usdExchangeRate) {
     }
 
     public record QuotationEditLine(Integer productId, String itemName, String sku, int quantity,
@@ -456,7 +572,7 @@ public final class ServerQuotationInvoiceViewService {
     }
 
     public record InvoiceSummary(long invoiceId, String invoiceNumber, String customerName, String status,
-                               String paymentStatus, BigDecimal balanceDue, String quotationNumber) {
+                               String paymentStatus, BigDecimal balanceDue, String quotationNumber, BigDecimal usdExchangeRate) {
     }
 
     public record DeliverySummary(long deliveryEventId, String deliveryNumber, String invoiceNumber,
@@ -470,7 +586,7 @@ public final class ServerQuotationInvoiceViewService {
 
     public record InvoiceFinancials(long invoiceId, String invoiceNumber, BigDecimal totalAmount,
                                   BigDecimal amountPaid, BigDecimal balanceDue, BigDecimal customerBalance,
-                                  BigDecimal creditLimit, BigDecimal availableCredit,int customerId,String customerName,boolean requireChargeAuthorization) {
+                                  BigDecimal creditLimit, BigDecimal availableCredit,int customerId,String customerName,boolean requireChargeAuthorization, BigDecimal usdExchangeRate) {
     }
 
     public record AuditEntry(String createdAt, String document, String actionType, String fieldName,

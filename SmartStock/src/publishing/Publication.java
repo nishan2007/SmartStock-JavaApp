@@ -9,6 +9,17 @@ public final class Publication {
   public int version = 1;
   public String title = "Untitled publication", displayUnit = "MM";
   public double width = 90, height = 50;
+  /** Sublimation pages include this much bleed on every side, in millimetres. */
+  public Double sublimationBleed;
+  /** Photo-derived guide used only when no configured surface is bound. */
+  public String sublimationPlaqueShape;
+  /** Catalog heat presets captured with the sublimation template. */
+  public services.HeatingSettings[] sublimationHeatingPresets;
+  public SublimationSurface.Binding sublimationSurface;
+  /** Zero-based page to resume when reopening a saved sublimation design. */
+  public Integer sublimationResumePage;
+  /** A per-output setting applied by production renderers only. */
+  public transient boolean mirrorTransfer;
   public boolean template;
   public StudioDriveIdentity smartDrive;
   public Long orderId, lineId;
@@ -39,6 +50,9 @@ public final class Publication {
   public List<Map<String, String>> mergeRows = new ArrayList<>();
   /** Ordered user-defined fields, including fields with no records yet. */
   public List<String> mergeColumns = new ArrayList<>();
+
+  /** Output choice for an editable SmartStudio Design Space job. */
+  public String designSpaceOutput;
   public SheetLayout.Settings print = new SheetLayout.Settings();
 
   public Publication() {
@@ -108,6 +122,7 @@ public final class Publication {
     p.assets = new LinkedHashMap<>(assets);
     p.assetFiles = new LinkedHashMap<>(assetFiles);
     p.decodedAssets = new LinkedHashMap<>(decodedAssets);
+    p.mirrorTransfer = mirrorTransfer;
     return p;
   }
 
@@ -155,8 +170,29 @@ public final class Publication {
     if(smartDrive!=null)smartDrive.validate();
     if (version != 1 && version != 2)
       throw new IllegalArgumentException("Unsupported publication version: " + version);
+    if (designSpaceOutput != null && !Set.of("ACTUAL", "PACKED", "LARGE").contains(designSpaceOutput))
+      throw new IllegalArgumentException("Invalid Design Space output mode.");
     positive(width);
     positive(height);
+    if (sublimationBleed != null && !(sublimationBleed >= .5 && sublimationBleed <= 25
+        && width > 2 * sublimationBleed && height > 2 * sublimationBleed && width <= 5080 && height <= 5080))
+      throw new IllegalArgumentException("Invalid sublimation template size or bleed.");
+    if (sublimationSurface != null) {
+      var binding = sublimationSurface;
+      if (sublimationBleed == null || binding.itemId() < 1 || binding.revision() < 1
+          || binding.variantId() != null && binding.variantId() < 1 || binding.surface() == null)
+        throw new IllegalArgumentException("Invalid sublimation surface binding.");
+      binding.surface().validate();
+      if (binding.model() != null) binding.model().validate(List.of(binding.surface()));
+      if (Math.abs(width - 2 * sublimationBleed - binding.surface().widthMm()) > .00001
+          || Math.abs(height - 2 * sublimationBleed - binding.surface().heightMm()) > .00001)
+        throw new IllegalArgumentException("The design dimensions do not match the verified surface.");
+    }
+    if (sublimationHeatingPresets != null) {
+      if (sublimationBleed == null || sublimationHeatingPresets.length > services.HeatingSettings.MAX_PRESETS)
+        throw new IllegalArgumentException("Invalid sublimation heat presets.");
+      for (var preset : sublimationHeatingPresets) if (preset != null) preset.validate();
+    }
     if (!Set.of("MM", "CM", "IN", "FT").contains(displayUnit))
       throw new IllegalArgumentException("Invalid display unit.");
     if (title == null

@@ -27,9 +27,46 @@ public final class QuotationInvoiceService {
     }
     public static QuotationResult createQuotation(int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,List<QuotationLineInput>lines)throws SQLException{JsonObject b=base(customerId,validUntil,productionDueDate,notes,lines);return result("CREATE",b,"quotation",QuotationResult.class);}
     public static QuotationResult createQuotation(int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,List<QuotationLineInput>lines,boolean applyCustomerDiscount)throws SQLException{JsonObject b=base(customerId,validUntil,productionDueDate,notes,lines);b.addProperty("applyCustomerDiscount",applyCustomerDiscount);return result("CREATE",b,"quotation",QuotationResult.class);}
+    public static QuotationResult createQuotation(int customerId, LocalDate validUntil, LocalDate due, String notes,
+            List<QuotationLineInput> lines, boolean applyDiscount, BigDecimal usdExchangeRate) throws SQLException {
+        return saveQuotation(null, customerId, validUntil, due, notes, lines, applyDiscount, usdExchangeRate,
+                false, UUID.randomUUID().toString());
+    }
+
+    public static QuotationResult saveQuotation(Long quotationId, int customerId, LocalDate validUntil, LocalDate due,
+            String notes, List<QuotationLineInput> lines, boolean applyDiscount, BigDecimal usdExchangeRate,
+            boolean issue, String mutationKey) throws SQLException {
+        JsonObject body = base(customerId, validUntil, due, notes, lines);
+        if (quotationId != null) body.addProperty("quotationId", quotationId);
+        body.addProperty("applyCustomerDiscount", applyDiscount);
+        addCurrency(body, usdExchangeRate);
+        String action = quotationId == null ? "CREATE" : "UPDATE";
+        if (issue) action += "_AND_ISSUE";
+        JsonObject response;
+        try {
+            response = LanApiClient.quotationMutation(action, body, mutationKey);
+        } catch (Exception error) {
+            throw sql(error);
+        }
+        var quotation = GSON.fromJson(response.get("quotation"), QuotationResult.class);
+        if (quotation == null) throw new SQLException("The server returned no quotation result.");
+        return quotation;
+    }
+
     public static void issueQuotation(long id)throws SQLException{mutate("ISSUE",id,null);}
     public static QuotationResult updateDraftQuotation(long id,int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,List<QuotationLineInput>lines)throws SQLException{JsonObject b=base(customerId,validUntil,productionDueDate,notes,lines);b.addProperty("quotationId",id);return result("UPDATE",b,"quotation",QuotationResult.class);}
     public static QuotationResult updateDraftQuotation(long id,int customerId,LocalDate validUntil,LocalDate productionDueDate,String notes,List<QuotationLineInput>lines,boolean applyCustomerDiscount)throws SQLException{JsonObject b=base(customerId,validUntil,productionDueDate,notes,lines);b.addProperty("quotationId",id);b.addProperty("applyCustomerDiscount",applyCustomerDiscount);return result("UPDATE",b,"quotation",QuotationResult.class);}
+    public static QuotationResult updateDraftQuotation(long id, int customerId, LocalDate validUntil, LocalDate due,
+            String notes, List<QuotationLineInput> lines, boolean applyDiscount, BigDecimal usdExchangeRate) throws SQLException {
+        return saveQuotation(id, customerId, validUntil, due, notes, lines, applyDiscount, usdExchangeRate,
+                false, UUID.randomUUID().toString());
+    }
+
+    static void addCurrency(JsonObject body, BigDecimal usdExchangeRate) {
+        body.addProperty("currency", usdExchangeRate == null ? "GYD" : "USD");
+        if (usdExchangeRate != null) body.addProperty("usdExchangeRate", usdExchangeRate);
+    }
+
     public static void cancelInvoice(long id,String reason)throws SQLException{cancelDocument("CANCEL_INVOICE","invoiceId",id,reason,null);}
     public static void cancelDelivery(long id,String reason)throws SQLException{cancelDocument("CANCEL_DELIVERY","deliveryEventId",id,reason,null);}
     public static void cancelInvoicePayment(long id,String reason,String reference)throws SQLException{cancelDocument("CANCEL_PAYMENT","transactionId",id,reason,reference);}

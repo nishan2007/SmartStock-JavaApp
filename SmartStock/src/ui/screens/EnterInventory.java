@@ -5,6 +5,7 @@ import managers.SessionManager;
 import services.LanApiClient;
 import services.InventoryCatalogCache;
 import services.ManagerApprovalService;
+import services.PriceTagPrintService.PriceTagItem;
 import ui.components.AppMenuBar;
 import ui.design.DeckersPalette;
 import ui.design.DeckersSwing;
@@ -30,6 +31,8 @@ import java.util.List;
 import java.util.UUID;
 
 public class EnterInventory extends JFrame {
+    private static final int SEARCH_LABEL_ITEM = 13;
+    private static final int RECEIVING_LABEL_ITEM = 12;
     private JTextField searchField;
     private JTable inventoryTable;
     private DefaultTableModel inventoryModel;
@@ -47,6 +50,8 @@ public class EnterInventory extends JFrame {
     private String displayedSearchText;
     private String pendingReceiveKey;
     private String pendingReceiveFingerprint;
+    private boolean receiving;
+    private List<JComponent> receivingControls;
 
     public EnterInventory() {
         setTitle("Receiving Inventory");
@@ -129,7 +134,7 @@ public class EnterInventory extends JFrame {
         searchPanel.add(searchRow, BorderLayout.SOUTH);
 
         inventoryModel = new DefaultTableModel(
-                new Object[]{"Type", "ID", "Name", "Size / Color / Flavor", "Description", "SKU / Code", "System Stock", "Counted Stock", "Quantity", "Cases", "Total to Add", "New Stock"},
+                new Object[]{"Type", "ID", "Name", "Size / Color / Flavor", "Description", "SKU / Code", "System Stock", "Counted Stock", "Quantity", "Cases", "Total to Add", "New Stock", "Label Item"},
                 0
         ) {
             @Override
@@ -138,6 +143,7 @@ public class EnterInventory extends JFrame {
             }
         };
         inventoryTable = new JTable(inventoryModel);
+        inventoryTable.removeColumn(inventoryTable.getColumnModel().getColumn(RECEIVING_LABEL_ITEM));
         inventoryTable.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
         inventoryTable.setFillsViewportHeight(true);
         DeckersSwing.styleTable(inventoryTable, DeckersPalette.LIME);
@@ -159,10 +165,12 @@ public class EnterInventory extends JFrame {
         JButton addBarcodeBtn = new JButton("Add Barcode");
         JButton clearBtn = new JButton("Clear");
         JButton receiveBtn = new JButton("Add to Inventory");
+        JButton receiveAndPrintBtn = new JButton("Receive and Print Labels…");
         DeckersSwing.styleUtilityButton(removeSelectedBtn, DeckersPalette.CORAL);
         DeckersSwing.styleUtilityButton(addBarcodeBtn, DeckersPalette.MAGENTA);
         DeckersSwing.styleUtilityButton(clearBtn, DeckersPalette.PURPLE);
         DeckersSwing.styleUtilityButton(receiveBtn, DeckersPalette.LIME);
+        DeckersSwing.styleUtilityButton(receiveAndPrintBtn, DeckersPalette.LIME);
         totalUnitsLabel = DeckersSwing.totalLabel("Units to Add: 0", true);
         JPanel utilityActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         utilityActions.setOpaque(false);
@@ -171,10 +179,17 @@ public class EnterInventory extends JFrame {
         utilityActions.add(clearBtn);
         JPanel receiveActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 0));
         receiveActions.setOpaque(false);
-        receiveActions.add(totalUnitsLabel);
         receiveActions.add(receiveBtn);
-        bottomPanel.add(utilityActions, BorderLayout.WEST);
-        bottomPanel.add(receiveActions, BorderLayout.EAST);
+        receiveActions.add(receiveAndPrintBtn);
+        JPanel footerActions = new JPanel(new BorderLayout(0, 8));
+        footerActions.setOpaque(false);
+        footerActions.add(utilityActions, BorderLayout.WEST);
+        footerActions.add(receiveActions, BorderLayout.EAST);
+        totalUnitsLabel.setHorizontalAlignment(SwingConstants.RIGHT);
+        bottomPanel.add(totalUnitsLabel, BorderLayout.NORTH);
+        bottomPanel.add(footerActions, BorderLayout.CENTER);
+        receivingControls = List.of(inventoryTable, searchField, searchBtn, removeSelectedBtn,
+                addBarcodeBtn, clearBtn, receiveBtn, receiveAndPrintBtn);
 
         panel.add(searchPanel, BorderLayout.NORTH);
         panel.add(inventorySection, BorderLayout.CENTER);
@@ -257,7 +272,8 @@ public class EnterInventory extends JFrame {
             inventoryModel.setRowCount(0);
             updateTotalUnitsLabel();
         });
-        receiveBtn.addActionListener(e -> addInventory());
+        receiveBtn.addActionListener(e -> addInventory(false));
+        receiveAndPrintBtn.addActionListener(e -> addInventory(true));
 
         updateSelectedStoreLabel();
         updateCurrentUserLabel();
@@ -423,6 +439,16 @@ public class EnterInventory extends JFrame {
         LanApiClient.ReceivingBarcodeRequest request=new LanApiClient.ReceivingBarcodeRequest(itemType,itemId,barcode);
         UiTaskRunner.submit(this,"receiving-inventory.add-barcode",()->LanApiClient.addReceivingBarcode(request,mutationKey),result->{
             SessionDataCache.invalidate("inventory-");SessionDataCache.invalidate("catalog-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);
+            if ("PRIMARY".equals(result.destination())) {
+                for (int i = 0; i < inventoryModel.getRowCount(); i++) {
+                    if (displayType.equals(inventoryModel.getValueAt(i, 0)) && Integer.valueOf(itemId).equals(inventoryModel.getValueAt(i, 1))) {
+                        PriceTagItem item = (PriceTagItem) inventoryModel.getValueAt(i, RECEIVING_LABEL_ITEM);
+                        inventoryModel.setValueAt(new PriceTagItem(item.name(), item.size(), item.color(),
+                                item.description(), item.sku(), result.barcode(), item.price(), item.brand()), i, RECEIVING_LABEL_ITEM);
+                        break;
+                    }
+                }
+            }
             String place="PRIMARY".equals(result.destination())?"primary barcode":"additional barcodes";
             JOptionPane.showMessageDialog(this,"Barcode "+result.barcode()+" added to "+place+" for "+itemName+".");
         },ex->JOptionPane.showMessageDialog(this,"Barcode was not added: "+ex.getMessage()));
@@ -433,6 +459,9 @@ public class EnterInventory extends JFrame {
     }
 
     private void searchProducts(boolean showMessages, boolean addSingleResult) {
+        if (receiving) {
+            return;
+        }
         String searchText = searchField.getText().trim();
 
         if (SessionManager.getCurrentLocationId() == null) {
@@ -451,9 +480,12 @@ public class EnterInventory extends JFrame {
         UiTaskRunner.submit(this,"receiving.search",()->{
             java.util.List<Object[]> rows = new java.util.ArrayList<>();
             for (LanApiClient.LookupItem item : LanApiClient.searchReceivingItems(searchText)) {
+                String labelName = item.labelName() == null || item.labelName().isBlank() ? item.name() : item.labelName();
+                PriceTagItem labelItem = new PriceTagItem(labelName, item.size(), item.color(),
+                        item.description(), item.code(), item.barcode(), item.price(), item.brandName());
                 rows.add(new Object[]{
                         item.itemType(), item.itemId(), item.name(), item.description(), item.code(), item.quantityOnHand(),
-                        item.itemTypeName(), item.brandName(), item.price(), item.color(), item.flavor(), item.imageUrl(), item.size()
+                        item.itemTypeName(), item.brandName(), item.price(), item.color(), item.flavor(), item.imageUrl(), item.size(), labelItem
                 });
             }
             return rows;
@@ -483,7 +515,7 @@ public class EnterInventory extends JFrame {
             searchPopup.setFocusable(false);
 
             String[] columns = {"Type", "ID", "Name", "Description", "SKU / Code", "Stock",
-                    "Item Type", "Brand", "Price", "Color", "Flavor", "Image URL", "Size"};
+                    "Item Type", "Brand", "Price", "Color", "Flavor", "Image URL", "Size", "Label Item"};
             DefaultTableModel resultsModel = new DefaultTableModel(columns, 0) {
                 @Override
                 public boolean isCellEditable(int row, int column) {
@@ -499,6 +531,7 @@ public class EnterInventory extends JFrame {
             JTableHeader header = searchResultsTable.getTableHeader();
             header.setReorderingAllowed(false);
             TableImageHoverPreview.install(this, searchResultsTable, 11, DeckersPalette.MAGENTA);
+            searchResultsTable.removeColumn(searchResultsTable.getColumnModel().getColumn(SEARCH_LABEL_ITEM));
             searchResultsTable.removeColumn(searchResultsTable.getColumnModel().getColumn(12));
             searchResultsTable.removeColumn(searchResultsTable.getColumnModel().getColumn(11));
             searchResultsTable.addMouseListener(new java.awt.event.MouseAdapter() {
@@ -590,7 +623,8 @@ public class EnterInventory extends JFrame {
                 searchResultsTable.getModel().getValueAt(selectedRow, 12),
                 searchResultsTable.getModel().getValueAt(selectedRow, 9),
                 searchResultsTable.getModel().getValueAt(selectedRow, 10));
-        addToInventoryTable(itemType, itemId, name, attributes, description, sku, currentStock, qty);
+        PriceTagItem labelItem = (PriceTagItem) searchResultsTable.getModel().getValueAt(selectedRow, SEARCH_LABEL_ITEM);
+        addToInventoryTable(itemType, itemId, name, attributes, description, sku, currentStock, qty, labelItem);
         clearSearchForNextItem();
         searchField.requestFocusInWindow();
     }
@@ -614,7 +648,7 @@ public class EnterInventory extends JFrame {
     }
 
     private void addToInventoryTable(String itemType, int itemId, String name, String attributes,
-                                     String description, String sku, int currentStock, int qty) {
+                                     String description, String sku, int currentStock, int qty, PriceTagItem labelItem) {
         for (int i = 0; i < inventoryModel.getRowCount(); i++) {
             String existingType = inventoryModel.getValueAt(i, 0).toString();
             int existingItemId = Integer.parseInt(inventoryModel.getValueAt(i, 1).toString());
@@ -622,13 +656,14 @@ public class EnterInventory extends JFrame {
                 int existingCases = parsePositiveInt(inventoryModel.getValueAt(i, 9), 1);
                 inventoryModel.setValueAt(qty, i, 8);
                 inventoryModel.setValueAt(existingCases + 1, i, 9);
+                inventoryModel.setValueAt(labelItem, i, RECEIVING_LABEL_ITEM);
                 updateNewStockTotals();
                 return;
             }
         }
 
         inventoryModel.addRow(new Object[]{itemType, itemId, name, attributes, description, sku, currentStock,
-                currentStock, qty, 1, qty, (long) currentStock + qty});
+                currentStock, qty, 1, qty, (long) currentStock + qty, labelItem});
         updateNewStockTotals();
         configureInventoryTableColumns();
     }
@@ -763,7 +798,10 @@ public class EnterInventory extends JFrame {
         }
     }
 
-    private void addInventory() {
+    private void addInventory(boolean printLabels) {
+        if (receiving) {
+            return;
+        }
         if (!PermissionManager.requirePermission("RECEIVING_INVENTORY", this, "Add to Inventory")) {
             return;
         }
@@ -780,6 +818,9 @@ public class EnterInventory extends JFrame {
             return;
         }
 
+        if (inventoryTable.isEditing() && !inventoryTable.getCellEditor().stopCellEditing()) {
+            return;
+        }
         updateNewStockTotals();
         StockOverrideAuthorization authorization = requestStockOverrideAuthorizationIfNeeded();
         if (authorization == null && hasStockCountOverrides()) {
@@ -788,6 +829,7 @@ public class EnterInventory extends JFrame {
 
         try {
             List<LanApiClient.ReceiveInventoryLine> lines = new ArrayList<>();
+            List<ReceivingLabelsDialog.Line> labelLines = new ArrayList<>();
             for (int i = 0; i < inventoryModel.getRowCount(); i++) {
                 String displayType = String.valueOf(inventoryModel.getValueAt(i, 0));
                 String itemType = switch (displayType) {
@@ -815,6 +857,10 @@ public class EnterInventory extends JFrame {
                     lossReason=(String)reasons.getSelectedItem();
                 }
                 lines.add(new LanApiClient.ReceiveInventoryLine(itemType,itemId,countedStock,(int)totalToAdd,lossReason,lossNotes,parseInt(inventoryModel.getValueAt(i,6),0)));
+                if (printLabels) {
+                    labelLines.add(new ReceivingLabelsDialog.Line(String.valueOf(inventoryModel.getValueAt(i, 2)),
+                            (PriceTagItem) inventoryModel.getValueAt(i, RECEIVING_LABEL_ITEM), (int) totalToAdd));
+                }
             }
 
             LanApiClient.ReceiveInventoryRequest request = new LanApiClient.ReceiveInventoryRequest(
@@ -828,18 +874,40 @@ public class EnterInventory extends JFrame {
                 pendingReceiveKey = UUID.randomUUID().toString();
             }
 
-            String mutationKey=pendingReceiveKey;
-            UiTaskRunner.submit(this,"receiving-inventory.receive",()->LanApiClient.receiveInventory(request,mutationKey),result->{pendingReceiveKey=null;pendingReceiveFingerprint=null;SessionDataCache.invalidate("inventory-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);
-            JOptionPane.showMessageDialog(this,
-                    "Inventory added successfully.\nReceive ID: " + result.receiveId());
-            inventoryModel.setRowCount(0);
-            searchField.setText("");
-            updateTotalUnitsLabel();
-            configureInventoryTableColumns();
-            },ex->JOptionPane.showMessageDialog(this,"Inventory entry failed: "+ex.getMessage()));
+            String mutationKey = pendingReceiveKey;
+            closeSearchPopup();
+            UiTaskRunner.cancel(this, "receiving.search");
+            setReceiving(true);
+            UiTaskRunner.submit(this, "receiving-inventory.receive",
+                    () -> LanApiClient.receiveInventory(request, mutationKey), result -> {
+                pendingReceiveKey = null;
+                pendingReceiveFingerprint = null;
+                SessionDataCache.invalidate("inventory-");
+                InventoryCatalogCache.refreshAfterMutation().exceptionally(failure -> null);
+                inventoryModel.setRowCount(0);
+                clearSearchForNextItem();
+                updateTotalUnitsLabel();
+                configureInventoryTableColumns();
+                setReceiving(false);
+                if (printLabels) {
+                    new ReceivingLabelsDialog(this, result.receiveId(), labelLines).setVisible(true);
+                } else {
+                    JOptionPane.showMessageDialog(this, "Inventory added successfully.\nReceive ID: " + result.receiveId());
+                }
+            }, ex -> {
+                setReceiving(false);
+                JOptionPane.showMessageDialog(this, "Inventory entry failed: " + ex.getMessage());
+            });
         } catch (Exception ex) {
+            setReceiving(false);
             JOptionPane.showMessageDialog(this, "Inventory entry failed: " + ex.getMessage());
         }
+    }
+
+    private void setReceiving(boolean receiving) {
+        this.receiving = receiving;
+        receivingControls.forEach(control -> control.setEnabled(!receiving));
+        setDefaultCloseOperation(receiving ? DO_NOTHING_ON_CLOSE : DISPOSE_ON_CLOSE);
     }
 
     private boolean hasStockCountOverrides() {
@@ -866,6 +934,7 @@ public class EnterInventory extends JFrame {
         try {
             ManagerApprovalService.ApprovalResult approval = ManagerApprovalService.requestApprovalWithReason(
                     this,
+                    new ManagerApprovalService.OverrideContext("RECEIVING"),
                     "RECEIVING_STOCK_OVERRIDE",
                     "Receiving Stock Override",
                     "Physical stock count correction"

@@ -18,6 +18,15 @@ export function serviceFromPath(pathname) {
 export function routeFromLocation(pathname,hash,transient=false) {
   return projectFromPath(pathname)?'project':productFromPath(pathname)?'product':serviceFromPath(pathname)?'create':editorialFromPath(pathname)||routeFromHash(hash,transient);
 }
+export function brandFromHash(hash) {
+  const match = /^#shop\/brand\/([^/?#]+)$/.exec(hash);
+  if (!match) return '';
+  try { return decodeURIComponent(match[1]).trim(); }
+  catch { return ''; }
+}
+export function brandShopUrl(brand) {
+  return brand ? `/shop/#shop/brand/${encodeURIComponent(brand)}` : '/shop/#shop';
+}
 export function projectFromHash(hash) {
   const match = /^#project\/([0-9a-f-]{36})$/i.exec(hash);
   return match ? match[1].toLowerCase() : '';

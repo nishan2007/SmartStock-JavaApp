@@ -34,8 +34,13 @@ public final class CustomerCardActions {
                 if(expiryResult!=JOptionPane.OK_OPTION)return;try{expiry=LocalDate.parse(expiryField.getText().trim());}catch(Exception ex){throw new IllegalArgumentException("Enter the expiry date as YYYY-MM-DD.");}
                 if(account.customerCardExpiresOn()==null||!account.customerCardExpiresOn().equals(expiry)){LanApiClient.issueCustomerCard(account.customerId(),expiry,account.customerCardExpiresOn()!=null);}
             }else if(expiry==null)expiry=LocalDate.now().plusYears(2);
+            var photoRequest=new com.google.gson.JsonObject();
+            photoRequest.addProperty("customerId",account.customerId());
+            photoRequest.addProperty("op","card");
+            String cardPhoto=ResponsiveTask.await(parent,"Loading card photo…",
+                    ()->LanApiClient.customerFiles(photoRequest).get("photo").getAsString());
             CustomerCardService.CardData data=new CustomerCardService.CardData(account.customerId(),text(account.name()),
-                    text(account.customerTypeName()),text(account.accountNumber()),text(account.phone()),text(account.email()),account.customerSince(),text(account.customerPhotoUrl()),expiry,slot);
+                    text(account.customerTypeName()),text(account.accountNumber()),text(account.phone()),text(account.email()),account.customerSince(),cardPhoto,expiry,slot);
             CustomerCardService.Template template=templates.get(slot-1);
             if(action==Action.PREVIEW){CustomerCardService.preview(parent,data,template);return;}
             if(action==Action.PRINT){CustomerCardService.print(data,template);audit(parent,account.customerId(),slot,"PRINT");JOptionPane.showMessageDialog(parent,"Customer card sent to the configured card printer.");return;}

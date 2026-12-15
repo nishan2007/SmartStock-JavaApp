@@ -34,6 +34,13 @@ public final class StudioTemplateStore {
     }
     String catalogBackupId(int location)throws Exception{return UUID.nameUUIDFromBytes(("SmartStudioTemplates/"+identity()+"/store-"+location).getBytes(StandardCharsets.UTF_8)).toString();}
     private String revisionBackupId(Path folder,String pending)throws Exception{return UUID.nameUUIDFromBytes((identity()+"/"+folder.getFileName()+"/"+pending).getBytes(StandardCharsets.UTF_8)).toString();}
+    // Restoring an old DOCX reuses its bytes, but the editor, time and backup envelope are new.
+    static String revisionKey(JsonObject row){
+        if(row.has("revision")&&row.has("kind")&&"DOCUMENTS".equals(row.get("kind").getAsString()))
+            return UUID.fromString(row.get("revision").getAsString()).toString();
+        return row.get("sha256").getAsString();
+    }
+    static String pendingName(JsonObject row){return row.get("id").getAsString()+"-"+revisionKey(row)+".pending.json";}
     static String hash(byte[] data)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));}
     private static void atomic(Path path,byte[] bytes)throws Exception{
         Path temp=Files.createTempFile(path.getParent(),".write-",".tmp");
@@ -43,7 +50,7 @@ public final class StudioTemplateStore {
         Path folder=directory(location);String action=request.get("action").getAsString();
         if(action.equals("LIST")){
             JsonArray rows=new JsonArray();try(var files=Files.list(folder)){for(Path file:files.filter(p->p.getFileName().toString().endsWith(".head.json")).sorted().toList()){
-                JsonObject row=JsonParser.parseString(Files.readString(file)).getAsJsonObject();row.addProperty("backedUp",Files.exists(folder.resolve(row.get("sha256").getAsString()+".backed-up")));rows.add(row);
+                JsonObject row=JsonParser.parseString(Files.readString(file)).getAsJsonObject();row.addProperty("backedUp",Files.exists(folder.resolve(revisionKey(row)+".backed-up")));rows.add(row);
             }}JsonObject response=new JsonObject();response.add("templates",rows);response.addProperty("recoveryCatalogId",catalogBackupId(location));response.addProperty("backupCatalogPending",Files.exists(folder.resolve("catalog.pending")));response.addProperty("backupError",Files.exists(folder.resolve("backup-error.txt")));response.addProperty("backupNote","OneDrive backups run in the background; pending revisions retry every minute.");return response;
         }
         String key=id(request.get("id").getAsString());Path head=folder.resolve(key+".head.json");
@@ -83,7 +90,13 @@ public final class StudioTemplateStore {
         byte[] bytes=publication?Base64.getDecoder().decode(content):content.getBytes(StandardCharsets.UTF_8);
         if(name.isBlank()||name.length()>(publication?200:160)||bytes.length>(publication?publishing.PublicationFiles.MAX_BYTES:8*1024*1024))throw new IllegalArgumentException("Template exceeds name or file size limits.");
         String contentDigest=null;
-        if(publication){var design=publishing.PublicationFiles.read(bytes);publishing.PublicationTemplates.requireTemplate(design);if(!name.equals(design.title))throw new IllegalArgumentException("Template name does not match its archive.");contentDigest=publishing.PublicationTemplates.fingerprint(design);}
+        boolean document=publication&&request.has("kind")&&"DOCUMENTS".equals(request.get("kind").getAsString());
+        if(document){
+            contentDigest=hash(bytes);
+            if(!contentDigest.equals(request.get("sha256").getAsString()))throw new IllegalArgumentException("Document upload checksum mismatch.");
+            StudioWordPackage.validate(bytes);
+        }
+        else if(publication){var design=publishing.PublicationFiles.read(bytes);publishing.PublicationTemplates.requireTemplate(design);if(request.has("kind")&&"DESIGN_SPACE".equals(request.get("kind").getAsString())&&(design.designSpaceOutput==null||design.smartDrive!=null||design.sublimationBleed!=null))throw new IllegalArgumentException("Invalid Design Space job archive.");if(!name.equals(design.title))throw new IllegalArgumentException("Template name does not match its archive.");contentDigest=publishing.PublicationTemplates.fingerprint(design);}
         else {
         JsonObject design=JsonParser.parseString(content).getAsJsonObject();
         if(!Set.of("formatVersion","name","widthMm","heightMm","elements","backElements","savePrintRecords").containsAll(design.keySet()))throw new IllegalArgumentException("Only portable template data may be shared.");
@@ -94,13 +107,20 @@ public final class StudioTemplateStore {
         // Only template data, never personal records or session photos, may be shared.
         for(JsonElement item:badgeLayers){
             JsonObject e=item.getAsJsonObject();
-            if(!Set.of("photoId","label","type","text","field","font","color","image","x","y","width","height","rotation","hidden","transparency","fontMm","bold","italic","underline","strike","textOutline","textOutlineColor","textOutlineWidth","photoBackgroundEnabled","photoOutlineEnabled","photoBackgroundColor","photoOutlineColor","textAlignment").containsAll(e.keySet()))throw new IllegalArgumentException("Only reusable template fields may be shared.");
+            if(!Set.of("photoId","label","type","text","field","font","color","image","x","y","width","height","rotation","hidden","transparency","fontMm","bold","italic","underline","strike","textOutline","textOutlineColor","textOutlineWidth","photoBackgroundEnabled","photoOutlineEnabled","photoBackgroundColor","photoOutlineColor","textAlignment","cropX","cropY","cropWidth","cropHeight").containsAll(e.keySet()))throw new IllegalArgumentException("Only reusable template fields may be shared.");
             String type=e.get("type").getAsString();if(!Set.of("TEXT","PHOTO","IMAGE","QR","RECT","ELLIPSE","TRIANGLE","LINE").contains(type))throw new IllegalArgumentException("Invalid layer type");
             if(e.has("textAlignment")&&(!type.equals("TEXT")||!e.get("textAlignment").isJsonPrimitive()||!e.getAsJsonPrimitive("textAlignment").isString()||!Set.of("LEFT","CENTER","RIGHT").contains(e.get("textAlignment").getAsString())))throw new IllegalArgumentException("Invalid text alignment");
             if(type.equals("QR")&&(!e.has("field")||!e.get("field").getAsString().matches("[A-Za-z][A-Za-z0-9_]{0,39}")))throw new IllegalArgumentException("A QR layer requires a data field.");
             double rotation=e.has("rotation")?number(e,"rotation",-360,360):0;
             boolean rotated=Math.abs(Math.sin(Math.toRadians(rotation)))>.001;
-            number(e,"x",-1000,1000);number(e,"y",-1000,1000);number(e,"width",.01,rotated?Math.max(width,height):width);number(e,"height",.01,rotated?Math.max(width,height):height);
+            boolean picture = type.equals("IMAGE") || type.equals("PHOTO");
+            number(e,"x",-1000,1000);number(e,"y",-1000,1000);number(e,"width",.01,picture?2000:rotated?Math.max(width,height):width);number(e,"height",.01,picture?2000:rotated?Math.max(width,height):height);
+            if (e.has("cropX") || e.has("cropY") || e.has("cropWidth") || e.has("cropHeight")) {
+                double x=e.has("cropX")?number(e,"cropX",0,1):0, y=e.has("cropY")?number(e,"cropY",0,1):0;
+                double w=e.has("cropWidth")?number(e,"cropWidth",0,1):1, h=e.has("cropHeight")?number(e,"cropHeight",0,1):1;
+                if (!type.equals("IMAGE") || w <= 0 || h <= 0 || x >= 1 || y >= 1
+                        || x+w>1.000001 || y+h>1.000001) throw new IllegalArgumentException("Invalid artwork crop");
+            }
             if(e.has("transparency"))number(e,"transparency",0,100);
             if(e.has("hidden")&&(!e.get("hidden").isJsonPrimitive()||!e.getAsJsonPrimitive("hidden").isBoolean()))throw new IllegalArgumentException("Invalid layer visibility");
             if(e.has("text")&&(e.get("text").isJsonNull()||e.get("text").getAsString().length()>1000))throw new IllegalArgumentException("Invalid layer text");
@@ -110,24 +130,58 @@ public final class StudioTemplateStore {
         }
         }
         String expected=request.has("expected")?request.get("expected").getAsString():"";
-        String actual=Files.exists(head)?JsonParser.parseString(Files.readString(head)).getAsJsonObject().get("sha256").getAsString():"";
-        if(!expected.equals(actual))throw new Conflict("Another computer saved this template. Reopen the latest version before saving.");
-        String digest=hash(bytes);Path revision=folder.resolve(digest+(publication?".sspub":".sstbadge"));if(!Files.exists(revision))atomic(revision,bytes);
-        JsonObject row=new JsonObject();row.addProperty("id",key);row.addProperty("name",name);row.addProperty("sha256",digest);row.addProperty("kind",publication?(request.has("kind")?request.get("kind").getAsString():"PUBLICATION"):"BADGE");row.addProperty("size",bytes.length);if(publication)row.addProperty("contentSha256",contentDigest);row.addProperty("updatedAt",java.time.Instant.now().toString());
         JsonObject prior=Files.exists(head)?JsonParser.parseString(Files.readString(head)).getAsJsonObject():new JsonObject();
+        String actual=prior.isEmpty()?"":prior.get("sha256").getAsString();
+        // Restored content may have exactly the same bytes as an obsolete revision.
+        String current=document&&!prior.isEmpty()?revisionKey(prior):actual;
+        if(!expected.equals(current))throw new Conflict(document?"Another computer saved this document. Reopen the latest version before saving.":
+                "Another computer saved this template. Reopen the latest version before saving.");
+        String digest=document?contentDigest:hash(bytes);Path revision=folder.resolve(digest+(document?".docx":publication?".sspub":".sstbadge"));if(!Files.exists(revision))atomic(revision,bytes);
+        JsonObject row=new JsonObject();row.addProperty("id",key);row.addProperty("name",name);row.addProperty("sha256",digest);row.addProperty("kind",publication?(request.has("kind")?request.get("kind").getAsString():"PUBLICATION"):"BADGE");row.addProperty("size",bytes.length);if(publication)row.addProperty("contentSha256",contentDigest);row.addProperty("updatedAt",java.time.Instant.now().toString());
         row.addProperty("createdStoreId",prior.has("createdStoreId")?prior.get("createdStoreId").getAsInt():location);
         row.addProperty("ownerStoreId",prior.has("ownerStoreId")?prior.get("ownerStoreId").getAsInt():location);
         row.add("sharedStoreIds",prior.has("sharedStoreIds")?prior.getAsJsonArray("sharedStoreIds").deepCopy():new JsonArray());
         row.addProperty("assignmentVersion",prior.has("assignmentVersion")?prior.get("assignmentVersion").getAsString():"");
+        if(document){
+            row.addProperty("revision",id(request.get("revision").getAsString()));
+            row.add("editorId",request.get("editorId"));
+            row.add("template",request.get("template"));
+            if(!prior.isEmpty()){
+                Path history=folder.resolve(key+".history");
+                Files.createDirectories(history);
+                atomic(history.resolve(revisionKey(prior)+".json"),JSON.toJson(prior).getBytes(StandardCharsets.UTF_8));
+                atomic(history.resolve(actual+".available"),new byte[0]);
+            }
+        }
         // Queue the full revision envelope before advancing the head, so crashes cannot lose backup work.
-        JsonObject backup=row.deepCopy();backup.addProperty(publication?"contentBase64":"content",content);atomic(folder.resolve(key+"-"+digest+".pending.json"),JSON.toJson(backup).getBytes(StandardCharsets.UTF_8));
+        JsonObject backup=row.deepCopy();backup.addProperty(publication?"contentBase64":"content",content);atomic(folder.resolve(pendingName(row)),JSON.toJson(backup).getBytes(StandardCharsets.UTF_8));
         atomic(head,JSON.toJson(row).getBytes(StandardCharsets.UTF_8));atomic(folder.resolve("catalog.pending"),UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));return row;
+    }
+    synchronized JsonObject history(int location,String key)throws Exception{
+        Path folder=directory(location).resolve(id(key)+".history");
+        JsonArray versions=new JsonArray();
+        if(Files.isDirectory(folder))try(var files=Files.list(folder)){
+            for(Path file:files.filter(p->p.getFileName().toString().endsWith(".json")).toList()){
+                versions.add(JsonParser.parseString(Files.readString(file)));
+            }
+        }
+        JsonObject result=new JsonObject();
+        result.add("versions",versions);
+        return result;
     }
     synchronized Map<String,Object> readChunk(int location,String key,String expected,int offset)throws Exception{
         if(!publication)throw new IllegalArgumentException("Archive reads require a publication library.");
         Path folder=directory(location);JsonObject row=JsonParser.parseString(Files.readString(folder.resolve(id(key)+".head.json"))).getAsJsonObject();
-        String digest=row.get("sha256").getAsString();if(!digest.equals(expected))throw new Conflict("Template changed; refresh before downloading.");
-        Path file=folder.resolve(digest+".sspub");long size=Files.size(file);
+        boolean document=row.has("kind")&&"DOCUMENTS".equals(row.get("kind").getAsString());
+        String digest=row.get("sha256").getAsString();
+        if(!digest.equals(expected)){
+            Path versions=folder.resolve(id(key)+".history");
+            if(!document||!expected.matches("[a-f0-9]{64}")||
+                    !(Files.isRegularFile(versions.resolve(expected+".available"))||Files.isRegularFile(versions.resolve(expected+".json"))))
+                throw new Conflict("File changed. Refresh before downloading.");
+            digest=expected;
+        }
+        Path file=folder.resolve(digest+(document?".docx":".sspub"));long size=Files.size(file);
         if(offset<0||offset>=size||size>publishing.PublicationFiles.MAX_BYTES)throw new IllegalArgumentException("Invalid template offset.");
         try(var input=java.nio.channels.FileChannel.open(file,StandardOpenOption.READ)){
             var bytes=java.nio.ByteBuffer.allocate((int)Math.min(524288,size-offset));input.position(offset);while(bytes.hasRemaining())if(input.read(bytes)<0)throw new java.io.IOException("Truncated template.");
@@ -145,16 +199,30 @@ public final class StudioTemplateStore {
                     byte[] bytes=Files.readAllBytes(pending);String backupId=revisionBackupId(folder,pending.getFileName().toString());
                     cloud.upload(backupId,pending);
                     Path check=Files.createTempFile(folder,".verify-",".tmp");try{if(!cloud.download(backupId,check)||!hash(bytes).equals(hash(Files.readAllBytes(check))))throw new java.io.IOException("Backup verification failed");}finally{Files.deleteIfExists(check);}
-                    JsonObject row=JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();atomic(folder.resolve(row.get("sha256").getAsString()+".backed-up"),backupId.getBytes(StandardCharsets.UTF_8));Files.deleteIfExists(pending);Files.deleteIfExists(folder.resolve("backup-error.txt"));
+                    JsonObject row=JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();atomic(folder.resolve(revisionKey(row)+".backed-up"),backupId.getBytes(StandardCharsets.UTF_8));Files.deleteIfExists(pending);Files.deleteIfExists(folder.resolve("backup-error.txt"));
                 }catch(Exception ex){atomic(folder.resolve("backup-error.txt"),"OneDrive backup pending. Check the store server's OneDrive configuration.".getBytes(StandardCharsets.UTF_8));break;}
             }}
             if(Files.exists(folder.resolve("catalog.pending"))){
                 try{
                     String catalogGeneration=Files.readString(folder.resolve("catalog.pending"));
                     JsonArray entries=new JsonArray();try(var heads=Files.list(folder)){for(Path head:heads.filter(p->p.getFileName().toString().endsWith(".head.json")).toList()){
-                        JsonObject row=JsonParser.parseString(Files.readString(head)).getAsJsonObject();if(!Files.exists(folder.resolve(row.get("sha256").getAsString()+".backed-up")))throw new java.io.IOException("Revisions still pending");
-                        String pendingName=row.get("id").getAsString()+"-"+row.get("sha256").getAsString()+".pending.json";
-                        row.addProperty("backupId",revisionBackupId(folder,pendingName));entries.add(row);
+                        JsonObject row=JsonParser.parseString(Files.readString(head)).getAsJsonObject();if(!Files.exists(folder.resolve(revisionKey(row)+".backed-up")))throw new java.io.IOException("Revisions still pending");
+                        String pendingName=pendingName(row);
+                        row.addProperty("backupId",revisionBackupId(folder,pendingName));
+                        if(row.has("kind")&&"DOCUMENTS".equals(row.get("kind").getAsString())){
+                            String key=id(row.get("id").getAsString());
+                            int location=Integer.parseInt(folder.getFileName().toString().substring(6).split("-",2)[0]);
+                            JsonArray versions=history(location,key).getAsJsonArray("versions");
+                            for(var version:versions){
+                                JsonObject old=version.getAsJsonObject();
+                                String pending=pendingName(old);
+                                if(Files.exists(folder.resolve(pending))||!Files.isRegularFile(folder.resolve(revisionKey(old)+".backed-up")))
+                                    throw new java.io.IOException("Document history backup pending");
+                                old.addProperty("backupId",revisionBackupId(folder,pending));
+                            }
+                            row.add("versions",versions);
+                        }
+                        entries.add(row);
                     }}
                     String catalogId=catalogBackupId(Integer.parseInt(folder.getFileName().toString().substring(6).split("-",2)[0]));
                     Path catalog=folder.resolve("backup-catalog.json");atomic(catalog,entries.toString().getBytes(StandardCharsets.UTF_8));cloud.upload(catalogId,catalog);

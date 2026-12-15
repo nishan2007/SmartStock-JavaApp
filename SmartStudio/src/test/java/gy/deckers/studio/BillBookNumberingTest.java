@@ -55,6 +55,21 @@ class BillBookNumberingTest {
         PublicationPreflight.requireMergeData(result);PublicationFiles.read(PublicationFiles.archive(result)).validate();
         assertEquals(before,Publication.JSON.toJson(source));
     }
+    @Test void formattedNumberValuesSurviveNumbersOnlyOutputAndArchive() throws Exception {
+        var source=new Publication();
+        var number=new Publication.Element();
+        number.text="{{number}}";
+        source.pages.get(0).objects.add(number);
+        var format=new BusinessCardSeries.Format(true,4,"Receipt number: ","-2027");
+        for(var value:format.values("1","1",2))source.mergeRows.add(Map.of("number",value));
+
+        var overlay=BillBookNumbering.numbersOnly(source,"number");
+        var restored=PublicationFiles.read(PublicationFiles.archive(overlay));
+        assertEquals("Receipt number: 0001-2027",
+                PublicationRenderer.merge(restored.pages.get(0).objects.get(0).text,restored.mergeRows.get(0)));
+        assertEquals("Receipt number: 0002-2027",restored.mergeRows.get(1).get("number"));
+        assertTrue(BillBookNumbering.templateOnly(source,"number").mergeRows.isEmpty());
+    }
     @Test void missingFieldOrIncompleteSeriesStopsOutput(){
         var p=new Publication();var e=new Publication.Element();e.text="{{page1_number}}";p.pages.get(0).objects.add(e);
         assertThrows(IllegalArgumentException.class,()->BillBookNumbering.numbersOnly(p,"number"));

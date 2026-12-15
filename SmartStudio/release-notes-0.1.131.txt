@@ -1,0 +1,2 @@
+Removes reference-photo seams from 3D wrap proofs.
+Adds frosted bottle gradients, glitter tea cup finishes, and cold and warm magic cup previews.

@@ -84,6 +84,7 @@ public class BalanceSheet extends JFrame {
     private final JPanel drawerChecksContent = new JPanel(drawerChecksLayout);
     private final DefaultTableModel cfCheckerModel = cfCheckerTableModel();
     private final JTable cfCheckerTable = new JTable(cfCheckerModel);
+    private final JTextArea draftNotes = new JTextArea(2, 20);
     private final JLabel cfExpectedLabel = metricLabel("Expected CF: $0");
     private final JLabel cfCountedLabel = metricLabel("Counted Cash: $0");
     private final JLabel cfVarianceLabel = metricLabel("Missing: $0");
@@ -93,7 +94,6 @@ public class BalanceSheet extends JFrame {
     private SwingWorker<services.BalanceSheetService.BalanceSheet, Void> sheetWorker;
     private SwingWorker<List<SubmissionOption>, Void> historyWorker;
     private SwingWorker<services.BalanceSheetService.BalanceSheet, Void> savedSheetWorker;
-    private SwingWorker<List<DrawSessionRange>, Void> drawRangeWorker;
     private List<Long> matchedDrawerSessionIds = List.of();
     private BigDecimal cfExpectedTotal = BigDecimal.ZERO;
     private boolean updatingCfChecker;
@@ -116,7 +116,8 @@ public class BalanceSheet extends JFrame {
     private void showOverseasWithdrawal(){
         if(currentSheet==null||currentSheet.submissionId()!=null){JOptionPane.showMessageDialog(this,"Refresh the current report before entering a withdrawal.");return;}
         JTextField amount=new JTextField(),reason=new JTextField();JPanel p=new JPanel(new GridLayout(2,2,8,8));p.add(new JLabel("Amount removed (GYD)"));p.add(amount);p.add(new JLabel("Payee / purpose"));p.add(reason);
-        if(draftTracker.confirm(this,p,"Withdraw overseas cash",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+        if(draftTracker.confirmEntry(this,p,"Withdraw overseas cash","OVERSEAS_WITHDRAW",
+                Map.of("amount",amount,"reason",reason),JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION)return;
         try{BigDecimal value=new BigDecimal(amount.getText().trim());String description=reason.getText().trim();if(value.signum()<=0||description.isBlank())throw new IllegalArgumentException("Enter a positive amount and purpose.");
             String fingerprint=value.toPlainString()+"|"+description;if(!fingerprint.equals(overseasWithdrawalFingerprint)){overseasWithdrawalFingerprint=fingerprint;overseasWithdrawalKey=java.util.UUID.randomUUID().toString();}
             String requestKey=overseasWithdrawalKey;overseasWithdrawalButton.setEnabled(false);
@@ -154,6 +155,7 @@ public class BalanceSheet extends JFrame {
         JButton submitButton = new JButton("Submit Balance Sheet");
         JButton matchDrawButton = new JButton("Match Draw Session");
         JButton recoverLegacyCashButton = new JButton("Recover Legacy Cash");
+        JButton currentSheetButton = new JButton("Current Balance Sheet");
         JButton openSavedButton = new JButton("Open Saved");
         JButton editSavedButton = new JButton("Edit Latest Submission");
         JButton auditButton = new JButton("Revision History");
@@ -186,6 +188,7 @@ public class BalanceSheet extends JFrame {
         savedSheetBox.setPreferredSize(new Dimension(310, 30));
         JPanel savedPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         savedPanel.setOpaque(false);
+        savedPanel.add(currentSheetButton);
         savedPanel.add(label("Previous:"));
         savedPanel.add(savedSheetBox);
         savedPanel.add(openSavedButton);
@@ -242,6 +245,18 @@ public class BalanceSheet extends JFrame {
         mainPanel.add(top, BorderLayout.NORTH);
         JPanel normalSheet=new JPanel(new BorderLayout(0,12));normalSheet.setOpaque(false);
         normalSheet.setBorder(new EmptyBorder(12,0,0,0));normalSheet.add(metrics,BorderLayout.NORTH);normalSheet.add(grid,BorderLayout.CENTER);
+        JScrollPane notesPane = new JScrollPane(draftNotes);
+        notesPane.setBorder(BorderFactory.createTitledBorder("Submission notes"));
+        draftNotes.setLineWrap(true);
+        draftNotes.setWrapStyleWord(true);
+        draftNotes.setEditable(false);
+        JPanel draftPanel = new JPanel(new BorderLayout(8, 0));
+        draftPanel.setOpaque(false);
+        JButton draftsButton = new JButton("Open drafts");
+        draftsButton.addActionListener(event -> showOpenDrafts(draftsButton));
+        draftPanel.add(notesPane, BorderLayout.CENTER);
+        draftPanel.add(draftsButton, BorderLayout.EAST);
+        normalSheet.add(draftPanel, BorderLayout.SOUTH);
         JTabbedPane sheetTabs=new JTabbedPane();
         sheetTabs.addTab("Balance Sheet",normalSheet);
         sheetTabs.addTab("Overseas Shopping",buildOverseasFundSection());
@@ -263,6 +278,10 @@ public class BalanceSheet extends JFrame {
         submitButton.addActionListener(e -> submitSheet());
         matchDrawButton.addActionListener(e -> matchDrawSessionRange(true));
         recoverLegacyCashButton.addActionListener(e -> showLegacyCashRecoveryDialog());
+        currentSheetButton.addActionListener(e -> {
+            sheetTabs.setSelectedIndex(0);
+            openCurrentDraft();
+        });
         openSavedButton.addActionListener(e -> loadSelectedSubmission());
         editSavedButton.addActionListener(e -> editSelectedSubmission());
         auditButton.addActionListener(e -> showSelectedRevisionHistory());
@@ -285,8 +304,7 @@ public class BalanceSheet extends JFrame {
         ThemeManager.applyToWindow(this);
         showLoadingState("Loading balance sheet...");
         SwingUtilities.invokeLater(() -> {
-            applyContinuingDrawSessionRange();
-            loadSheet();
+            openCurrentDraft();
             loadSubmissionHistory();
         });
     }
@@ -526,43 +544,64 @@ public class BalanceSheet extends JFrame {
     }
 
     private void loadSheet() {
+        loadSheet(false);
+    }
+
+    private void loadSheet(boolean useDefaultRange) {
         draftTracker.captureCashChecks();
-        LocalDate from = parseDate(fromField.getText().trim(), "From");
-        LocalDate to = parseDate(toField.getText().trim(), "To");
-        if (from == null || to == null) {
-            return;
-        }
-        if (to.isBefore(from)) {
-            JOptionPane.showMessageDialog(this, "To date must be on or after From date.", "Balance Sheet", JOptionPane.WARNING_MESSAGE);
-            return;
+        com.google.gson.JsonObject range = new com.google.gson.JsonObject();
+        if (!useDefaultRange) {
+            LocalDate from = parseDate(fromField.getText().trim(), "From");
+            LocalDate to = parseDate(toField.getText().trim(), "To");
+            if (from == null || to == null) {
+                return;
+            }
+            if (to.isBefore(from)) {
+                JOptionPane.showMessageDialog(this, "To date must be on or after From date.", "Balance Sheet", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            range.addProperty("from", from.toString());
+            range.addProperty("to", to.toString());
         }
 
         if (sheetWorker != null && !sheetWorker.isDone()) {
             sheetWorker.cancel(true);
         }
-        String storeZoneId = StoreTimeZoneHelper.getStoreZoneId();
+        if (savedSheetWorker != null) {
+            savedSheetWorker.cancel(true);
+            savedSheetWorker = null;
+        }
         List<Long> cashDrawerSessionIds = List.copyOf(matchedDrawerSessionIds);
+        range.add("cashDrawerSessionIds", services.LanJson.create().toJsonTree(cashDrawerSessionIds));
         showLoadingState("Loading balance sheet...");
         sheetWorker = new SwingWorker<>() {
             private com.google.gson.JsonObject workspaceResult;
             @Override
             protected services.BalanceSheetService.BalanceSheet doInBackground() throws Exception {
-                com.google.gson.JsonObject range=new com.google.gson.JsonObject();range.addProperty("from",from.toString());range.addProperty("to",to.toString());range.add("cashDrawerSessionIds",services.LanJson.create().toJsonTree(cashDrawerSessionIds));
-                com.google.gson.JsonObject workspace=BalanceSheetService.workspace("OPEN",range);workspaceResult=workspace;
-                return services.LanJson.create().fromJson(workspace.get("sheet"),services.BalanceSheetService.BalanceSheet.class);
+                workspaceResult = draftTracker.openWorkspace(range);
+                return services.LanJson.create().fromJson(workspaceResult.get("sheet"), services.BalanceSheetService.BalanceSheet.class);
             }
 
             @Override
             protected void done() {
-                if (isCancelled()) {
+                if (isCancelled() || sheetWorker != this) {
                     return;
                 }
                 try {
-                    currentSheet = get();loadedFrom=from;loadedTo=to;draftTracker.setWorkspace(workspaceResult);
+                    currentSheet = get();
+                    loadedFrom = LocalDate.parse(workspaceResult.get("from").getAsString());
+                    loadedTo = LocalDate.parse(workspaceResult.get("to").getAsString());
+                    if (useDefaultRange) {
+                        fromField.setText(loadedFrom.toString());
+                        toField.setText(loadedTo.toString());
+                    }
+                    draftTracker.pauseSharedFields();
+                    draftTracker.setWorkspace(workspaceResult);
                     renderSheet(currentSheet);
-                    draftTracker.watchCashChecks(cfCheckerTable,overseasCashChecker);
+                    draftTracker.watchSharedFields(BalanceSheet.this::readDraftFields, BalanceSheet.this::restoreDraftFields,
+                            cfCheckerTable, overseasCashChecker.countTable(), overseasCashChecker.reasonField(), draftNotes);
                     String sessionText = cashDrawerSessionIds.isEmpty() ? "" : " filtered to " + cashDrawerSessionIds.size() + " draw session(s)";
-                    statusLabel.setText("Current draft for " + from + " to " + to + sessionText);
+                    statusLabel.setText("Current draft for " + loadedFrom + " to " + loadedTo + sessionText);
                 } catch (Exception ex) {
                     JOptionPane.showMessageDialog(BalanceSheet.this, "Failed to load balance sheet: " + ex.getMessage(), "Database Error", JOptionPane.ERROR_MESSAGE);
                 }
@@ -571,7 +610,79 @@ public class BalanceSheet extends JFrame {
         sheetWorker.execute();
     }
 
+    private com.google.gson.JsonObject readDraftFields() {
+        var fields = new com.google.gson.JsonObject();
+        for (int row = 0; row < CF_DENOMINATIONS.length; row++) {
+            fields.addProperty("cf_" + CF_DENOMINATIONS[row], draftQuantity(cfCheckerTable, row));
+            fields.addProperty("overseas_" + CF_DENOMINATIONS[row], draftQuantity(overseasCashChecker.countTable(), row));
+        }
+        fields.addProperty("overseasReason", overseasCashChecker.reasonField().getText());
+        fields.addProperty("notes", draftNotes.getText());
+        return fields;
+    }
+
+    private void showOpenDrafts(JButton anchor) {
+        var menu = new javax.swing.JPopupMenu();
+        Set<String> saved = draftTracker.openDraftKinds();
+        if (saved.contains("ADD_EXPENSE") || saved.contains("Log Expense")) {
+            addDraftAction(menu, "Expense", this::showExpenseDialog);
+        }
+        if (saved.contains("ADD_PAYABLE") || saved.contains("Log Account Payable")) {
+            addDraftAction(menu, "Account payable", this::showPayableDialog);
+        }
+        if (saved.contains("ADD_OTHER_INCOME") || saved.contains("Log Other Cash Income")) {
+            addDraftAction(menu, "Other cash income", this::showOtherIncomeDialog);
+        }
+        if (saved.contains("OVERSEAS_WITHDRAW") || saved.contains("Withdraw overseas cash")) {
+            addDraftAction(menu, "Overseas cash withdrawal", this::showOverseasWithdrawal);
+        }
+        if ("ADMIN".equalsIgnoreCase(PermissionManager.getCurrentRole())
+                && (saved.contains("SET_BALANCE_BF") || saved.contains("Set Balance B/F"))) {
+            addDraftAction(menu, "Balance B/F", this::showBalanceBfDialog);
+        }
+        if (menu.getComponentCount() == 0) {
+            var empty = menu.add("No open drafts");
+            empty.setEnabled(false);
+        }
+        menu.show(anchor, 0, anchor.getHeight());
+    }
+
+    private static void addDraftAction(javax.swing.JPopupMenu menu, String label, Runnable open) {
+        menu.add(label).addActionListener(event -> open.run());
+    }
+
+    private static String draftQuantity(JTable table, int row) {
+        if (table.getEditingRow() == row && table.getEditingColumn() == 1
+                && table.getEditorComponent() instanceof javax.swing.text.JTextComponent editor) return editor.getText();
+        return java.util.Objects.toString(table.getModel().getValueAt(row, 1), "");
+    }
+
+    private void restoreDraftFields(com.google.gson.JsonObject fields) {
+        for (int row = 0; row < CF_DENOMINATIONS.length; row++) {
+            restoreDraftQuantity(cfCheckerTable, row, fields, "cf_" + CF_DENOMINATIONS[row]);
+            restoreDraftQuantity(overseasCashChecker.countTable(), row, fields, "overseas_" + CF_DENOMINATIONS[row]);
+        }
+        restoreDraftText(draftNotes, fields, "notes");
+        restoreDraftText(overseasCashChecker.reasonField(), fields, "overseasReason");
+    }
+
+    private static void restoreDraftQuantity(JTable table, int row, com.google.gson.JsonObject fields, String key) {
+        String value = fields.has(key) ? fields.get(key).getAsString() : "0";
+        if (!value.equals(draftQuantity(table, row))) table.getModel().setValueAt(value, row, 1);
+    }
+
+    private static void restoreDraftText(javax.swing.text.JTextComponent component, com.google.gson.JsonObject fields, String key) {
+        String value = fields.has(key) ? fields.get(key).getAsString() : "";
+        if (!value.equals(component.getText())) component.setText(value);
+    }
+
     private void renderSheet(services.BalanceSheetService.BalanceSheet sheet) {
+        draftNotes.setEditable(sheet.submissionId() == null);
+        cfCheckerTable.setEnabled(sheet.submissionId() == null);
+        if (sheet.submissionId() != null) {
+            resetCfChecker();
+            draftNotes.setText(sheet.notes() == null ? "" : sheet.notes());
+        }
         overseasFundModel.setRowCount(0);var fund=sheet.overseasCash();
         overseasCashChecker.display(fund,sheet.submissionId()!=null,liveRefreshing);
         overseasWithdrawalButton.setEnabled(sheet.submissionId()==null);
@@ -663,7 +774,8 @@ public class BalanceSheet extends JFrame {
         panel.add(new JLabel("Balance B/F for the period starting " + periodStart + ":"));
         panel.add(amountField);
         panel.add(new JLabel("This overrides the automatically carried-forward balance for this start date."));
-        int result = draftTracker.confirm(this, panel, "Set Balance B/F",
+        int result = draftTracker.confirmEntry(this, panel, "Set Balance B/F", "SET_BALANCE_BF",
+                Map.of("amount", amountField),
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) return;
 
@@ -696,10 +808,9 @@ public class BalanceSheet extends JFrame {
             return;
         }
 
-        JTextArea notesArea = new JTextArea(3, 28);
         int confirm = draftTracker.confirm(
                 this,
-                new JScrollPane(notesArea),
+                "Submit this balance sheet?",
                 "Submit Balance Sheet",
                 JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE
@@ -710,12 +821,13 @@ public class BalanceSheet extends JFrame {
 
         try {
             String storeZoneId = StoreTimeZoneHelper.getStoreZoneId();
-            String notes = notesArea.getText();
+            draftTracker.captureCashChecks();
+            String notes = draftNotes.getText();
             List<Long> drawerSessionIds = List.copyOf(matchedDrawerSessionIds);
             if(currentSheet==null||currentSheet.submissionId()!=null||!from.equals(loadedFrom)||!to.equals(loadedTo))throw new IllegalArgumentException("Refresh the selected Balance Sheet dates before verifying overseas cash.");
             com.google.gson.JsonObject overseasCheck=overseasCashChecker.submission();
             SubmissionResult submitted = ResponsiveTask.await(this, "Submitting balance sheet...", () -> {
-                draftTracker.prepareMutation();long submissionId = BalanceSheetService.submitBalanceSheet(
+                draftTracker.prepareSheetSubmission();long submissionId = BalanceSheetService.submitBalanceSheet(
                         from, to, storeZoneId, notes, drawerSessionIds,overseasCheck);
                 services.EmailOutboxService.QueueResult emailResult;
                 try {
@@ -728,7 +840,7 @@ public class BalanceSheet extends JFrame {
             });
             if (submitted == null) return;
             loadSubmissionHistory();
-            startNextDraft(to);
+            openCurrentDraft();
             services.EmailOutboxService.QueueResult emailResult = submitted.emailResult();
             String message = emailResult.queued()
                     ? "Balance sheet submitted and the email copy was queued.\n\nA new draft has been started with the submitted CF as its Balance BF."
@@ -742,15 +854,10 @@ public class BalanceSheet extends JFrame {
     private record SubmissionResult(long submissionId,
                                     services.EmailOutboxService.QueueResult emailResult) { }
 
-    private void startNextDraft(LocalDate submittedPeriodEnd) {
-        LocalDate nextStart = submittedPeriodEnd.plusDays(1);
-        LocalDate nextEnd = StoreTimeZoneHelper.today();
-        if (nextEnd.isBefore(nextStart)) nextEnd = nextStart;
+    private void openCurrentDraft() {
         currentSheet = null;
         matchedDrawerSessionIds = List.of();
-        fromField.setText(nextStart.toString());
-        toField.setText(nextEnd.toString());
-        loadSheet();
+        loadSheet(true);
     }
 
     private void loadSubmissionHistory() {
@@ -790,6 +897,10 @@ public class BalanceSheet extends JFrame {
     }
 
     private void loadSubmissionById(long submissionId) {
+        if (sheetWorker != null) {
+            sheetWorker.cancel(true);
+            sheetWorker = null;
+        }
         if (savedSheetWorker != null && !savedSheetWorker.isDone()) {
             savedSheetWorker.cancel(true);
         }
@@ -802,11 +913,13 @@ public class BalanceSheet extends JFrame {
 
             @Override
             protected void done() {
-                if (isCancelled()) {
+                if (isCancelled() || savedSheetWorker != this) {
                     return;
                 }
                 try {
-                    currentSheet = get();
+                    var submission = get();
+                    draftTracker.pauseSharedFields();
+                    currentSheet = submission;
                     matchedDrawerSessionIds = List.of();
                     fromField.setText(currentSheet.periodStart().toString());
                     toField.setText(currentSheet.periodEnd().toString());
@@ -887,44 +1000,6 @@ public class BalanceSheet extends JFrame {
     private static BigDecimal decimalValue(Object v){return v instanceof BigDecimal b?b:new BigDecimal(textValue(v).replace(",","").replace("$",""));}
     private static String textValue(Object v){return v==null?"":v.toString().trim();}
     private record RevisionSave(EditResult edit,services.EmailOutboxService.QueueResult email){}
-
-    private void applyContinuingDrawSessionRange() {
-        LocalDate selectedDate = parseDate(fromField.getText().trim(), "From");
-        if (selectedDate == null) {
-            return;
-        }
-        String storeZoneId = StoreTimeZoneHelper.getStoreZoneId();
-        if (drawRangeWorker != null && !drawRangeWorker.isDone()) {
-            drawRangeWorker.cancel(true);
-        }
-        drawRangeWorker = new SwingWorker<>() {
-            @Override
-            protected List<DrawSessionRange> doInBackground() throws Exception {
-                return BalanceSheetService.findDrawSessionRanges(storeZoneId, selectedDate, selectedDate);
-            }
-
-            @Override
-            protected void done() {
-                if (isCancelled()) {
-                    return;
-                }
-                try {
-                    List<DrawSessionRange> ranges = get();
-                    DrawSessionSelection selection = summarizeRanges(ranges);
-                    if (selection != null && !selection.from().equals(selection.to())) {
-                        matchedDrawerSessionIds = selection.sessionIds();
-                        fromField.setText(selection.from().toString());
-                        toField.setText(selection.to().toString());
-                        statusLabel.setText("Matched continuing draw sessions: " + selection.label());
-                        loadSheet();
-                    }
-                } catch (Exception ex) {
-                    System.err.println("Failed to check continuing draw session: " + ex.getMessage());
-                }
-            }
-        };
-        drawRangeWorker.execute();
-    }
 
     private void matchDrawSessionRange(boolean showMessage) {
         LocalDate selectedDate = parseDate(fromField.getText().trim(), "From");
@@ -1023,7 +1098,10 @@ public class BalanceSheet extends JFrame {
         addRow(panel, gbc, 6, "Reference:", referenceField);
         addRow(panel, gbc, 7, "Description:", new JScrollPane(descriptionArea));
 
-        int result = draftTracker.confirm(this, panel, "Log Expense", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        int result = draftTracker.confirmEntry(this, panel, "Log Expense", "ADD_EXPENSE",
+                Map.of("date", dateField, "category", categoryField, "payee", payeeField, "amount", amountField,
+                        "status", statusBox, "method", methodBox, "reference", referenceField, "description", descriptionArea),
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) {
             return;
         }
@@ -1084,7 +1162,9 @@ public class BalanceSheet extends JFrame {
         addRow(panel, gbc, 4, "Description:", new JScrollPane(descriptionArea));
         addRow(panel, gbc, 5, "Payment method:", new JLabel("Cash"));
 
-        int result = draftTracker.confirm(this, panel, "Log Other Cash Income",
+        int result = draftTracker.confirmEntry(this, panel, "Log Other Cash Income", "ADD_OTHER_INCOME",
+                Map.of("date", dateField, "source", sourceField, "amount", amountField, "reference", referenceField,
+                        "description", descriptionArea),
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) return;
 
@@ -1168,7 +1248,9 @@ public class BalanceSheet extends JFrame {
         addRow(panel, gbc, 2, "Amount:", amountField);
         addRow(panel, gbc, 3, "Description:", new JScrollPane(descriptionArea));
 
-        int result = draftTracker.confirm(this, panel, "Log Account Payable", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        int result = draftTracker.confirmEntry(this, panel, "Log Account Payable", "ADD_PAYABLE",
+                Map.of("date", dateField, "payee", vendorSelector, "amount", amountField, "description", descriptionArea),
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (result != JOptionPane.OK_OPTION) {
             return;
         }

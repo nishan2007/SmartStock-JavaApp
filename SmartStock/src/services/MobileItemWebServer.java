@@ -84,7 +84,12 @@ public final class MobileItemWebServer implements AutoCloseable {
 
     private void ui(HttpExchange x) {
         try {
-            requireLan(x); if(MobileDeviceService.handle(x,"/mobile-management/","https://"+host+":"+UI_PORT,(exchange,c)->{
+            requireLan(x);
+            if("/mobile-management/network-location".equals(x.getRequestURI().getPath())){
+                networkLocation(x);
+                return;
+            }
+            if(MobileDeviceService.handle(x,"/mobile-management/","https://"+host+":"+UI_PORT,(exchange,c,company)->{
                 Session s=requireSession(exchange,false);
                 return new DeckersWorkspace.User(s.userId,owner.mobileDisplayName(c,s.userId,s.locationId),Set.copyOf(owner.mobilePermissions(s.userId)));
             }))return; String path=x.getRequestURI().getPath();
@@ -106,6 +111,28 @@ public final class MobileItemWebServer implements AutoCloseable {
             }
         }catch(Exception e){quietError(x,e);}
         finally{x.close();}
+    }
+
+    private void networkLocation(HttpExchange x) throws Exception {
+        String origin=x.getRequestHeaders().getFirst("Origin");
+        Integer storeId=DatabaseConfig.load().locationId();
+        if(!DeckersWorkspace.storeWorkspaceOrigin(origin))
+            throw new WebError(403,"ORIGIN_DENIED","This web origin is not allowed.");
+        if(storeId==null||storeId<=0||!host.equals("store-"+storeId+"-lan.deckers.gy")
+                ||ServerRoleGuard.state()!=ServerRoleGuard.State.PRIMARY)
+            throw new WebError(404,"STORE_UNAVAILABLE","A managed store listener is unavailable.");
+        Headers headers=x.getResponseHeaders();
+        headers.set("Cache-Control","no-store");
+        headers.set("Access-Control-Allow-Origin",origin);
+        headers.set("Access-Control-Allow-Methods","GET");
+        headers.set("Access-Control-Allow-Private-Network","true");
+        headers.set("Vary","Origin");
+        if("OPTIONS".equals(x.getRequestMethod())){
+            x.sendResponseHeaders(204,-1);
+            return;
+        }
+        if(!"GET".equals(x.getRequestMethod()))throw new WebError(405,"METHOD_NOT_ALLOWED","GET is required.");
+        sendJson(x,200,Map.of("storeId",storeId));
     }
 
     private void api(HttpExchange x) {
@@ -144,6 +171,7 @@ public final class MobileItemWebServer implements AutoCloseable {
                 case "/orders/details"->ordersDetails(requireSession(x,false),body);
                 case "/orders/lookup"->ordersLookup(requireSession(x,false),body);
                 case "/orders/assign"->ordersAssign(x,requireSession(x,true),body);
+                case "/orders/cross-store"->ordersCrossStore(requireSession(x,true),body);
                 case "/custom/state"->customState(requireSession(x,false));
                 case "/custom/save"->customSave(x,requireSession(x,true),body);
                 case "/barcodes/generate"->barcode(requireSession(x,true));
@@ -181,11 +209,11 @@ public final class MobileItemWebServer implements AutoCloseable {
         finally{x.close();}
     }
 
-    static Object executeWorkspace(HttpExchange x,UUID parent,int userId,String route,JsonObject body)throws Exception {
+    static Object executeWorkspace(HttpExchange x,UUID parent,int userId,String route,JsonObject body,CompanyDeviceApproval company)throws Exception {
         MobileItemWebServer app=active;
         if(app==null)throw new MobileDeviceService.Denied(409,"WEB_STOPPED","Start Mobile Items on the store server.");
         try {
-            Browser browser=app.requireBrowser(x);
+            Browser browser=app.requireBrowser(x,company);
             int location=java.util.Objects.requireNonNull(DatabaseConfig.load().locationId(),"Store is not configured");
             Session session=new Session(parent,browser.id,userId,location);
             try(Connection connection=DB.getConnection()){app.owner.mobileDisplayName(connection,userId,location);}
@@ -213,6 +241,7 @@ public final class MobileItemWebServer implements AutoCloseable {
                 case "/orders/details"->ordersDetails(s,body);
                 case "/orders/lookup"->ordersLookup(s,body);
                 case "/orders/assign"->ordersAssign(x,s,body);
+                case "/orders/cross-store"->ordersCrossStore(s,body);
                 case "/custom/state"->customState(s);
                 case "/custom/save"->customSave(x,s,body);
                 case "/barcodes/generate"->barcode(s);
@@ -446,7 +475,7 @@ public final class MobileItemWebServer implements AutoCloseable {
             if("DELIVERED".equals(optional(b,"view")))return Map.of("orders",LanOrdersDashboardService.delivered(c,s.locationId,"ALL".equals(optional(b,"range"))));
             java.time.ZoneId zone=java.time.ZoneId.systemDefault();
             try(var p=c.prepareStatement("SELECT timezone FROM locations WHERE location_id=?")){p.setInt(1,s.locationId);try(var r=p.executeQuery()){if(r.next()&&r.getString(1)!=null)zone=java.time.ZoneId.of(r.getString(1));}}
-            return Map.of("dashboard",LanOrdersDashboardService.load(c,s.locationId,zone),"employees",ServerCustomOrderDataService.listActiveEmployees(c,s.locationId),"branding",OrdersWebBranding.load(s.locationId));
+            return OrdersWebService.dashboard(c,s.locationId,zone,Set.copyOf(owner.mobilePermissions(s.userId)));
         }
     }
     private long requireWebCustomOrder(Connection c,Session s,JsonObject b)throws Exception{
@@ -458,8 +487,7 @@ public final class MobileItemWebServer implements AutoCloseable {
     private Object ordersLookup(Session s,JsonObject b)throws Exception{
         owner.requireMobileAny(s.userId,"ORDERS_MANAGER_DASHBOARD","MANAGE_CUSTOM_ORDERS");
         try(Connection c=DB.getConnection()){
-            var row=OrdersWebLookupService.lookup(c,s.locationId,optional(b,"barcode"));
-            return row==null?Map.of("found",false):Map.of("found",true,"order",row);
+            return OrdersWebService.lookup(c,s.locationId,optional(b,"barcode"));
         }
     }
     private Object ordersDetails(Session s,JsonObject b)throws Exception{
@@ -475,8 +503,31 @@ public final class MobileItemWebServer implements AutoCloseable {
             return Map.of("saved",true);
         });
     }
+    private Object ordersCrossStore(Session s,JsonObject body)throws Exception{
+        try(Connection c=DB.getConnection()){
+            c.setAutoCommit(false);
+            try{
+                var result=OrdersWebService.crossStore(c,s.userId,owner.mobileDisplayName(c,s.userId,s.locationId),
+                        Set.copyOf(owner.mobilePermissions(s.userId)),s.browserId,s.locationId,body);
+                c.commit();
+                return result;
+            }catch(EmployeeWebServer.WebError failure){
+                c.rollback();
+                throw new WebError(failure.status,failure.code,failure.getMessage());
+            }catch(Exception failure){c.rollback();throw failure;}
+        }
+    }
     private Object customState(Session s)throws Exception{owner.requireMobileCustomPermission(s.userId);try(Connection c=DB.getConnection()){return Map.of("state",LanCustomOrderCatalogAdminService.load(c,s.locationId));}}
-    private Object customSave(HttpExchange x,Session s,JsonObject b)throws Exception{owner.requireMobileCustomPermission(s.userId);return idempotent(x,s,b,"custom."+text(b,"action",40),c->Map.of("recordId",LanCustomOrderCatalogAdminService.mutate(c,text(b,"action",40),b,s.locationId)));}
+    private Object customSave(HttpExchange x,Session s,JsonObject b)throws Exception {
+        owner.requireMobileCustomPermission(s.userId);
+        String action=text(b,"action",40);
+        try {
+            return idempotent(x,s,b,"custom."+action,c->
+                    Map.of("recordId",LanCustomOrderCatalogAdminService.mutate(c,action,b,s.locationId)));
+        } catch (LanCustomOrderCatalogAdminService.ItemNameConflict e) {
+            throw new WebError(409,"CUSTOM_ITEM_NAME_EXISTS",e.getMessage());
+        }
+    }
     private void requireSpoilPermission(Session s,String... keys)throws Exception{
         var current=owner.mobilePermissions(s.userId);for(String key:keys)if(current.contains(key))return;
         throw new WebError(403,"PERMISSION_DENIED","You do not have permission for this spoil action.");
@@ -788,9 +839,14 @@ public final class MobileItemWebServer implements AutoCloseable {
     private Object idempotent(HttpExchange x,Session s,JsonObject b,String op,Work work)throws Exception{String key=x.getRequestHeaders().getFirst("Idempotency-Key");if(key==null||key.isBlank()||key.length()>160)throw new WebError(400,"IDEMPOTENCY_REQUIRED","A valid idempotency key is required.");String hash=LanSecurity.sha256(GSON.toJson(b));try(Connection c=DB.getConnection()){c.setAutoCommit(false);try{try(PreparedStatement lock=c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){lock.setString(1,s.browserId+":"+key);lock.execute();}try(PreparedStatement p=c.prepareStatement("SELECT operation_key,request_hash,response_json::text FROM mobile_item_web_idempotency WHERE browser_id=? AND idempotency_key=?")){p.setObject(1,s.browserId);p.setString(2,key);try(ResultSet r=p.executeQuery()){if(r.next()){if(!op.equals(r.getString(1))||!hash.equals(r.getString(2)))throw new WebError(409,"IDEMPOTENCY_CONFLICT","That save key was already used for different data.");Object prior=GSON.fromJson(r.getString(3),Object.class);c.commit();return prior;}}}Object value=work.run(c);try(PreparedStatement p=c.prepareStatement("INSERT INTO mobile_item_web_idempotency(browser_id,idempotency_key,operation_key,request_hash,response_json) VALUES(?,?,?,?,?::jsonb)")){p.setObject(1,s.browserId);p.setString(2,key);p.setString(3,op);p.setString(4,hash);p.setString(5,GSON.toJson(value));p.executeUpdate();}c.commit();return value;}catch(Exception e){c.rollback();throw e;}finally{c.setAutoCommit(true);}}}
 
     private Browser requireBrowser(HttpExchange x)throws Exception {
+        return requireBrowser(x,null);
+    }
+
+    private Browser requireBrowser(HttpExchange x,CompanyDeviceApproval company)throws Exception {
         String token=MobileDeviceService.credential(x);
         try(Connection c=DB.getConnection()) {
-            MobileDeviceService.requireAny(c,token,MobileDeviceService.mobileApps());
+            if(company==null)MobileDeviceService.requireAny(c,token,MobileDeviceService.mobileApps());
+            else company.requireAny(MobileDeviceService.mobileApps());
             try(var p=c.prepareStatement("INSERT INTO mobile_item_web_browsers(generation,credential_hash) SELECT generation,? FROM mobile_item_web_runtime WHERE runtime_id=1 AND enabled ON CONFLICT(credential_hash) DO UPDATE SET generation=EXCLUDED.generation,revoked_at=NULL RETURNING browser_id")) {
                 p.setString(1,LanSecurity.sha256(token));try(var r=p.executeQuery()){if(!r.next())throw new WebError(409,"WEB_STOPPED","The mobile app is stopped.");return new Browser((UUID)r.getObject(1));}
             }
@@ -846,7 +902,7 @@ public final class MobileItemWebServer implements AutoCloseable {
     private static String optional(JsonObject b,String key){return b!=null&&b.has(key)&&!b.get(key).isJsonNull()?b.get(key).getAsString():"";}
     private static void sendJson(HttpExchange x,int status,Object value)throws Exception{byte[] bytes=GSON.toJson(value).getBytes(StandardCharsets.UTF_8);x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");security(x.getResponseHeaders());x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);}
     private static void sendText(HttpExchange x,int status,String type,String value)throws Exception{byte[] bytes=value.getBytes(StandardCharsets.UTF_8);x.getResponseHeaders().set("Content-Type",type);x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);}
-    private static void quietError(HttpExchange x,Exception e){try{sendText(x,500,"text/plain; charset=utf-8",safe(e));}catch(Exception ignored){}}
+    private static void quietError(HttpExchange x,Exception e){try{sendText(x,e instanceof WebError denied?denied.status:500,"text/plain; charset=utf-8",safe(e));}catch(Exception ignored){}}
     private static String safe(Throwable e){return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
 
     public void close(){if(active==this)active=null;ui.stop(1);api.stop(1);executor.shutdownNow();}

@@ -54,6 +54,29 @@ class SalesTaskWorkspaceTest {
             view.goTo(3);assertEquals(1,view.currentStep(),"Pickup is locked before final pricing");
         });
     }
+    @Test void viewOnlyAndPickupRolesCannotEditWorkOrTakeAnUnpaidBalance() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var viewer = new SalesTaskWorkspace(new Actions(), java.util.Set.of("VIEW_SALES_TASKS", "MAKE_SALE"));
+            viewer.setOptions(options(), ZONE);
+            viewer.showTask(detail());
+            assertFalse(viewer.save.isEnabled());
+            assertFalse(viewer.primary.isEnabled());
+            assertFalse(viewer.items.isCellEditable(0, 2));
+
+            var collector = new SalesTaskWorkspace(new Actions(), java.util.Set.of("VIEW_SALES_TASKS", "SALES_TASK_COLLECT"));
+            collector.setOptions(options(), ZONE);
+            var task = detail();
+            task.getAsJsonObject("task").addProperty("status", "COMPLETED");
+            task.getAsJsonObject("task").addProperty("billing_status", "FINALIZED");
+            task.getAsJsonObject("task").addProperty("final_total", 2000);
+            collector.showTask(task);
+            assertFalse(collector.primary.isEnabled());
+            task.addProperty("paid", 2000);
+            collector.showTask(task);
+            assertTrue(collector.primary.isEnabled());
+        });
+    }
+
     @Test void completedAndFinalizedWorkUseTheCorrectNextStepAndReadOnlyBill()throws Exception {
         SwingUtilities.invokeAndWait(()->{
             var view=new SalesTaskWorkspace(new Actions());view.setOptions(options(),ZONE);var detail=detail();detail.getAsJsonObject("task").addProperty("status","COMPLETED");view.showTask(detail);

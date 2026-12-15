@@ -32,6 +32,26 @@ class SmartDriveTemplatePickerTest {
             assertThrows(IOException.class,()->SmartDriveTemplatePicker.entries(catalog(invalid),"BADGE"));
         }
     }
+    @Test void sublimationUsesTheCurrentAuthorizedStoreFolderAndOpensItsPublication()throws Exception {
+        var data=new JsonObject();
+        data.addProperty("enabled",true);
+        data.addProperty("networkRoot","\\\\DECKERSDRIVE\\DeckersDrive");
+        assertThrows(IOException.class,()->SmartDriveTemplatePicker.sublimationDestination(data));
+        data.addProperty("writeStoreId","1\\..\\2");
+        assertThrows(IOException.class,()->SmartDriveTemplatePicker.sublimationDestination(data));
+        data.addProperty("writeStoreId",1);
+        var destination=SmartDriveTemplatePicker.sublimationDestination(data);
+        assertEquals("1",destination.store());
+        assertEquals(Path.of("\\\\DECKERSDRIVE\\DeckersDrive").resolve("1").resolve("Studio Jobs").resolve("SUBLIMATION"),destination.folder());
+
+        String path="\\\\DECKERSDRIVE\\DeckersDrive\\1\\Studio Jobs\\SUBLIMATION\\Bottle.sspub";
+        var catalog=catalog(path);
+        catalog.getAsJsonArray("templates").get(0).getAsJsonObject().addProperty("kind","SUBLIMATION");
+        var entries=SmartDriveTemplatePicker.entries(catalog,"SUBLIMATION");
+        assertEquals(Path.of(path),entries.get(0).file());
+        assertEquals("SUBLIMATION",entries.get(0).identity().kind);
+        assertThrows(IOException.class,()->SmartDriveTemplatePicker.entries(catalog,"BUSINESS_CARDS"));
+    }
     @Test void cutoverStopsLegacyDownloadsAndAutomaticMigration()throws Exception {
         JsonObject response=new JsonObject();response.addProperty("smartDrive",true);
         var badges=new SharedBadgeLibrary(root.resolve("badges"),request->{assertEquals("LIST",request.get("action").getAsString());return response;});

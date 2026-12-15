@@ -17,14 +17,19 @@ public final class CustomerChargeAuthorizationDialog {
     private CustomerChargeAuthorizationDialog(){}
 
     public static LanApiClient.ChargeAuthorization capture(Component parent,String accountName){
-        return capture(parent, accountName, null);
+        return capture(parent, accountName, null, null);
     }
 
     public static LanApiClient.ChargeAuthorization captureExpense(Component parent, String accountName, String employee) {
-        return capture(parent, accountName, employee);
+        return capture(parent, accountName, employee, null);
     }
 
-    private static LanApiClient.ChargeAuthorization capture(Component parent, String accountName, String employee) {
+    public static LanApiClient.ChargeAuthorization captureExpense(Component parent, String accountName, String employee,
+                                                                  java.math.BigDecimal amount) {
+        return capture(parent, accountName, employee, utils.CurrencyFormatter.format(amount));
+    }
+
+    private static LanApiClient.ChargeAuthorization capture(Component parent, String accountName, String employee, String expenseAmount) {
         JTextField name=new JTextField(32);JCheckBox unsigned=new JCheckBox("Unable to capture signature");
         JTextArea reason=new JTextArea(3,32);reason.setLineWrap(true);reason.setWrapStyleWord(true);reason.setEnabled(false);
         Pad pad=new Pad();JButton clear=new JButton("Clear"),redo=new JButton("Redo");
@@ -45,7 +50,8 @@ public final class CustomerChargeAuthorizationDialog {
         heading.add(representative,BorderLayout.CENTER);
         String instruction = employee == null
                 ? "Sign in the large white area below. Watch the screen while using the pen pad."
-                : employee + ", sign below to record this expense at the store's ledger value.";
+                : employee + ", sign below to record " + (expenseAmount == null
+                        ? "this expense at the store's ledger value." : expenseAmount + " as a store expense.");
         heading.add(new JLabel(instruction),BorderLayout.SOUTH);
         panel.add(heading,BorderLayout.NORTH);panel.add(pad,BorderLayout.CENTER);
         JPanel footer=new JPanel(new BorderLayout(0,4));footer.add(buttons,BorderLayout.NORTH);footer.add(tabletStatus,BorderLayout.CENTER);

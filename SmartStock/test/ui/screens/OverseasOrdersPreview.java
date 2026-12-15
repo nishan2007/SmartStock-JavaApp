@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 public final class OverseasOrdersPreview {
     static JsonObject sample() {
         return JsonParser.parseString("""
-            {"permissions":["OVERSEAS_ORDERS_VIEW","OVERSEAS_ORDERS_QUOTE","OVERSEAS_ORDERS_PAYMENT","OVERSEAS_ORDERS_SHIP","OVERSEAS_ORDERS_COLLECT","OVERSEAS_ORDERS_ADJUST"],
+            {"permissions":["OVERSEAS_ORDERS_VIEW","OVERSEAS_ORDERS_QUOTE","OVERSEAS_ORDERS_ISSUE","OVERSEAS_ORDERS_REFUND","OVERSEAS_ORDERS_PAYMENT","OVERSEAS_ORDERS_SHIP","OVERSEAS_ORDERS_COLLECT","OVERSEAS_ORDERS_ADJUST"],
              "order":{"overseas_order_id":"00000000-0000-0000-0000-000000000001","custom_order_id":241,"customer_id":1,"customer_name":"SAYRESH","customer_phone":"+592 600 1234","store_name":"Skeldon","expected_date":"","notes":"","shipping":0.00,"total":40000.00,"paid":20000.00,"balance":20000.00,"state":"ISSUED","number":"OS-1-241","revision":3,
              "lines":[
                {"line_id":"00000000-0000-0000-0000-000000000002","description":"Indian wear sari","seller":"Amazon","product_url":"https://www.amazon.com/","options":"Red","quantity":1,"unit_price":11500.00,"usd_cost":null,"exchange_rate":null,"screenshot":"","purchased":0,"shipped":0,"arrived":0,"collected":0,"tracking":"PROCESSING"},

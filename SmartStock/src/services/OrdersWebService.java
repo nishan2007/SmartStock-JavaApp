@@ -32,14 +32,12 @@ final class OrdersWebService {
                 zone=r.getString(1)==null||r.getString(1).isBlank()?ZoneId.of("America/Guyana"):ZoneId.of(r.getString(1));
             }
         }
-        if(action.equals("lookup")) {
-            var row=OrdersWebLookupService.lookup(c,location,body.has("barcode")?body.get("barcode").getAsString():null);
-            return row==null?Map.of("found",false):Map.of("found",true,"order",row);
-        }
+        if (action.equals("cross-store")) return crossStore(c,user,name,permissions,browser,location,body);
+        if (action.equals("lookup")) return lookup(c,location,body.has("barcode")?body.get("barcode").getAsString():null);
         if(action.equals("dashboard")) {
             if(body.has("view")&&"DELIVERED".equals(body.get("view").getAsString()))
                 return Map.of("orders",LanOrdersDashboardService.delivered(c,location,body.has("range")&&"ALL".equals(body.get("range").getAsString())));
-            return Map.of("dashboard",LanOrdersDashboardService.load(c,location,zone),"employees",ServerCustomOrderDataService.listActiveEmployees(c,location),"branding",OrdersWebBranding.load(location));
+            return dashboard(c,location,zone,permissions);
         }
         if(!action.equals("details")&&!action.equals("assign"))throw new IllegalArgumentException("Unknown orders action.");
         if(action.equals("assign")&&!canEdit(permissions))throw new SecurityException("Your account cannot change order assignments or statuses.");
@@ -52,5 +50,60 @@ final class OrdersWebService {
         String status=body.get("status").getAsString();
         LanOrdersDashboardService.assign(c,id,employee,status,user,name,browser,"Orders web app",location);
         return Map.of("saved",true);
+    }
+
+    static Object crossStore(Connection c,int user,String name,Set<String> permissions,UUID browser,
+                             int location,JsonObject body)throws Exception {
+        if(!canView(permissions))throw new SecurityException("Your account does not have orders dashboard access.");
+        String operation=body.get("operation").getAsString();
+        return switch(operation) {
+            case "LIST" -> Map.of("orders", CrossStoreOrderViews.rows(c,location,null),
+                    "stores", canEdit(permissions)?CrossStoreOrders.stores(c,location):java.util.List.of(),
+                    "localStoreId",location);
+            case "DETAILS" -> CrossStoreOrderViews.details(c,location,body.get("originStoreId").getAsInt(),
+                    body.get("orderId").getAsLong());
+            case "FILE" -> CrossStoreOrders.file(c,location,body.get("originStoreId").getAsInt(),body);
+            case "OPTIONS" -> {
+                if(!canEdit(permissions))throw new SecurityException("Your account cannot assign orders to stores.");
+                int origin=body.has("originStoreId")?body.get("originStoreId").getAsInt():location;
+                yield CrossStoreOrders.stockOptions(c,location,origin,body.get("orderId").getAsLong());
+            }
+            case "ASSIGN" -> {
+                if(!canEdit(permissions))throw new SecurityException("Your account cannot assign orders to stores.");
+                int origin=body.has("originStoreId")?body.get("originStoreId").getAsInt():location;
+                yield CrossStoreOrders.assignStock(c,location,origin,body.get("assignedStoreId").getAsInt(),
+                        body.get("orderId").getAsLong(),user,name,browser,"Orders web app",
+                        body.has("stockSources")?body.getAsJsonObject("stockSources"):new JsonObject());
+            }
+            case "DELIVER" -> {
+                if(!canDeliver(permissions))throw new SecurityException("Your account cannot record order delivery.");
+                CrossStoreOrders.deliver(c,location,body.get("originStoreId").getAsInt(),body,
+                        user,name,browser,"Orders web app");
+                yield Map.of("saved",true);
+            }
+            default -> throw new IllegalArgumentException("Unknown cross-store orders action.");
+        };
+    }
+
+    static Map<String,Object> dashboard(Connection c,int location,ZoneId zone,Set<String> permissions)throws Exception {
+        return Map.of("dashboard",LanOrdersDashboardService.load(c,location,zone),
+                "employees",ServerCustomOrderDataService.listActiveEmployees(c,location),
+                "branding",OrdersWebBranding.load(location),
+                "sharedOrders",CrossStoreOrderViews.rows(c,location,null),
+                "orderStores",canEdit(permissions)?CrossStoreOrders.stores(c,location):java.util.List.of(),
+                "localStoreId",location);
+    }
+
+    static Object lookup(Connection c,int location,String barcode)throws Exception {
+        var row=OrdersWebLookupService.lookup(c,location,barcode);
+        var shared=CrossStoreOrderViews.rows(c,location,barcode.trim());
+        if(shared.size()>1 || (row!=null && shared.stream().anyMatch(order->order.originStoreId()!=location)))
+            throw CrossStoreOrders.rejected("More than one store has this order number. Search Orders and select the store.");
+        if(!shared.isEmpty())return Map.of("found",true,"order",shared.get(0));
+        return row==null?Map.of("found",false):Map.of("found",true,"order",row);
+    }
+
+    static boolean canDeliver(Set<String> permissions) {
+        return permissions.contains("CUSTOM_ORDER_LINE_DELIVERY") || permissions.contains("CUSTOM_ORDER_OVERRIDES");
     }
 }

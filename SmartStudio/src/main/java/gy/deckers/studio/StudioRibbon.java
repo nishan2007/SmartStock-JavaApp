@@ -100,7 +100,7 @@ final class StudioRibbon extends JPanel {
     }
 
     private void openSelected(){
-        if(tabs.getSelectedComponent() instanceof RibbonPage p&&p.tab.equals("File"))return;
+        if(fileSelection!=null&&tabs.getSelectedComponent() instanceof RibbonPage p&&p.tab.equals("File"))return;
         if(tabs.getSelectedComponent() instanceof RibbonPage selected&&selected.editor!=null){
             applyCollapsed(false);return;
         }
@@ -420,7 +420,7 @@ final class StudioRibbon extends JPanel {
         void setCollapsed(boolean value) { collapsed = value; revalidate(); }
         private static final int GROUP_HEIGHT=124;
         int bodyHeight(int width){
-            if(tab.equals("File"))return 0;
+            if(tab.equals("File")&&groups.isEmpty())return 0;
             if(editor!=null&&editor.getLayout() instanceof StudioRibbonBands bands){
                 editor.setSize(Math.max(240,width-8),editor.getHeight());
                 return bands.height(editor);
@@ -445,6 +445,8 @@ final class StudioRibbon extends JPanel {
             while (list.stream().mapToInt(Group::wantedWidth).sum() > available) {
                 Group largest = null;
                 for (Group g : list) if (!g.compact && !g.title.equals("History") && !g.title.equals("Insert") && !g.title.equals("Template")
+                        && !(available>=1120&&g.body.getComponentCount()==1&&g.body.getComponent(0) instanceof JComponent c
+                                &&Boolean.TRUE.equals(c.getClientProperty("studio.ribbon.keepInline")))
                         && !(tab.equals("Insert")&&(g.title.equals("Codes")||g.title.equals("Text")))
                         && g.wantedWidth()>g.compactWidth() && (largest == null || g.wantedWidth() > largest.wantedWidth())) largest = g;
                 if (largest == null) break;
@@ -469,7 +471,6 @@ final class StudioRibbon extends JPanel {
             result.setLayout(new BoxLayout(result,BoxLayout.Y_AXIS));
             List<Group> ordered=new ArrayList<>(groups.values());ordered.sort(java.util.Comparator.comparingInt(g->order(g.title)));
             for(Group g:ordered){
-                if(!g.isVisible())continue;
                 if(!g.isVisible())continue;
                 JPanel row=DeckersSwing.panel();row.setLayout(new WrapLayout());
                 JLabel caption=new JLabel(g.title);caption.setFont(new Font(Font.SANS_SERIF,Font.BOLD,16));row.add(caption);
@@ -511,7 +512,7 @@ final class StudioRibbon extends JPanel {
                     BorderFactory.createEmptyBorder(8, 6, 6, 6)));
             body.setLayout(new FlowLayout(FlowLayout.LEFT, 5, 2));
             body.setBackground(StudioVisuals.SURFACE);
-            opener = button(title + "…", () -> showTask(this, title, dialogBody()));
+            opener = button(title + "…", this::open);
             StudioVisuals.ribbonButton(opener);
             JLabel label = new JLabel(title);
             label.setText(title.toUpperCase(java.util.Locale.ROOT));
@@ -525,6 +526,24 @@ final class StudioRibbon extends JPanel {
                 body.setBorder(BorderFactory.createLineBorder(StudioVisuals.BORDER,1,true));
             }else add(label, BorderLayout.NORTH);
             add(body);
+        }
+        private void open(){
+            if(!title.equals("Arrange")){
+                showTask(this,title,dialogBody());
+                return;
+            }
+            // Keep the canvas active and its selection intact while choosing an arrangement.
+            JPopupMenu menu=new JPopupMenu();
+            for(Component control:body.getComponents()){
+                if(control instanceof AbstractButton source){
+                    JMenuItem item=new JMenuItem(source.getText(),StudioVisuals.commandIcon(source,16));
+                    item.setEnabled(source.isEnabled());
+                    item.setToolTipText(source.getToolTipText());
+                    item.addActionListener(e->source.doClick(0));
+                    menu.add(item);
+                }
+            }
+            menu.show(opener,0,opener.getHeight());
         }
         void addControl(Component c) {
             if(title.equals("Arrange")&&c instanceof AbstractButton b){String name=b.getText();if(name.contains("Forward")||name.contains("Backward")||name.contains("forward")||name.contains("backward")){body.add(c,name.toLowerCase(java.util.Locale.ROOT).contains("forward")?0:Math.min(1,body.getComponentCount()));revalidate();return;}}
@@ -549,8 +568,11 @@ final class StudioRibbon extends JPanel {
             return body;
         }
         void updatePresentation() {
-            remove(body); remove(opener);
-            add(compact ? opener : body, BorderLayout.CENTER);
+            JComponent visible=compact?opener:body;
+            if(visible.getParent()!=this){
+                remove(body);remove(opener);
+                add(visible,BorderLayout.CENTER);
+            }
             doLayout();
         }
     }

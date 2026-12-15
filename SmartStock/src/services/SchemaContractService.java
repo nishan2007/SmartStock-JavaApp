@@ -98,6 +98,7 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261003173205_cross_store_egress_local.sql"
             ,"database/migrations/v1_after/20261011120000_custom_order_pending_pricing.sql"
             ,"database/migrations/v1_after/20261022180000_custom_order_inventory_products.sql"
+            ,"database/migrations/v1_after/20261130130000_custom_order_quick_picks.sql"
             ,"database/migrations/v1_after/20261116120000_custom_inventory_per_store.sql"
             ,"database/migrations/v1_after/20261125120000_rosehall_custom_stock_correction.sql"
             ,"database/migrations/v1_after/20261116160000_customer_type_account_classification.sql"
@@ -124,6 +125,18 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261108120000_smartdrive_permission.sql"
             ,"database/migrations/v1_after/20261020120000_employee_web.sql"
             ,"database/migrations/v1_after/20261120120000_employee_web_remember_device.sql"
+            ,"database/migrations/v1_after/20261203150000_employee_web_session_assurance.sql"
+            ,"database/migrations/v1_after/20261204120000_custom_order_amendments.sql"
+            ,"database/migrations/v1_after/20261207120000_schedule_lunch_duration.sql"
+            ,"database/migrations/v1_after/20261209120000_schedule_day_lunch_settings.sql"
+            ,"database/migrations/v1_after/20261209130000_schedule_store_assignments.sql"
+            ,"database/migrations/v1_after/20261209140000_studio_image_gen.sql"
+            ,"database/migrations/v1_after/20261211150000_remote_override_codes.sql"
+            ,"database/migrations/v1_after/20261211120000_cross_store_orders.sql"
+            ,"database/migrations/v1_after/20261211130000_cross_store_order_tills.sql"
+            ,"database/migrations/v1_after/20261211140000_cross_store_order_stock.sql"
+            ,"database/migrations/v1_after/20261212120000_customer_files.sql"
+            ,"database/migrations/v1_after/20261212220000_customer_photo_frames.sql"
             ,"database/migrations/v1_after/20261120200000_mobile_device_remember_login.sql"
             ,"database/migrations/v1_after/20261120210000_mobile_device_info.sql"
             ,"database/migrations/v1_after/20261020120100_employee_web_permissions.sql"
@@ -154,6 +167,16 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261123120000_product_tags.sql"
             ,"database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"
             ,"database/migrations/v1_after/20261125200000_store_expense_checkout.sql"
+            ,"database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql"
+            ,"database/migrations/v1_after/20261127130000_custom_item_heating_settings.sql"
+            ,"database/migrations/v1_after/20261127140000_store_key_peer_requests.sql"
+            ,"database/migrations/v1_after/20261127150000_custom_order_store_expenses.sql"
+            ,"database/migrations/v1_after/20261130120000_sales_document_usd.sql"
+            ,"database/migrations/v1_after/20261130140000_customer_credit_holds.sql"
+            ,"database/migrations/v1_after/20261201120000_order_workflow_permissions.sql"
+            ,"database/migrations/v1_after/20261202120000_display_power_schedule.sql"
+            ,"database/migrations/v1_after/20261202130000_device_auto_launch.sql"
+            ,"database/migrations/v1_after/20261202140000_lan_support.sql"
     );
     private static final List<String> CLOUD_POST_V1 = List.of(
             "database/migrations/v1_after/20260809190000_revoke_anon_security_definer_execute.sql",
@@ -201,11 +224,20 @@ public final class SchemaContractService {
     ,"database/migrations/v1_after/20261123120000_product_tags.sql"
             ,"database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"
             ,"database/migrations/v1_after/20261125180100_customer_order_history_snapshot_cloud.sql"
+            ,"database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql"
+            ,"database/migrations/v1_after/20261201120000_order_workflow_permissions.sql"
+            ,"database/migrations/v1_after/20261202120000_display_power_schedule.sql"
+            ,"database/migrations/v1_after/20261202130000_device_auto_launch.sql"
+            ,"database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql"
     );
     private static final Set<String> VALIDATED_LOCAL_DATABASES =
             ConcurrentHashMap.newKeySet();
     private static final Set<String> REQUIRED_BUILTIN_PERMISSION_KEYS = Set.of(
             "CANCEL_QUOTATIONS", "CANCEL_INVOICES", "CANCEL_INVOICE_DELIVERIES", "CANCEL_INVOICE_PAYMENTS",
+            "REPRINT_STUDIO_RECORDS", StudioImageGeneration.PERMISSION,
+            "VIEW_SALES_TASKS", "MANAGE_SALES_TASKS", "SALES_TASK_PAYMENT", "SALES_TASK_REFUND", "SALES_TASK_COLLECT",
+            "OVERSEAS_ORDERS_VIEW", "OVERSEAS_ORDERS_QUOTE", "OVERSEAS_ORDERS_ISSUE", "OVERSEAS_ORDERS_PAYMENT",
+            "OVERSEAS_ORDERS_REFUND", "OVERSEAS_ORDERS_SHIP", "OVERSEAS_ORDERS_COLLECT", "OVERSEAS_ORDERS_ADJUST",
             "MAKE_SALE", "VIEW_SALES", "VIEW_INVENTORY", "NEW_ITEM", "EDIT_ITEM", "PRODUCT_ARCHIVE",
             "RECEIVING_INVENTORY", "VIEW_RECEIVING_HISTORY", "CUSTOMER_ACCOUNTS",
             "SET_CREDIT_LIMIT", "EDIT_ACCOUNT_NUMBER", "VIEW_ITEM_DETAILS",
@@ -466,6 +498,49 @@ public final class SchemaContractService {
             connection.commit();
         }catch(Exception failure){connection.rollback();if(failure instanceof SQLException sql)throw sql;throw new SQLException("Customer account web upgrade failed.",failure);}
         finally{connection.setAutoCommit(auto);}
+    }
+
+    static void ensureStoreKeyPeerRequestsUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || tableExists(connection, "public", "store_key_peer_requests")) return;
+        boolean originalAutoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            try (var lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(734982175)")) { lock.execute(); }
+            if (!tableExists(connection, "public", "store_key_peer_requests")) {
+                String storedCatalog;
+                try (var p = connection.prepareStatement("""
+                        SELECT catalog_fingerprint_sha256 FROM public.smartstock_schema_metadata
+                        WHERE schema_scope='LOCAL' AND baseline_version=? FOR UPDATE
+                        """)) {
+                    p.setInt(1, BASELINE_VERSION);
+                    try (var r = p.executeQuery()) {
+                        if (!r.next()) throw new SQLException("Local schema metadata is missing.", "55000");
+                        storedCatalog = r.getString(1);
+                    }
+                }
+                if (!catalogFingerprint(connection, List.of("public"), false).equals(storedCatalog))
+                    throw new SQLException("The local schema has drifted; cross-store key upgrade is blocked.", "55000");
+                SqlScriptRunner.runSql(connection, SqlScriptRunner.readResource(
+                        "database/migrations/v1_after/20261127140000_store_key_peer_requests.sql"));
+                try (var p = connection.prepareStatement("""
+                        UPDATE public.smartstock_schema_metadata SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=?
+                        WHERE schema_scope='LOCAL' AND baseline_version=?
+                        """)) {
+                    p.setString(1, resourceFingerprint(localContractResources()));
+                    p.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                    p.setInt(3, BASELINE_VERSION);
+                    if (p.executeUpdate() != 1) throw new SQLException("Local schema metadata changed during cross-store key upgrade.");
+                }
+            }
+            connection.commit();
+        } catch (Exception e) {
+            connection.rollback();
+            if (e instanceof SQLException sql) throw sql;
+            throw new SQLException("Cross-store key upgrade failed.", e);
+        } finally {
+            connection.setAutoCommit(originalAutoCommit);
+        }
     }
 
     public static void ensureMobileHomeScreenLinksUpgrade(Connection connection) throws SQLException {
@@ -825,6 +900,7 @@ public final class SchemaContractService {
         ensureCustomerCustomOrderDepositExemptionUpgrade(connection);
         ensureCustomOrderPendingPricingUpgrade(connection);
         ensureCustomOrderInventoryUpgrade(connection);
+        ensureCustomOrderQuickPicksUpgrade(connection);
         ensureCustomInventoryStoreUpgrade(connection);
         ensureRosehallCustomStockCorrection(connection);
         ensureCustomItemArchivingUpgrade(connection);
@@ -844,6 +920,7 @@ public final class SchemaContractService {
         ensureCatalogSyncIdentityUpgrade(connection);
         ensureCustomerPhoneOwnershipUpgrade(connection);
         ensureCustomerAccountMergesUpgrade(connection);
+        ensureCustomerCreditHoldsUpgrade(connection);
         ensureRemovedCustomerPhonesUpgrade(connection);
         ensureAdditionalCustomerPhonesUpgrade(connection);
         ensureBalanceSheetWorkspacesUpgrade(connection);
@@ -853,9 +930,21 @@ public final class SchemaContractService {
         ensurePhoneMinutesWebUpgrade(connection);
         ensurePhoneMinutesOptionalPhoneUpgrade(connection);
         ensureOneTimeCustomOrderCustomerUpgrade(connection);
+        ensureCustomOrderAmendmentsUpgrade(connection);
         ensureDailyHalfDaysUpgrade(connection);
         ensureEmployeeRegistrationUpgrade(connection);
         ensureEmploymentPortalUpgrade(connection);
+        ensureStudioImageGenerationUpgrade(connection);
+        ensureLocalColumnUpgrade(connection, "custom_orders", "assigned_store_id",
+                "database/migrations/v1_after/20261211120000_cross_store_orders.sql");
+        ensureLocalColumnUpgrade(connection, "custom_order_payments", "payment_store_id",
+                "database/migrations/v1_after/20261211130000_cross_store_order_tills.sql");
+        ensureLocalColumnUpgrade(connection, "custom_order_lines", "stock_source_store_id",
+                "database/migrations/v1_after/20261211140000_cross_store_order_stock.sql");
+        ensureLocalColumnUpgrade(connection, "lan_override_codes", "code_digest",
+                "database/migrations/v1_after/20261211150000_remote_override_codes.sql");
+        ensureLocalColumnUpgrade(connection, "customer_files", "file_id", "database/migrations/v1_after/20261212120000_customer_files.sql");
+        ensureLocalColumnUpgrade(connection, "customer_files", "photo_frames", "database/migrations/v1_after/20261212220000_customer_photo_frames.sql");
         ensureBuiltinPermissionsUpgrade(connection);
         ensureCustomItemPermissionNameUpgrade(connection);
         ensureSaleQuickPickSizesUpgrade(connection);
@@ -879,6 +968,10 @@ public final class SchemaContractService {
         ensureSharedMobileManagementUpgrade(connection);
         ensureMobileHomeScreenLinksUpgrade(connection);
         ensureEmployeeWebRememberDeviceUpgrade(connection);
+        if (tableExists(connection,"public","employee_web_sessions")) {
+            ensureLocalColumnUpgrade(connection,"employee_web_sessions","auth_assurance",
+                    "database/migrations/v1_after/20261203150000_employee_web_session_assurance.sql");
+        }
         ensureMobileDeviceRememberLoginUpgrade(connection);
         ensureMobileDeviceInfoUpgrade(connection);
         ensureEmployeePhotoFramingUpgrade(connection);
@@ -886,6 +979,22 @@ public final class SchemaContractService {
         ensureStoreKeysUpgrade(connection);
         ensureCustomerAccountWebUpgrade(connection);
         ensureStoreExpenseCheckoutUpgrade(connection);
+        ensureCustomItemHeatingSettingsUpgrade(connection);
+        ensureStoreKeyPeerRequestsUpgrade(connection);
+        ensureCustomOrderStoreExpensesUpgrade(connection);
+        ensureSalesDocumentUsdUpgrade(connection);
+        ensureLocalColumnUpgrade(connection, "company_customization", "display_off_minute",
+                "database/migrations/v1_after/20261202120000_display_power_schedule.sql");
+        ensureLocalColumnUpgrade(connection, "devices", "auto_launch_enabled",
+                "database/migrations/v1_after/20261202130000_device_auto_launch.sql");
+        ensureLocalColumnUpgrade(connection, "lan_support_devices", "device_id",
+                "database/migrations/v1_after/20261202140000_lan_support.sql");
+        ensureLocalColumnUpgrade(connection, "employee_schedule_assignments", "lunch_duration_minutes",
+                "database/migrations/v1_after/20261207120000_schedule_lunch_duration.sql");
+        ensureLocalColumnUpgrade(connection, "employee_schedule_assignments", "day_minimum_working",
+                "database/migrations/v1_after/20261209120000_schedule_day_lunch_settings.sql");
+        ensureLocalColumnUpgrade(connection, "employee_schedule_assignments", "origin_location_id",
+                "database/migrations/v1_after/20261209130000_schedule_store_assignments.sql");
         Readiness readiness = validateLocal(connection);
         if (!readiness.ready()) throw new SQLException(readiness.message(), "55000");
         VALIDATED_LOCAL_DATABASES.add(key);
@@ -1344,6 +1453,129 @@ public final class SchemaContractService {
         }catch(Exception e){connection.rollback();throw new SQLException("Print service catalog upgrade failed.",e);}finally{connection.setAutoCommit(auto);}
     }
 
+    public static void ensureStudioImageGenerationUpgrade(Connection connection) throws SQLException {
+        ensureLocalColumnUpgrade(connection, "studio_image_gen_jobs", "reference_count",
+                "database/migrations/v1_after/20261209140000_studio_image_gen.sql");
+    }
+
+    private static void ensureLocalColumnUpgrade(Connection connection, String table, String column,
+                                                 String migration) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || columnExists(connection, "public", table, column)) return;
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            try (var statement = connection.prepareStatement("""
+                    SELECT catalog_fingerprint_sha256 FROM public.smartstock_schema_metadata
+                    WHERE schema_scope='LOCAL' AND baseline_version=? FOR UPDATE
+                    """)) {
+                statement.setInt(1, BASELINE_VERSION);
+                try (var rows = statement.executeQuery()) {
+                    if (!rows.next() || !catalogFingerprint(connection, List.of("public"), false).equals(rows.getString(1))) {
+                        throw new SQLException("Local schema drift blocks " + table + "." + column + " upgrade.", "55000");
+                    }
+                }
+            }
+            if (!columnExists(connection, "public", table, column)) {
+                SqlScriptRunner.runResource(connection, migration);
+                try (var statement = connection.prepareStatement("""
+                        UPDATE public.smartstock_schema_metadata
+                        SET resource_fingerprint_sha256=?, catalog_fingerprint_sha256=?
+                        WHERE schema_scope='LOCAL' AND baseline_version=?
+                        """)) {
+                    statement.setString(1, resourceFingerprint(localContractResources()));
+                    statement.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                    statement.setInt(3, BASELINE_VERSION);
+                    statement.executeUpdate();
+                }
+            }
+            connection.commit();
+        } catch (Exception ex) {
+            connection.rollback();
+            throw new SQLException("Local schema upgrade failed for " + table + "." + column + ".", ex);
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static void ensureSalesDocumentUsdUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || columnExists(connection, "public", "invoices", "usd_exchange_rate")) return;
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            try (var ps = connection.prepareStatement("""
+                    SELECT catalog_fingerprint_sha256 FROM public.smartstock_schema_metadata
+                    WHERE schema_scope='LOCAL' AND baseline_version=? FOR UPDATE
+                    """)) {
+                ps.setInt(1, BASELINE_VERSION);
+                try (var rows = ps.executeQuery()) {
+                    if (!rows.next() || !catalogFingerprint(connection, List.of("public"), false).equals(rows.getString(1))) {
+                        throw new SQLException("Local schema drift blocks the sales document currency upgrade.", "55000");
+                    }
+                }
+            }
+            if (!columnExists(connection, "public", "invoices", "usd_exchange_rate")) {
+                SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261130120000_sales_document_usd.sql");
+                try (var ps = connection.prepareStatement("""
+                        UPDATE public.smartstock_schema_metadata
+                        SET resource_fingerprint_sha256=?, catalog_fingerprint_sha256=?
+                        WHERE schema_scope='LOCAL' AND baseline_version=?
+                        """)) {
+                    ps.setString(1, resourceFingerprint(localContractResources()));
+                    ps.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                    ps.setInt(3, BASELINE_VERSION);
+                    ps.executeUpdate();
+                }
+            }
+            connection.commit();
+        } catch (Exception ex) {
+            connection.rollback();
+            throw new SQLException("Sales document currency upgrade failed.", ex);
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static void ensureCustomOrderStoreExpensesUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || columnExists(connection, "public", "expenses", "signature_png")) return;
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            try (var ps = connection.prepareStatement("""
+                    SELECT catalog_fingerprint_sha256 FROM public.smartstock_schema_metadata
+                    WHERE schema_scope='LOCAL' AND baseline_version=? FOR UPDATE
+                    """)) {
+                ps.setInt(1, BASELINE_VERSION);
+                try (var rows = ps.executeQuery()) {
+                    if (!rows.next() || !catalogFingerprint(connection, List.of("public"), false).equals(rows.getString(1))) {
+                        throw new SQLException("Local schema drift blocks the custom order store expense upgrade.", "55000");
+                    }
+                }
+            }
+            if (!columnExists(connection, "public", "expenses", "signature_png")) {
+                SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261127150000_custom_order_store_expenses.sql");
+                try (var ps = connection.prepareStatement("""
+                        UPDATE public.smartstock_schema_metadata
+                        SET resource_fingerprint_sha256=?, catalog_fingerprint_sha256=?
+                        WHERE schema_scope='LOCAL' AND baseline_version=?
+                        """)) {
+                    ps.setString(1, resourceFingerprint(localContractResources()));
+                    ps.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                    ps.setInt(3, BASELINE_VERSION);
+                    ps.executeUpdate();
+                }
+            }
+            connection.commit();
+        } catch (Exception ex) {
+            connection.rollback();
+            throw new SQLException("Custom order store expense upgrade failed.", ex);
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
     private static void ensureStoreExpenseCheckoutUpgrade(Connection connection) throws SQLException {
         if (!tableExists(connection, "public", "smartstock_schema_metadata")
                 || columnExists(connection, "public", "stock_ledger_entries", "expense_checkout_id")) return;
@@ -1404,6 +1636,69 @@ public final class SchemaContractService {
         }catch(Exception e){connection.rollback();throw new SQLException("Print service catalog upgrade failed.",e);}finally{connection.setAutoCommit(auto);}
     }
 
+    static void ensureCustomItemHeatingSettingsUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || columnExists(connection, "public", "custom_order_items", "heating_settings")) return;
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            try (var statement = connection.prepareStatement("""
+                    SELECT catalog_fingerprint_sha256 FROM public.smartstock_schema_metadata
+                    WHERE schema_scope='LOCAL' AND baseline_version=? FOR UPDATE
+                    """)) {
+                statement.setInt(1, BASELINE_VERSION);
+                try (var rows = statement.executeQuery()) {
+                    if (!rows.next() || !catalogFingerprint(connection, List.of("public"), false).equals(rows.getString(1))) {
+                        throw new SQLException("Local schema drift blocks the heating settings upgrade.", "55000");
+                    }
+                }
+            }
+            SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261127130000_custom_item_heating_settings.sql");
+            try (var statement = connection.prepareStatement("""
+                    UPDATE public.smartstock_schema_metadata
+                    SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=?
+                    WHERE schema_scope='LOCAL' AND baseline_version=?
+                    """)) {
+                statement.setString(1, resourceFingerprint(localContractResources()));
+                statement.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                statement.setInt(3, BASELINE_VERSION);
+                statement.executeUpdate();
+            }
+            connection.commit();
+        } catch (Exception ex) {
+            connection.rollback();
+            throw new SQLException("Custom item heating settings upgrade failed.", ex);
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    public static void ensureCustomerCreditHoldsUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection, "public", "smartstock_schema_metadata")
+                || tableExists(connection, "public", "customer_credit_holds")) return;
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            SqlScriptRunner.runSql(connection, SqlScriptRunner.readResource(
+                    "database/migrations/v1_after/20261130140000_customer_credit_holds.sql"));
+            try (var update = connection.prepareStatement("""
+                    UPDATE public.smartstock_schema_metadata SET resource_fingerprint_sha256=?,
+                        catalog_fingerprint_sha256=? WHERE schema_scope='LOCAL' AND baseline_version=?
+                    """)) {
+                update.setString(1, resourceFingerprint(localContractResources()));
+                update.setString(2, catalogFingerprint(connection, List.of("public"), false));
+                update.setInt(3, BASELINE_VERSION);
+                update.executeUpdate();
+            }
+            connection.commit();
+        } catch (Exception ex) {
+            connection.rollback();
+            throw new SQLException("Customer credit hold upgrade failed.", ex);
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
     public static void ensureCustomerAccountMergesUpgrade(Connection connection)throws SQLException {
         if(!tableExists(connection,"public","smartstock_schema_metadata")||tableExists(connection,"public","customer_account_merges"))return;
         boolean auto=connection.getAutoCommit();connection.setAutoCommit(false);
@@ -1424,6 +1719,21 @@ public final class SchemaContractService {
                 p.setString(1,resourceFingerprint(localContractResources()));p.setString(2,catalogFingerprint(connection,List.of("public"),false));p.setInt(3,BASELINE_VERSION);p.executeUpdate();
             }connection.commit();
         }catch(Exception e){connection.rollback();throw new SQLException("Balance sheet history upgrade failed.",e);}finally{connection.setAutoCommit(auto);}
+    }
+
+    private static void ensureCustomOrderAmendmentsUpgrade(Connection connection) throws SQLException {
+        if (!tableExists(connection,"public","custom_orders")) return;
+        try (var p=connection.prepareStatement("""
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid='public.custom_orders'::regclass AND conname='custom_orders_payment_balance_chk'
+                """); var r=p.executeQuery()) {
+            if (r.next()) return;
+        }
+        try {
+            SqlScriptRunner.runResource(connection,"database/migrations/v1_after/20261204120000_custom_order_amendments.sql");
+        } catch (java.io.IOException e) {
+            throw new SQLException("Could not load the custom order amendments migration.",e);
+        }
     }
 
     private static void ensureOneTimeCustomOrderCustomerUpgrade(Connection connection) throws SQLException {
@@ -1865,6 +2175,18 @@ public final class SchemaContractService {
         } catch(Exception ex) {connection.rollback();if(ex instanceof SQLException sql)throw sql;throw new SQLException("Custom order inventory could not be installed.",ex);} finally {connection.setAutoCommit(auto);}
     }
 
+    public static void ensureCustomOrderQuickPicksUpgrade(Connection connection)throws SQLException {
+        if(!tableExists(connection,"public","smartstock_schema_metadata")||columnExists(connection,"public","custom_order_lines","quick_pick_snapshot"))return;
+        boolean auto=connection.getAutoCommit();connection.setAutoCommit(false);
+        try {
+            SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261130130000_custom_order_quick_picks.sql"));
+            try(var p=connection.prepareStatement("UPDATE public.smartstock_schema_metadata SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=? WHERE schema_scope='LOCAL' AND baseline_version=?")) {
+                p.setString(1,resourceFingerprint(localContractResources()));p.setString(2,catalogFingerprint(connection,List.of("public"),false));p.setInt(3,BASELINE_VERSION);p.executeUpdate();
+            }
+            connection.commit();
+        } catch(Exception ex) {connection.rollback();if(ex instanceof SQLException sql)throw sql;throw new SQLException("Custom Order Quick Picks could not be installed.",ex);} finally {connection.setAutoCommit(auto);}
+    }
+
     public static void ensureCustomOrderPendingPricingUpgrade(Connection connection)throws SQLException {
         if(!tableExists(connection,"public","smartstock_schema_metadata")||columnExists(connection,"public","custom_orders","pricing_state"))return;
         boolean auto=connection.getAutoCommit();connection.setAutoCommit(false);
@@ -2166,6 +2488,9 @@ public final class SchemaContractService {
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261112120000_order_payment_reversal_permission.sql"));
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261125140000_document_cancellation_permissions.sql"));
             SqlScriptRunner.runSql(connection,SqlScriptRunner.readResource("database/migrations/v1_after/20261122120100_store_key_permissions_cloud.sql"));
+            SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261127120000_smartstudio_record_permissions.sql");
+            SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql");
+            SqlScriptRunner.runResource(connection, "database/migrations/v1_after/20261201120000_order_workflow_permissions.sql");
             try (PreparedStatement update = connection.prepareStatement("""
                     UPDATE public.smartstock_schema_metadata
                     SET resource_fingerprint_sha256=?,catalog_fingerprint_sha256=?

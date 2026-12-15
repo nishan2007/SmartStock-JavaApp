@@ -156,6 +156,7 @@ public final class PhoneMinutesHttpsProbe {
    }
    check(post("/employees/mobile-management/screen-api",json("{app:'PHONE_MINUTES',route:'minutes/bootstrap',payload:{}}"),null,true,true).statusCode()==200,"Shared employee session did not reach Phone Minutes");
    check(post("/employees/mobile-management/screen-api",json("{app:'INVENTORY',route:'customers/save',payload:{}}"),null,true,true).statusCode()==403,"Screen crossed an app permission boundary");
+   customOrderIntakeProbe();
    var forged=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+webPort+"/employees/mobile-management/screen-api")).header("Origin","https://127.0.0.1:"+webPort).header("Cookie",cookies()).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{\"app\":\"PHONE_MINUTES\",\"route\":\"minutes/bootstrap\",\"payload\":{}}"));
    check(client.send(forged.build(),HttpResponse.BodyHandlers.ofString()).statusCode()==403,"Shared screen API accepted missing CSRF");
    JsonObject stock=json("{app:'RECEIVING',route:'mobile/bootstrap',payload:{}}");
@@ -168,6 +169,55 @@ public final class PhoneMinutesHttpsProbe {
    MobileDeviceService.replaceGrants(db,managed,List.of("PHONE_MINUTES"));
    check(post("/employees/mobile-management/screen-api",json("{app:'SCHEDULER',route:'scheduler/bootstrap',payload:{}}"),null,true,true).statusCode()==403,"Disabled device screen retained API access");
   }finally {MobileDeviceService.replaceGrants(db,managed,previous);mobileActive.set(null,oldMobile);schedulerActive.set(null,oldScheduler);}
+ }
+ private static HttpResponse<String> intake(JsonObject payload,String key)throws Exception {
+  var request=json("{app:'ORDERS',route:'orders/intake'}");request.add("payload",payload);
+  return post("/employees/mobile-management/screen-api",request,key,true,true);
+ }
+ private static void customOrderIntakeProbe()throws Exception {
+  try(var s=db.createStatement()) {
+   s.execute("""
+       INSERT INTO product_groups(group_id,name,option_names,barcode)
+       VALUES ('ada35aa2-a4bc-49c9-a4bd-a50ee9cb0981','Intake shirt','["Size"]','INTAKE-SHIRT');
+       INSERT INTO products(product_id,name,sku,size,price,group_id,variant_options)
+       VALUES (940,'Intake shirt','INTAKE-S','Small',2000,'ada35aa2-a4bc-49c9-a4bd-a50ee9cb0981','{"Size":"Small"}'),
+              (941,'Intake shirt','INTAKE-M','Medium',2100,'ada35aa2-a4bc-49c9-a4bd-a50ee9cb0981','{"Size":"Medium"}');
+       INSERT INTO inventory(product_id,location_id,quantity_on_hand) VALUES (940,901,5),(941,901,6);
+       INSERT INTO product_barcodes(product_id,barcode) VALUES (940,'INTAKE-S-SCAN');
+       INSERT INTO custom_order_print_materials(print_material_id,material_name) VALUES (940,'Intake DTF');
+       INSERT INTO custom_order_print_size_presets(print_size_preset_id,print_material_id,preset_name,fixed_price,guide_width_in,guide_height_in)
+       VALUES (940,940,'Intake size',1200,6,8);
+       """);
+  }
+  var found=intake(json("{action:'SEARCH',scanned:true,query:'INTAKE-S-SCAN'}"),null);
+  check(found.statusCode()==200&&found.body().contains("matchedVariant\":940"),found.body());
+  var variants=intake(json("{action:'VARIANTS',source:'INVENTORY',itemId:'940'}"),null);
+  check(variants.statusCode()==200&&variants.body().contains("Small")&&variants.body().contains("Medium"),variants.body());
+  var print=intake(json("{action:'PRINT',materialId:'940'}"),null);
+  check(print.statusCode()==200&&print.body().contains("widthIn")&&print.body().contains("1200"),print.body());
+  var create=json("""
+      {action:'CREATE',draft:{dueDate:'2026-12-05',expectedTotal:6500,
+      customer:{name:'Intake customer',phone:'+5926000952',email:'intake@example.test',address:'Test address'},
+      units:[{source:'INVENTORY',itemId:940,addons:[{materialId:940,presetId:940,count:1,text:'Nishan'}]},
+             {source:'INVENTORY',itemId:941,addons:[{materialId:940,presetId:940,count:1,text:'Nadiata'}]}]}}
+      """);
+  var quote=create.deepCopy();quote.addProperty("action","QUOTE");
+  check(json(intake(quote,null).body()).get("data").getAsInt()==6500,"Quote did not use live prices");
+  try(var s=db.createStatement()){s.execute("UPDATE custom_order_print_size_presets SET fixed_price=1250 WHERE print_size_preset_id=940");}
+  String key=UUID.randomUUID().toString();
+  var changed=intake(create,key);
+  check(changed.statusCode()==409&&changed.body().contains("ORDER_PRICE_CHANGED"),changed.body());
+  create.getAsJsonObject("draft").addProperty("expectedTotal",6600);
+  var placed=intake(create,key);check(placed.statusCode()==200,placed.body());
+  var replay=intake(create,key);check(replay.statusCode()==200&&data(placed).equals(data(replay)),replay.body());
+  check(count("SELECT COUNT(*) FROM custom_orders WHERE customer_name='Intake customer' AND amount_paid=0 AND balance_due=6600 AND payment_method IS NULL")==1,"Order balance, payment or retry is incorrect");
+  check(count("SELECT COUNT(*) FROM custom_order_payments p JOIN custom_orders o USING(custom_order_id) WHERE o.customer_name='Intake customer'")==0,"Unpaid intake created a payment");
+  check(count("""
+      SELECT COUNT(*) FROM custom_order_line_print_addons a JOIN custom_order_lines l USING(custom_order_line_id)
+      WHERE (l.inventory_product_id=940 AND l.item_size='Small' AND a.print_description LIKE '%Nishan')
+         OR (l.inventory_product_id=941 AND l.item_size='Medium' AND a.print_description LIKE '%Nadiata')
+      """)==2,"Per-item text moved to a different variant");
+  check(count("SELECT SUM(quantity_on_hand) FROM inventory WHERE location_id=901 AND product_id IN(940,941)")==9,"Stock was not issued exactly once");
  }
  private static void repairWorkspaceDevice()throws Exception {
   UUID device=MobileDeviceService.identity(db,WEB_BROWSER);List<String> grants=MobileDeviceService.grants(db,device);long countBefore=count("SELECT count(*) FROM mobile_managed_devices");

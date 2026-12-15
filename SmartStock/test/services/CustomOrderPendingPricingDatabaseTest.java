@@ -30,9 +30,13 @@ class CustomOrderPendingPricingDatabaseTest {
                 assertThrows(SQLException.class,()->CustomOrderPricingService.updatePendingNotes(c,987,990,"","Stale edit",990,"Test Manager",device(),"Test POS"));
                 c.rollback();
                 assertEquals("",Objects.toString(text(c,"SELECT order_notes FROM custom_orders WHERE custom_order_id=987"),""));
-                var additions=List.of(new AddedLine(-1,987L,null,"Untrusted client name","fake size",null,"Chest logo",null),new AddedLine(-2,null,null,"Manual service","L","White","Extra instructions",null));
+                var additions = new ArrayList<AddedLine>();
+                additions.add(new AddedLine(-1,987L,null,"Untrusted client name","fake size",null,"Chest logo",null));
+                for (int i = 2; i <= 501; i++) {
+                    additions.add(new AddedLine(-i,null,null,"Custom sticker",null,null,"Extra instructions",null));
+                }
                 var mapping=CustomOrderPricingService.appendPendingLines(c,987,990,additions,990,"Test Manager",device(),"Test POS");
-                assertEquals(2,mapping.size());
+                assertEquals(501,mapping.size());
                 assertEquals(2,scalar(c,"SELECT quantity_on_hand FROM custom_item_inventory WHERE custom_item_id=987 AND location_id=990"));
                 assertEquals("Catalogue shirt",text(c,"SELECT item_name FROM custom_order_lines WHERE custom_order_line_id="+mapping.get(-1L)));
                 assertEquals(1,scalar(c,"SELECT COUNT(*) FROM custom_order_inventory_reservations WHERE custom_order_id=987"));
@@ -42,7 +46,8 @@ class CustomOrderPendingPricingDatabaseTest {
                 mapping=CustomOrderPricingService.appendPendingLines(c,987,990,additions,990,"Test Manager",device(),"Test POS");
                 var addedDetails=CustomOrderPricingService.details(c,987,990);
                 CustomOrderPricingService.finalizePrice(c,987,990,addedDetails,work(addedDetails,"100"),null,990,"Test Manager",device(),"Test POS");c.commit();
-                assertEquals(200,scalar(c,"SELECT total_amount FROM custom_orders WHERE custom_order_id=987"));
+                assertEquals(50100,scalar(c,"SELECT total_amount FROM custom_orders WHERE custom_order_id=987"));
+                assertEquals(501,scalar(c,"SELECT COUNT(*) FROM custom_order_lines WHERE custom_order_id=987"));
                 assertEquals(2,scalar(c,"SELECT quantity_on_hand FROM custom_item_inventory WHERE custom_item_id=987 AND location_id=990"));
                 assertThrows(SQLException.class,()->CustomOrderPricingService.appendPendingLines(c,987,990,additions,990,"Test Manager",device(),"Test POS"));c.rollback();
                 c.setAutoCommit(true);
@@ -117,10 +122,192 @@ class CustomOrderPendingPricingDatabaseTest {
                     assertEquals(80,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=994"));
                 }finally{pool.shutdownNow();}
                 businessCredit(c);
+                amendPaidOrder(c);
+                amendGroupAddOns(c);
             } finally {
                 sql(root,"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='"+db+"' AND pid<>pg_backend_pid()");sql(root,"DROP DATABASE "+db);
             }
         }
+    }
+
+    private static void amendGroupAddOns(Connection c) throws Exception {
+        c.setAutoCommit(true);
+        sql(c,"""
+                INSERT INTO custom_orders(custom_order_id,order_number,customer_name,customer_phone,location_id,
+                    total_amount,amount_paid,balance_due,payment_method,payment_status)
+                VALUES (981,'AMEND-DIARIES','Test Customer','',990,6120,500,5620,'CARD','PARTIAL');
+                INSERT INTO custom_order_lines(custom_order_id,item_name,pricing_type,unit_price,line_total,
+                    base_item_price,original_line_total,print_charge,print_line_count,sort_order,customization_details)
+                SELECT 981,CASE WHEN n<=50 THEN 'Customer Item — Diary' ELSE 'Journal' END,'FIXED',120,120,
+                    CASE WHEN n<=50 THEN 0 ELSE 100 END,120,CASE WHEN n<=50 THEN 120 ELSE 20 END,2,n,
+                    CASE WHEN n<=50 THEN 'Customer-supplied item | Item Type: Diary | Brand: Customer brand' ELSE '' END
+                FROM generate_series(1,51) n;
+                INSERT INTO custom_order_line_print_addons(custom_order_line_id,print_material_name,print_size_name,
+                    pricing_mode,print_description,print_charge,print_line_count,sort_order)
+                SELECT l.custom_order_line_id,a.name,'Manual','FIXED_PRESET','Original',
+                    CASE WHEN l.sort_order<=50 THEN 60 ELSE 10 END,1,a.sort
+                FROM custom_order_lines l CROSS JOIN (VALUES ('Logo',1),('Wrap',2)) a(name,sort)
+                WHERE l.custom_order_id=981;
+                UPDATE custom_order_lines SET production_status='PRINTED' WHERE custom_order_id=981 AND sort_order=51;
+                """);
+        c.setAutoCommit(false);
+        var draft = CustomOrderAmendmentService.read(c,981,990,true);
+        var group = draft.lines().subList(0,50);
+        assertFalse(draft.lines().get(50).editable());
+        assertEquals("Printed",draft.lines().get(50).editBlock());
+        var selected = group.stream().map(line -> new CustomOrderAmendmentService.Selection(line.id(),line.version())).toList();
+        var gson = LanJson.create();
+        var changeList = new ArrayList<CustomOrderAmendmentService.Change>();
+        for (var line : group) {
+            assertTrue(line.editable());
+            assertEquals("Diary",line.request().customerItem().itemType());
+            assertEquals("Customer brand",line.request().customerItem().brand());
+            assertEquals(List.of("Logo","Wrap"),line.request().printAddons().stream()
+                    .map(ServerCustomOrderDataService.PrintAddonRequest::materialName).toList());
+            var request = gson.toJsonTree(line.request()).getAsJsonObject();
+            request.add("printAddons",gson.toJsonTree(List.of(
+                    new ServerCustomOrderDataService.PrintAddonRequest(null,"Logo",null,"Manual",
+                            "FIXED_PRESET","Updated logo",1,new BigDecimal("80")),
+                    new ServerCustomOrderDataService.PrintAddonRequest(null,"Gift box",null,"Manual",
+                            "FIXED_PRESET","",1,new BigDecimal("50")))));
+            request.addProperty("printCharge",130);
+            request.addProperty("unitPrice",130);
+            request.addProperty("originalLineTotal",130);
+            var updated = gson.fromJson(request,ServerCustomOrderDataService.OrderLineRequest.class);
+            CustomOrderAmendmentService.validatePrice(c,updated,false);
+            CustomerSuppliedItem.validate(updated);
+            changeList.add(new CustomOrderAmendmentService.Change(line.id(),updated));
+        }
+        var scope = CustomOrderAmendmentService.validate(draft,draft.version(),selected,changeList);
+        var saved = CustomOrderAmendmentService.save(c,981,990,draft,scope,changeList,new BigDecimal("6500"),
+                "Update diary add-ons",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        assertEquals(group.stream().map(CustomOrderAmendmentService.Line::id).toList(),saved.get("lineIds"));
+        var updated = CustomOrderAmendmentService.read(c,981,990,true);
+        assertEquals(6620,updated.total().intValueExact());
+        assertEquals(500,updated.paid().intValueExact());
+        assertEquals(6120,updated.balance().intValueExact());
+        for (var line : updated.lines().subList(0,50)) {
+            assertEquals(List.of("Logo","Gift box"),line.request().printAddons().stream()
+                    .map(ServerCustomOrderDataService.PrintAddonRequest::materialName).toList());
+            assertEquals("Updated logo",line.request().printAddons().get(0).printDescription());
+        }
+        assertEquals(draft.lines().get(50).request(),updated.lines().get(50).request());
+        c.rollback();
+    }
+
+    private static void amendPaidOrder(Connection c) throws Exception {
+        c.setAutoCommit(true);
+        sql(c,"""
+                INSERT INTO custom_orders(custom_order_id,order_number,customer_name,customer_phone,location_id,
+                    total_amount,amount_paid,balance_due,payment_method,payment_status)
+                VALUES (980,'AMEND-PAID','Test Customer','',990,300,300,0,'CARD','PAID');
+                INSERT INTO custom_order_lines(custom_order_line_id,custom_order_id,item_name,pricing_type,
+                    unit_price,line_total,sort_order,customization_details)
+                VALUES (9801,980,'Shirt','FIXED',100,100,1,''),
+                       (9802,980,'Shirt','FIXED',100,100,2,''),
+                       (9803,980,'Mug','FIXED',100,100,3,'');
+                """);
+        c.setAutoCommit(false);
+        var draft = CustomOrderAmendmentService.read(c,980,990,true);
+        var first = draft.lines().get(0);
+        var second = draft.lines().get(1);
+        var gson = LanJson.create();
+        // Replace both shirts with three mugs, then reopen and reduce the group to one.
+        var mug = gson.toJsonTree(draft.lines().get(2).request()).getAsJsonObject();
+        mug.addProperty("baseItemPrice",100);
+        mug.addProperty("originalLineTotal",100);
+        var newMug = gson.fromJson(mug,ServerCustomOrderDataService.OrderLineRequest.class);
+        CustomOrderAmendmentService.validatePrice(c,newMug,false);
+        var addMug = new CustomOrderAmendmentService.Change(null,newMug);
+        var mugs = List.of(addMug,addMug,addMug);
+        var shirts = List.of(new CustomOrderAmendmentService.Selection(first.id(),first.version()),
+                new CustomOrderAmendmentService.Selection(second.id(),second.version()));
+        var replaceScope = CustomOrderAmendmentService.validate(draft,draft.version(),shirts,mugs);
+        CustomOrderAmendmentService.save(c,980,990,draft,replaceScope,mugs,new BigDecimal("300"),
+                "Correct items",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        var reopened = CustomOrderAmendmentService.read(c,980,990,true);
+        assertEquals(4,reopened.lines().size());
+        assertTrue(reopened.lines().stream().allMatch(line -> "Mug".equals(line.request().itemName())));
+        assertEquals(100,reopened.balance().intValueExact());
+        var addedMugs = reopened.lines().subList(1,4).stream()
+                .map(line -> new CustomOrderAmendmentService.Selection(line.id(),line.version())).toList();
+        var one = List.of(new CustomOrderAmendmentService.Change(addedMugs.get(0).id(),newMug));
+        var reduceScope = CustomOrderAmendmentService.validate(reopened,reopened.version(),addedMugs,one);
+        CustomOrderAmendmentService.save(c,980,990,reopened,reduceScope,one,new BigDecimal("100"),
+                "Correct quantity",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        var reduced = CustomOrderAmendmentService.read(c,980,990,true);
+        assertEquals(2,reduced.lines().size());
+        assertEquals(-100,reduced.balance().intValueExact());
+        c.rollback();
+        var replacement = gson.toJsonTree(first.request()).getAsJsonObject();
+        replacement.addProperty("itemName","Edited Shirt");
+        replacement.addProperty("unitPrice",60);
+        var request = gson.fromJson(replacement,ServerCustomOrderDataService.OrderLineRequest.class);
+        var group = List.of(new CustomOrderAmendmentService.Selection(first.id(),first.version()),
+                            new CustomOrderAmendmentService.Selection(second.id(),second.version()));
+        var changes = List.of(new CustomOrderAmendmentService.Change(first.id(),request),
+                              new CustomOrderAmendmentService.Change(second.id(),request));
+        var scope = CustomOrderAmendmentService.validate(draft,draft.version(),group,changes);
+        var saved = CustomOrderAmendmentService.save(c,980,990,draft,scope,changes,new BigDecimal("120"),
+                "Change both shirts",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        assertEquals(List.of(9801L,9802L),saved.get("lineIds"));
+        assertEquals(220,scalar(c,"SELECT total_amount FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(-80,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(300,scalar(c,"SELECT amount_paid FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(2,scalar(c,"SELECT count(*) FROM custom_order_lines WHERE item_name='Edited Shirt' AND custom_order_id=980"));
+        assertEquals("Mug",text(c,"SELECT item_name FROM custom_order_lines WHERE custom_order_line_id=9803"));
+        c.commit();
+        var current = CustomOrderAmendmentService.read(c,980,990,true);
+        assertThrows(SQLException.class,()->CustomOrderAmendmentService.validate(current,draft.version(),group,changes));
+        assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.refundOverpayment(c,980,new BigDecimal("81"),
+                "CARD","reference","Overpayment",990,990,"Test Manager",device(),"Test POS"));
+        LanCustomOrderWorkflowService.refundOverpayment(c,980,new BigDecimal("30"),"CARD","refund-1",
+                "Overpayment",990,990,"Test Manager",device(),"Test POS");
+        assertEquals(-50,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=980"));
+        LanCustomOrderWorkflowService.refundOverpayment(c,980,new BigDecimal("50"),"CARD","refund-2",
+                "Overpayment",990,990,"Test Manager",device(),"Test POS");
+        assertEquals(0,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(220,scalar(c,"SELECT amount_paid FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(80,scalar(c,"SELECT sum(payment_amount) FROM custom_order_payments WHERE custom_order_id=980 AND payment_action='REFUND'"));
+        assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.refundOverpayment(c,980,BigDecimal.ONE,
+                "CARD","reference","Duplicate payout",990,990,"Test Manager",device(),"Test POS"));
+        c.commit();
+
+        var singleDraft = CustomOrderAmendmentService.read(c,980,990,true);
+        var shirt = singleDraft.lines().get(0);
+        replacement.addProperty("unitPrice",100);
+        var single = List.of(new CustomOrderAmendmentService.Change(shirt.id(),
+                gson.fromJson(replacement,ServerCustomOrderDataService.OrderLineRequest.class)));
+        var singleScope = CustomOrderAmendmentService.validate(singleDraft,singleDraft.version(),
+                List.of(new CustomOrderAmendmentService.Selection(shirt.id(),shirt.version())),single);
+        CustomOrderAmendmentService.save(c,980,990,singleDraft,singleScope,single,new BigDecimal("100"),
+                "Change only the first shirt",new CustomOrderAmendmentService.OrderDetails(null,"Updated instructions"),
+                null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        assertEquals(40,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals(60,scalar(c,"SELECT line_total FROM custom_order_lines WHERE custom_order_line_id=9802"));
+        assertEquals("Updated instructions",text(c,"SELECT order_notes FROM custom_orders WHERE custom_order_id=980"));
+        c.commit();
+
+        var beforeAddition = CustomOrderAmendmentService.read(c,980,990,true);
+        replacement.addProperty("inventoryProductId",986);
+        var addition = List.of(new CustomOrderAmendmentService.Change(null,
+                gson.fromJson(replacement,ServerCustomOrderDataService.OrderLineRequest.class)));
+        var added = CustomOrderAmendmentService.save(c,980,990,beforeAddition,Map.of(),addition,new BigDecimal("100"),
+                "Add an inventory shirt",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        long addedId = ((Number)((List<?>)added.get("lineIds")).get(0)).longValue();
+        assertEquals(1,scalar(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=986 AND location_id=990"));
+        c.commit();
+        var beforeRemoval = CustomOrderAmendmentService.read(c,980,990,true);
+        var stockLine = beforeRemoval.lines().stream().filter(line -> line.id()==addedId).findFirst().orElseThrow();
+        var removed = CustomOrderAmendmentService.validate(beforeRemoval,beforeRemoval.version(),
+                List.of(new CustomOrderAmendmentService.Selection(addedId,stockLine.version())),List.of());
+        CustomOrderAmendmentService.save(c,980,990,beforeRemoval,removed,List.of(),BigDecimal.ZERO,
+                "Remove the inventory shirt",null,null,990,"Test Manager",device(),"Test POS",CustomOrderCredit::reject);
+        assertEquals(2,scalar(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=986 AND location_id=990"));
+        assertEquals(40,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=980"));
+        assertEquals("FULL",text(c,"SELECT return_status FROM custom_order_lines WHERE custom_order_line_id="+addedId));
+        c.commit();
+        c.setAutoCommit(true);
     }
 
     private static void businessCredit(Connection c) throws Exception {
@@ -186,8 +373,8 @@ class CustomOrderPendingPricingDatabaseTest {
         Object user=principal("AuthenticatedUser",991,"pricing-cashier","Test Cashier","","Pricing test cashier",990,"Test store","America/Guyana");
         var trust=Arrays.stream(LanApiServer.class.getDeclaredMethods()).filter(m->m.getName().equals("trustedCustomOrderRequest")).findFirst().orElseThrow();trust.setAccessible(true);
         var request=LanJson.create().fromJson("{\"customerName\":\"Test Customer\",\"customerPhone\":\"6000000\",\"pricingState\":\"PENDING\",\"pricingDeferReason\":\"Await production\",\"applyCustomerDiscount\":true,\"lines\":[{\"itemName\":\"Unmeasured manual item\",\"pricingType\":\"FIXED\"}]}",ServerCustomOrderDataService.OrderSaveRequest.class);
-        var trusted=(ServerCustomOrderDataService.OrderSaveRequest)trust.invoke(server,c,device,manager,user,request,false);
-        assertApi("ADMIN_REQUIRED",()->trust.invoke(server,c,device,cashier,user,request,true));
+        var trusted=(ServerCustomOrderDataService.OrderSaveRequest)trust.invoke(server,c,device,manager,user,request,false,null);
+        assertApi("ADMIN_REQUIRED",()->trust.invoke(server,c,device,cashier,user,request,true,null));
         assertEquals("PRICE_PENDING",trusted.paymentStatus());assertEquals(0,trusted.total().signum());assertNull(trusted.lines().get(0).widthValue());
         UUID did=UUID.fromString(device());String key=UUID.randomUUID().toString(),op="custom-orders.workflow.finalize_price.v1",hash=LanSecurity.sha256("pricing-test");
         assertNull(LanApiServer.loadIdempotentResult(c,did,key,op,hash));LanApiServer.completeIdempotency(c,did,key,Map.of("updated",true));

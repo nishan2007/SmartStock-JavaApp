@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { studioTemplateFormats as formats } from './file-identity.js';
 
 async function digest(path) {
     const hash = createHash('sha256');
     for await (const bytes of createReadStream(path)) hash.update(bytes);
     return hash.digest('hex');
 }
-const formats = { BADGE: '.sstbadge', BUSINESS_CARDS: '.sspub', LABELS: '.sspub', BILL_BOOKS: '.sspub' };
 const storeId = id => /^[1-9]\d{0,8}$/u.test(String(id));
 
 export async function importStudioExport({ source, destination, configuredStores }) {

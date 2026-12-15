@@ -15,6 +15,7 @@ For the database location ID `N`, the broker assigns:
 | Store Wi-Fi / LAN | `store-N-lan.deckers.gy` | Reserved private IPv4, browser HTTPS port 8444 |
 | Staff website / Deckers home-screen app | `store-N-web.deckers.gy` | Outbound tunnel, loopback employee listener on 8450, `/employees` only |
 | Administrator maintenance | `store-N-admin.deckers.gy` | Outbound tunnel, loopback SSH on 22, Cloudflare Access and existing SSH authorization |
+| Store Keys relay | `store-N-keys.deckers.gy` | Outbound tunnel, loopback HTTPS on 8451, exact `/v1/store-keys/peer` path |
 
 These are distinct security boundaries. Neither the HTTPS register API on 8443 nor the
 LAN browser listener, database, printers, cash drawers or network probe is tunneled.
@@ -30,6 +31,14 @@ choose another store's hostname or alter unrelated DNS. A replacement server fen
 previous connector before moving its DNS records; old live SSH sessions still require
 explicit termination during handover. Registry unavailability denies new cloud changes
 and does not stop local store operations.
+
+The Store Keys relay reuses managed remote provisioning when `PROVISION_STORE_KEYS` is
+enabled and the server reports the dedicated listener running. The broker verifies
+the source’s signed request and both server registrations, including the destination
+generation. It signs the forwarded request using a credential for that destination.
+The server saves that credential in its OS credential store. An unenrolled, fenced,
+or offline destination cannot serve keys through the broker. The destination’s live
+database remains the authority, and register HTTPS port 8443 stays on the LAN.
 
 ## Central deployment requirements
 
@@ -58,18 +67,86 @@ No broad zone credential needs to be installed on Rosehall or future store serve
 
 ## Windows server onboarding and updates
 
+### Managed SmartStock and storefront connectors
+
+In this candidate, completing Server Setup schedules provisioning in the background.
+A new Windows primary with untouched Employee Web settings gets its fixed managed
+staff address. Existing installations keep their saved Employee Web setting and
+origin. The wizard checks the managed employee listener with a store-specific
+health response. Pending health does not prevent local register setup.
+
+The packaged server uses `SmartStockManagedNetworkTunnel` for SmartStock and
+`SmartStockManagedStorefrontTunnel` for approved storefront origins. Each has its
+own connector ID and protected token. During a pilot the legacy tasks may still
+run. Removing them requires a verified route inventory and a separate cutover.
+Windows still starts the installed background server at sign-in to its service
+account. Test both the restart and sign-in sequence on each isolated server.
+
+The selected LAN adapter is tracked by its hardware address. A new preferred
+private IPv4 address on that adapter is reconciled under the same DNS name, with
+a 60-second DNS TTL and background reconciliation. If the adapter disappears
+or has multiple eligible addresses, the wizard can select it again. Reserve the
+address in the router when possible. External connector setup can continue
+while the LAN address or its DNS record needs attention. Register LAN discovery
+and mobile HTTPS still require separate device verification after a subnet change.
+
+### Isolated rollout settings
+
+Use the two registered test primaries and a mock or isolated DNS zone before any
+live route changes. The checked-in opt-in flags are off for the new storefront,
+peer routes and managed store directory.
+
+| Setting | Effect |
+| --- | --- |
+| `PROVISION_STORE_PEERS` | Enables identity-signed broker relay for Overseas Orders and loyalty on eligible Windows primaries. Existing explicitly configured peer secrets take precedence. |
+| `PROVISION_STORE_DIRECTORY` and `MANAGED_STORE_DIRECTORY` | Publish each registered primary's store name and ID once the managed employee HTTPS endpoint identifies that store. Allow the Deckers gateway to read the directory through its service binding. |
+| `MANAGED_EMPLOYEE_STORE_ID` | Routes the home/sign-in and existing standalone staff Worker paths to the chosen managed primary. Configure and verify company device approval separately on that primary. |
+| `SMARTSTOCK_AUXILIARY_ROUTES` | Central JSON map keyed by numeric store ID. `studio`, `scheduler`, `careers` or `wallet` set to `true` prepare only those paths at `store-N-support.deckers.gy`. Test exact public hosts, cookies, source-IP handling, callback paths and origin policy before pointing existing front doors at them. |
+| `PROVISION_STOREFRONT` and `STOREFRONT_STORE_IDS` | Approve which store IDs receive a separate storefront connector. The store must have an authorized PRIMARY server. |
+| `PROVISION_STOREFRONT_ENROLLMENT` and `MANAGED_STOREFRONT_ENROLLMENT` | Enable first-time enrollment at the broker and storefront Worker respectively. The broker grants each approved primary its own key, and Windows saves it with the protected storefront settings. The Worker reads registrations through the private `StorefrontDirectory` service binding. |
+| `MANAGED_STOREFRONT_ORIGINS` and `MANAGED_STUDIO_ORIGINS` | Migrate legacy origins to their named routes after staging. Automatically enrolled stores already use both named routes. |
+
+Configure the broker's `STOREFRONT_SESSION_KEY` secret once for the company. Use
+the existing storefront session key if the company already serves customers,
+or start with a new random 32-byte key encoded as Base64 for a new company.
+Individual stores receive distinct origin keys automatically. The storefront
+Worker does not receive the session key. Leave existing explicit origins and
+their credentials in place during staged rollout. They take precedence for
+their store IDs until migration is approved.
+
+For staging, deploy the broker first so its named service entrypoint exists,
+then deploy the storefront Worker with that binding. Enable enrollment on both
+staging deployments, approve the two test store IDs centrally, and run each
+Windows wizard. Verify the storefront can authenticate and synchronize each
+store before enabling any production rollout switches.
+
+The public installer Worker in this checkout serves verified downloads from
+its artifact bucket without a store login. Admin Web Status checks that endpoint
+independently and reports managed staff HTTPS when available. For legacy live
+deployments verify installer behavior before retiring their previous origin.
+
+Pilot both directions for Store Keys, Overseas Orders and loyalty. Check a
+lost response after a mutation with its original request ID. Stop each test
+connector, change one store's IP, check the other store remains reachable, and
+exercise a verified replacement that fences both old connectors. Continue to
+verify the OSV binding, SmartDrive, shopper sessions, Studio links and scheduled
+jobs before moving any existing public hostname. Keep the old origins available
+until store-specific acceptance is complete.
+
 The packaged background server starts the provisioning watcher in production only.
 Registers, Development/Test instances and inactive server roles cannot start it.
 Registration with the existing Server Setup Wizard and a verified PRIMARY assignment
 are prerequisites. The watcher runs outside the Swing event thread and retries every
-15 minutes. A cloud provisioning failure does not block LAN startup or local sales.
+minute. A cloud provisioning failure does not block LAN startup or local sales.
 
 If the server has exactly one usable physical private IPv4 address, setup can select it.
 When there is more than one, choose **Store network address** in the final Server Setup
 step. Advanced repair can use the machine-local file
 `~/.smartstock/network-provisioning/network.properties` with `lan.address=<chosen-IP>`.
-Setup requires that address to be statically configured. Confirm a matching router
-reservation separately; the app does not silently reconfigure an unknown router.
+Confirm the router reservation when appropriate. The wizard uses the address
+advertised by Windows and the watcher republishes a changed preferred address on
+the same adapter. Check that staff Wi-Fi can resolve that hostname and reach TCP
+8444 on the server.
 
 The watcher uses packaged PowerShell resources, a pinned Posh-ACME release from
 PowerShell Gallery, and a custom DNS-01 plugin. The plugin signs narrowly scoped broker
@@ -82,6 +159,13 @@ from repeatedly restarting the service. Existing employee origins are preserved 
 migration; managed origins are accepted only for this server's assigned store. New
 employee listeners follow their managed origin automatically;
 the existing administrator's employee-web enable/disable setting is preserved.
+
+The background server provisions the tunnel before requesting or renewing the LAN
+browser certificate. After a restart it resumes the installed connector after the
+background server authorizes the local store and confirms the PRIMARY role. The
+existing Windows background service starts at sign-in to the server account, so a
+Windows restart still requires that sign-in. Employee Web App follows its saved
+Start or Stop setting.
 
 The connector token is scoped to this server's tunnel. `cloudflared --token-file` needs
 an owner-only plaintext token file; its parent directory allows only the server user
@@ -136,7 +220,9 @@ Skeldon's address to Rosehall.
 3. Test unsigned, expired, replayed, wrong-store, standby and replaced-server requests.
    Confirm unrelated DNS conflicts stop setup instead of overwriting records.
 4. Verify normal DNS and trusted HTTPS from a second device and an iPhone home-screen
-   app, including an authenticated local-only screen and an off-LAN denial.
+   app. Start at the shared Deckers address with another workspace store selected
+   and verify that the app finds the store on Wi-Fi and offers the correct switch.
+   Confirm an authenticated local-only screen and an off-LAN denial.
 5. Verify the actual connector task, approved-user Access/MFA login, unapproved-user
    denial, SSH authorization and pinned host key from outside the store network.
 6. Exercise real renewal, restart, store handover and rollback. Check logon-start tasks

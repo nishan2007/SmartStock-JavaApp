@@ -24,6 +24,17 @@ final class LinkedRisoOutput {
         PublicationPreflight.requireMergeData(p);int sheets=new PublicationRenderer(p).sheets();if((long)sheets*selected.size()>1000)throw new IllegalArgumentException("Choose at most 1000 output sheets.");
         return new Job(p,List.copyOf(selected),sheets);
     }
+    static PrintCheck.Report check(Job job) throws InterruptedException {
+        Publication p=job.document().copy();
+        Set<String> selected=new HashSet<>();
+        for(String sub:job.subPages())for(var object:LinkedRiso.visible(p,0,sub))selected.add(object.id);
+        // Unprinted story frames can still consume linked text before a
+        // selected frame, so leave them in the layout used for the check.
+        for(var object:LinkedRiso.objects(p,0))
+            if(object.story.isBlank()&&!selected.contains(object.id))object.hidden=true;
+        return PrintCheck.publication(p).withDetails(job.subPages().size()+" linked sub-pages · "+job.count()+" output sheets");
+    }
+
     static BufferedImage raster(Job job,int index,int dpi){
         if(index<0||index>=job.count())throw new IllegalArgumentException("Invalid Riso output page.");
         String sub=job.subPages().get(index/job.sheets());var p=job.document();
@@ -48,7 +59,9 @@ final class LinkedRisoOutput {
         Paper paper=new Paper();paper.setSize(p.print.width*72/25.4,p.print.height*72/25.4);paper.setImageableArea(0,0,paper.getWidth(),paper.getHeight());var initial=printer.defaultPage();initial.setPaper(paper);printer.setPrintable((g,pf,index)->Printable.NO_SUCH_PAGE,initial);
         PrintRequestAttributeSet settings=new HashPrintRequestAttributeSet();settings.add(Sides.ONE_SIDED);settings.add(Chromaticity.MONOCHROME);settings.add(PublicationPrinting.requestedArea(p,printer.getPrintService(),settings));
         if(!printer.printDialog(settings))return null;
-        settings.add(Sides.ONE_SIDED);settings.remove(MediaPrintableArea.class);settings.add(PublicationPrinting.requestedArea(p,printer.getPrintService(),settings));var actual=printer.getPageFormat(settings);PublicationPrinting.requireFits(p,actual);
+        settings.add(Sides.ONE_SIDED);settings.remove(MediaPrintableArea.class);settings.add(PublicationPrinting.requestedArea(p,printer.getPrintService(),settings));var actual=printer.getPageFormat(settings);
+        var media=PublicationPrinting.mediaCheck(p,actual);
+        if(!media.warnings().isEmpty()&&!PrintCheck.review(parent,"Continue to printer…",()->media))return null;
         printer.setPrintable(new Printable(){int cached=-1;BufferedImage image;public int print(Graphics graphics,PageFormat pf,int index)throws PrinterException{if(index<0||index>=job.count())return NO_SUCH_PAGE;PublicationPrinting.requireFits(p,pf);try{if(cached!=index){image=raster(job,index,300);cached=index;}var g=(Graphics2D)graphics.create();try{g.drawImage(image,AffineTransform.getScaleInstance(pf.getWidth()/image.getWidth(),pf.getHeight()/image.getHeight()),null);}finally{g.dispose();}return PAGE_EXISTS;}catch(RuntimeException ex){throw new PrinterException(ex.getMessage());}}},actual);
         // Retain the verified dialog settings for the background print operation.
         return new PreparedPrint(printer,settings);

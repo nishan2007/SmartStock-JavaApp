@@ -99,10 +99,13 @@ class PublicationPrintingTest {
         PageFormat format=new PageFormat();format.setPaper(paper);return format;
     }
     private BufferedImage print(Publication p,PageFormat format)throws Exception{
+        return print(PublicationPrinting.printable(p),format,0);
+    }
+    private BufferedImage print(Printable printable,PageFormat format,int index)throws Exception{
         double dpi=300,scale=dpi/72;BufferedImage image=new BufferedImage((int)Math.ceil(format.getWidth()*scale),(int)Math.ceil(format.getHeight()*scale),BufferedImage.TYPE_INT_RGB);
         Graphics2D g=image.createGraphics();g.setColor(Color.WHITE);g.fillRect(0,0,image.getWidth(),image.getHeight());g.scale(scale,scale);
         g.clip(new java.awt.geom.Rectangle2D.Double(format.getImageableX(),format.getImageableY(),format.getImageableWidth(),format.getImageableHeight()));
-        try{assertEquals(Printable.PAGE_EXISTS,PublicationPrinting.printable(p).print(g,format,0));}finally{g.dispose();}return image;
+        try{assertEquals(Printable.PAGE_EXISTS,printable.print(g,format,index));}finally{g.dispose();}return image;
     }
     private int darkNear(BufferedImage image,double x,double y){
         int cx=(int)Math.round(x/25.4*300),cy=(int)Math.round(y/25.4*300),dark=0;
@@ -120,6 +123,89 @@ class PublicationPrintingTest {
         assertThrows(PrinterException.class,()->PublicationPrinting.requireFits(p,wrong));
         p.print.left=0;p.print.alignment="TOP_LEFT";
         assertDoesNotThrow(()->PublicationPrinting.requireFits(p,format(p,0)));
+    }
+    @Test void oneSelectedCupIsCenteredOnLetterInPreviewAndPrinterOutput() throws Exception {
+        var source = document();
+        source.sublimationBleed = 3.0;
+        source.width = 226;
+        source.height = 96;
+        source.print.rotate = true;
+        source.print.cropMarks = false;
+        source.pages.add(new Publication.Page());
+        var ink = new Publication.Element();
+        ink.type = "RECT"; ink.x = ink.y = 0; ink.fill = "#000000";
+        ink.width = source.width; ink.height = source.height;
+        source.pages.get(1).objects.add(ink);
+        var job = PublicationPrintOptions.select(source, java.util.List.of(1), false, false);
+        var bounds = PublicationPrinting.requiredArea(job);
+        assertEquals(107.95, bounds.getCenterX(), .001);
+        assertEquals(139.7, bounds.getCenterY(), .001);
+        assertEquals(0, source.print.offsetX, .001);
+        assertEquals(0, source.print.offsetY, .001);
+        for (var image : java.util.List.of(new publishing.PublicationRenderer(job).raster(0, 300), print(job, format(job, 4)))) {
+            assertEquals(0, darkNear(image, 59, 139.7));
+            assertTrue(darkNear(image, 61, 139.7) > 0);
+            assertTrue(darkNear(image, 155, 139.7) > 0);
+            assertEquals(0, darkNear(image, 157, 139.7));
+            assertEquals(0, darkNear(image, 108, 26));
+            assertTrue(darkNear(image, 108, 27.5) > 0);
+            assertTrue(darkNear(image, 108, 252) > 0);
+            assertEquals(0, darkNear(image, 108, 254));
+        }
+    }
+    @Test void optionalCenteringMovesOnlyTheThirdSelectedCup() throws Exception {
+        var source = document();
+        source.sublimationBleed = 3.;
+        source.width = 226;
+        source.height = 96;
+        source.print.rotate = true;
+        source.print.cropMarks = false;
+        for (int i = 1; i < 4; i++) source.pages.add(new Publication.Page());
+        for (int i : new int[]{0, 3}) {
+            var ink = new Publication.Element();
+            ink.type = "RECT"; ink.x = ink.y = 0; ink.fill = "#000000";
+            ink.width = source.width; ink.height = source.height;
+            source.pages.get(i).objects.add(ink);
+        }
+        source.pages.get(3).name = "Last checked design";
+        var job = PublicationPrintOptions.select(source, java.util.List.of(0, 2, 3), false, false);
+        var last = PublicationPrinting.lastTransfer(job);
+        assertNotNull(last);
+        assertEquals(1, last.index());
+        assertEquals("Last checked design", last.centered().pages.get(0).name);
+        assertEquals(3, job.pages.size());
+        assertEquals(0, job.print.offsetX, .001);
+        var normal = PublicationPrinting.printable(job, null);
+        var centered = PublicationPrinting.printable(job, last);
+        var paper = format(job, 4);
+        for (var output : java.util.List.of(normal, centered)) {
+            var first = print(output, paper, 0);
+            assertTrue(darkNear(first, 25, 140) > 0);
+            assertEquals(0, darkNear(first, 108, 140));
+        }
+        var side = print(normal, paper, 1);
+        assertTrue(darkNear(side, 25, 140) > 0);
+        assertEquals(0, darkNear(side, 108, 140));
+        for (var image : java.util.List.of(print(centered, paper, 1), new PublicationRenderer(last.centered()).raster(0, 300))) {
+            assertEquals(0, darkNear(image, 59, 140));
+            assertTrue(darkNear(image, 61, 140) > 0);
+            assertTrue(darkNear(image, 155, 140) > 0);
+            assertEquals(0, darkNear(image, 157, 140));
+        }
+        assertNull(PublicationPrinting.lastTransfer(PublicationPrintOptions.select(source, java.util.List.of(0, 1, 2, 3), false, false)));
+        var repeated = PublicationPrintOptions.select(source, java.util.List.of(3), false, false);
+        assertNull(PublicationPrinting.lastTransfer(repeated));
+        repeated.print.quantity = 3;
+        assertNotNull(PublicationPrinting.lastTransfer(repeated));
+    }
+    @Test void blocksSublimationClippingButAllowsASingleTransferThatFits(){
+        var p = document();
+        p.sublimationBleed = 3.0;
+        p.width = 198;
+        assertThrows(PrinterException.class, () -> PublicationPrinting.requireFits(p, format(p, 10)));
+        assertDoesNotThrow(() -> PublicationPrinting.requireFits(p, format(p, 5)));
+        p.width = 88.9;
+        assertDoesNotThrow(() -> PublicationPrinting.requireFits(p, format(p, 50)));
     }
     @Test void choosesLargestSupportedAreaInsteadOfLayoutMargins(){
         var p=document();PrintService service=(PrintService)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{PrintService.class},(proxy,method,args)->{

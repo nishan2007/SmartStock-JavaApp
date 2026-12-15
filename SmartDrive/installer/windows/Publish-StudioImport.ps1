@@ -30,7 +30,7 @@ $CatalogPath = [IO.Path]::GetFullPath($CatalogPath)
 $catalogParent = Split-Path -Path $CatalogPath -Parent
 Assert-PlainPath $catalogParent
 Assert-PlainPath $ImportRoot
-$formats = @{ BADGE='.sstbadge'; BUSINESS_CARDS='.sspub'; LABELS='.sspub'; BILL_BOOKS='.sspub' }
+$formats = @{ BADGE='.sstbadge'; BUSINESS_CARDS='.sspub'; LABELS='.sspub'; BILL_BOOKS='.sspub'; SUBLIMATION='.sspub' }
 $folders = @{}
 $plans = @()
 foreach ($record in $catalog.records) {

@@ -4,7 +4,7 @@ import utils.CurrencyFormatter;
 import managers.PermissionManager;
 import managers.NavigationManager;
 import services.LanApiClient;
-import services.CustomerPhotoService;
+
 import ui.components.CustomerTypeSelector;
 import ui.components.LoadingStatePanel;
 import ui.helpers.CachedUiLoader;
@@ -88,6 +88,11 @@ public class CustomerAccountDetails extends JFrame {
     private JLabel customOrderDueLabel;
     private JLabel totalDueLabel;
     private JTextField creditLimitField;
+    private JLabel creditHoldLabel;
+    private JButton creditHoldButton;
+    private boolean creditOnHold;
+    private boolean changingCreditHold;
+    private String creditHoldRequestKey;
     private JTextArea notesArea;
     private JButton saveButton;
     private DefaultTableModel transactionModel;
@@ -274,6 +279,16 @@ public class CustomerAccountDetails extends JFrame {
         addInfoField(grid, gbc, 6, 1, "WhatsApp:", whatsappOptInCheckBox);
         addInfoField(grid,gbc,7,1,"Account authorization:",requireChargeAuthorizationCheckBox);
         addInfoField(grid,gbc,8,0,"Custom-order deposit:",customOrderDepositExemptBox);
+        creditHoldLabel = new JLabel();
+        creditHoldButton = new JButton("Put Credit on Hold");
+        creditHoldButton.setVisible(canSetCreditLimit);
+        creditHoldButton.setEnabled(false);
+        creditHoldButton.addActionListener(e -> changeCreditHold());
+        JPanel creditHoldPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        creditHoldPanel.setOpaque(false);
+        creditHoldPanel.add(creditHoldLabel);
+        creditHoldPanel.add(creditHoldButton);
+        addInfoField(grid, gbc, 8, 1, "Credit status:", creditHoldPanel);
         addInfoField(grid,gbc,9,0,"Minutes Due:",minutesDueLabel);
         addInfoField(grid,gbc,9,1,"Account Credit Available:",accountCreditLabel);
         addInfoField(grid, gbc, 2, 0, "Email:", emailField);
@@ -416,6 +431,7 @@ public class CustomerAccountDetails extends JFrame {
     private void applyAccountSnapshot(AccountSnapshot snapshot) {
                 LanApiClient.CustomerAccountRecord account = snapshot.account();
                 currentAccount=account;
+                showCreditHold(account.creditOnHold());
                 String accountNumber=text(account.accountNumber());String name=text(account.name());
                 customerLabel = accountNumber.isBlank() ? name : accountNumber + " - " + name;
 
@@ -447,6 +463,41 @@ public class CustomerAccountDetails extends JFrame {
         if(a==null){JOptionPane.showMessageDialog(this,"No representative authorization is attached to this transaction.");return;}
         JPanel panel=new JPanel(new BorderLayout(10,10));JTextArea text=new JTextArea("Representative: "+a.representativeName()+"\nCaptured: "+formatTimestamp(a.capturedAtEpochMillis())+"\nCashier: "+a.capturedByName()+"\nDevice: "+a.deviceName()+(a.unsignedReason()==null||a.unsignedReason().isBlank()?"":"\nUnsigned reason: "+a.unsignedReason()));text.setEditable(false);text.setOpaque(false);panel.add(text,BorderLayout.NORTH);
         JLabel image=new JLabel(a.imageExpired()?"Signature image expired":"No signature captured",SwingConstants.CENTER);if(a.signaturePngBase64()!=null&&!a.signaturePngBase64().isBlank())try{var raw=java.util.Base64.getDecoder().decode(a.signaturePngBase64());var source=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(raw));if(source!=null){image.setIcon(new ImageIcon(source.getScaledInstance(620,240,Image.SCALE_SMOOTH)));image.setText("");}}catch(Exception ignored){}image.setBorder(BorderFactory.createLineBorder(Color.GRAY));panel.add(image);JOptionPane.showMessageDialog(this,panel,"Account Charge Authorization",JOptionPane.PLAIN_MESSAGE);
+    }
+
+    private void showCreditHold(boolean held) {
+        if (creditOnHold != held) creditHoldRequestKey = null;
+        creditOnHold = held;
+        creditHoldLabel.setText(held ? "Credit on hold" : "Credit enabled");
+        creditHoldButton.setText(held ? "Resume Credit" : "Put Credit on Hold");
+        creditHoldButton.setEnabled(canSetCreditLimit && !changingCreditHold);
+    }
+
+    private void changeCreditHold() {
+        if (!canSetCreditLimit || currentAccount == null || changingCreditHold) return;
+        boolean hold = !creditOnHold;
+        String title = hold ? "Put Credit on Hold" : "Resume Credit";
+        String message = hold
+                ? "Block new credit charges for this customer? Repayments will still be accepted."
+                : "Allow new credit charges for this customer under the current credit limit?";
+        if (JOptionPane.showConfirmDialog(this, message, title, JOptionPane.YES_NO_OPTION)
+                != JOptionPane.YES_OPTION) return;
+
+        if (creditHoldRequestKey == null) creditHoldRequestKey = UUID.randomUUID().toString();
+        String key = creditHoldRequestKey;
+        changingCreditHold = true;
+        creditHoldButton.setEnabled(false);
+        UiTaskRunner.submit(this, "customer-account.credit-hold",
+                () -> LanApiClient.setCustomerCreditHold(customerId, hold, key), held -> {
+                    changingCreditHold = false;
+                    creditHoldRequestKey = null;
+                    SessionDataCache.invalidate("customer-account:" + customerId);
+                    showCreditHold(held);
+                }, failure -> {
+                    changingCreditHold = false;
+                    showCreditHold(creditOnHold);
+                    JOptionPane.showMessageDialog(this, failure.getMessage(), title, JOptionPane.ERROR_MESSAGE);
+                });
     }
 
     private void saveAccountDetails() {
@@ -491,8 +542,9 @@ public class CustomerAccountDetails extends JFrame {
         String saveKey = pendingSaveKey;
         saveButton.setEnabled(false);
         UiTaskRunner.submit(this, "customer-account.save", () -> {
-            String uploaded=CustomerPhotoService.uploadLocalPhotoIfNeeded(photoInput,name);
+            String uploaded=CustomerFileLibrary.existing(photoInput);
             LanApiClient.saveCustomerAccount(new LanApiClient.CustomerAccountSaveRequest(customerId,accountNumber,name,customerTypeId,phone,email,savedCreditLimit,activeCheckBox.isSelected(),notes,customerSince,uploaded,whatsappOptInCheckBox.isSelected(),requireChargeAuthorizationCheckBox.isSelected(),request.salesDiscountEnabled(),request.salesDiscountPercent(),request.invoiceDiscountEnabled(),request.invoiceDiscountPercent(),request.customOrderDiscountEnabled(),request.customOrderDiscountPercent(),request.customOrderDepositExempt()).withAdditionalPhones(request.additionalPhone1(),request.additionalPhone2()).withPhoneLabels(request.phoneLabel(),request.additionalPhone1Label(),request.additionalPhone2Label()), saveKey);
+            CustomerFileLibrary.savePhoto(customerId,photoInput,saveKey);
             return null;
         }, ignored -> {
             pendingSaveKey=null;pendingFingerprint=null;

@@ -62,6 +62,108 @@ test('Home switches mounted screens using one employee session and the same CSRF
   assert.equal(location.pathname,'/employees/mobile-management/');
 });
 
+for(const companyApproval of [false,true])test(`workspace and temporary store selections route multiple apps (company approval ${companyApproval})`,async()=>{
+  const skeldon={id:1,name:'Skeldon'},rosehall={id:2,name:'Rosehall'},assigned=[skeldon,rosehall];
+  const apps=[{key:'ORDERS',name:'Orders',localOnly:false},{key:'INVENTORY',name:'Inventory',localOnly:false},
+    {key:'RECEIVING',name:'Receiving',localOnly:true}];
+  const elements=new Map(),calls=[],mounts=[];let rosehallOffline=true;
+  const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const location={pathname:'/employees/mobile-management/',href:'https://deckersapps.deckers.gy/employees/mobile-management/',hash:''};
+  const fetch=async(input,options)=>{
+    const url=new URL(input,location.href),route=url.pathname.split('/').pop(),body=JSON.parse(options.body);
+    const remote=url.hostname==='store-2-web.deckers.gy'||url.pathname.startsWith('/employees/stores/2/'),store=remote?rosehall:skeldon;
+    calls.push({url,route,body,options});
+    if(remote&&rosehallOffline)throw new TypeError('Failed to fetch');
+    const data=route==='session'?{csrfToken:`csrf-${store.id}`,locationId:store.id,employeeKey:'same-employee'}:
+      route==='state'?{screens:true,employeeName:'Employee',name:'Phone',apps,store:{...store,assigned}}:
+      route==='screen'?{app:body.app,path:'/employees/orders.html'}:
+      route==='network-challenge'?{challenge:`proof-${store.id}`,probeUrl:`https://store-${store.id}-lan.deckers.gy/mobile-management/network-probe`}:{};
+    return Response.json({ok:true,data});
+  };
+  const window={addEventListener(){},DeckersScreens:{mount:async(host,packet,bridge)=>{
+    mounts.push([packet.app,(await bridge.session()).locationId]);
+    const routes={ORDERS:'orders/dashboard',INVENTORY:'inventory/search',RECEIVING:'mobile/receiving/search'};
+    await bridge.api(routes[packet.app],{});return ()=>{};
+  }}};
+  vm.runInNewContext(source,{window,document:{getElementById:get,createElement:()=>new Element(),addEventListener(){},
+    querySelector:()=>companyApproval?{}:null},location,history:{replaceState(){}},fetch,URL,URLSearchParams,AbortController,AbortSignal,DOMException,setTimeout,clearTimeout});
+  await tick();
+  assert.equal(get('workspaceStore').value,'1');
+  get('nextStore').value='2';get('apps').children[0].onclick();await tick();
+  assert.match(get('status').textContent,/Could not connect to Rosehall/);
+  assert.equal(calls.filter(entry=>entry.route==='screen').length,0,'A failed Rosehall selection must never open the Skeldon app');
+  rosehallOffline=false;get('apps').children[0].onclick();await tick();
+  assert.equal(get('screenStore').textContent,'Rosehall');
+  await get('homeTab').onclick();await tick();
+  assert.equal(get('workspaceStore').value,'1');assert.equal(get('nextStore').value,'');
+  get('apps').children[1].onclick();await tick();
+  await get('homeTab').onclick();await tick();
+  get('workspaceStore').value='2';await get('workspaceStore').onchange();await tick();
+  get('apps').children[2].onclick();await tick();
+  await get('homeTab').onclick();await tick();
+  assert.equal(get('workspaceStore').value,'2');
+  assert.deepEqual(mounts,[['ORDERS',2],['INVENTORY',1],['RECEIVING',2]]);
+  const operations=calls.filter(entry=>entry.route==='screen-api');
+  const target=companyApproval?'https://deckersapps.deckers.gy/employees/stores/2':'https://store-2-web.deckers.gy';
+  assert.equal(calls.filter(entry=>entry.url.href===target+'/employees/api/v1/auth/session').length,2);
+  assert.ok(calls.every(entry=>entry.route!=='login'&&entry.route!=='verify'));
+  const operationPath='/employees/mobile-management/screen-api';
+  assert.deepEqual(operations.map(entry=>entry.url.href),[target+operationPath,'https://deckersapps.deckers.gy'+operationPath,target+operationPath]);
+  assert.equal(operations[0].options.headers['X-CSRF-Token'],'csrf-2');
+  assert.equal(operations[1].options.headers['X-CSRF-Token'],'csrf-1');
+  assert.equal(operations[0].options.credentials,'include');
+  assert.equal(operations[2].body.challenge,'proof-2');
+  assert.ok(calls.some(entry=>entry.route==='network-probe'&&entry.url.hostname==='store-2-lan.deckers.gy'&&entry.options.credentials==='omit'));
+  assert.equal(location.href,'https://deckersapps.deckers.gy/employees/mobile-management/');
+});
+
+test('discovers an assigned store on another network and switches only after confirmation',async()=>{
+  const skeldon={id:1,name:'Skeldon'},rosehall={id:2,name:'Rosehall'};
+  const elements=new Map(),calls=[];
+  function get(id){
+    if(!elements.has(id))elements.set(id,new Element());
+    return elements.get(id);
+  }
+  get('networkDialog').showModal=()=>{get('networkDialog').open=true;};
+  get('networkDialog').close=()=>{get('networkDialog').open=false;};
+  get('networkStoreSwitch').remove=()=>elements.delete('networkStoreSwitch');
+  get('networkMessage').after=button=>elements.set(button.id,button);
+  const location={pathname:'/employees/mobile-management/',href:'https://deckersapps.deckers.gy/employees/mobile-management/',hash:''};
+  const fetch=async(input,options)=>{
+    const url=new URL(input,location.href),route=url.pathname.split('/').pop();
+    calls.push({url,route,options});
+    if(route==='network-location'){
+      assert.equal(url.port,'8444');
+      assert.equal(options.credentials,'omit');
+      assert.equal(options.redirect,'error');
+      assert.equal(options.body,undefined);
+      // A stale DNS entry points at Rosehall under Skeldon's name.
+      return Response.json({storeId:2});
+    }
+    if(route==='network-probe')throw new TypeError('Skeldon is unreachable');
+    const store=url.hostname==='store-2-web.deckers.gy'?rosehall:skeldon;
+    const data=route==='session'?{csrfToken:`csrf-${store.id}`,locationId:store.id,employeeKey:'same-employee'}:
+      route==='state'?{screens:true,employeeName:'Employee',name:'Phone',store:{...store,assigned:[skeldon,rosehall]},
+        apps:[{key:'RECEIVING',name:'Receiving',localOnly:true}]}:
+      route==='network-challenge'?{challenge:'skeldon-proof',probeUrl:'https://store-1-lan.deckers.gy:8444/mobile-management/network-probe'}:{};
+    return Response.json({ok:true,data});
+  };
+  const document={getElementById:id=>id==='networkStoreSwitch'?elements.get(id):get(id),createElement:()=>new Element(),addEventListener(){}};
+  vm.runInNewContext(source,{window:{addEventListener(){}},document,location,history:{replaceState(){}},fetch,URL,URLSearchParams,
+    AbortController,AbortSignal,DOMException,setTimeout:(fn,ms)=>setTimeout(fn,ms===250?0:ms),clearTimeout});
+  await tick();
+  assert.equal(get('connectionText').textContent,'Rosehall network reached');
+  assert.equal(get('workspaceStore').value,'1');
+  assert.ok(calls.every(entry=>entry.url.hostname!=='store-2-web.deckers.gy'));
+  get('apps').children[0].onclick();await tick();
+  assert.equal(get('networkStoreSwitch').textContent,'Switch to Rosehall');
+  assert.ok(calls.every(entry=>entry.route!=='screen'&&entry.url.hostname!=='store-2-web.deckers.gy'));
+  await get('networkStoreSwitch').onclick();await tick();
+  assert.equal(get('workspaceStore').value,'2');
+  assert.ok(calls.some(entry=>entry.route==='state'&&entry.url.hostname==='store-2-web.deckers.gy'
+    &&entry.options.headers['X-Deckers-Workspace-Store']==='2'));
+});
+
 
 for(const remembered of [false,true])test('closing workspace revokes only temporary sessions: '+remembered,async()=>{
   const elements=new Map(),events={},calls=[];

@@ -84,6 +84,7 @@ public final class SchedulerWebRuntimeController implements AutoCloseable {
                 heartbeat.executeUpdate();
             }
         } catch (Exception exception) {
+            WebStatusService.failed("scheduler",exception);
             stopServer();
             retryAfter = Instant.now().plusSeconds(30);
             releaseLease();

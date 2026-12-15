@@ -27,7 +27,7 @@ export async function queueRoute(request,env,configured){
  if(request.headers.get('Content-Type')!=='image/jpeg')return json('Send a JPEG photo.',415);
  try{
   const body=await bounded(request,2*1024*1024);
-  const destination=new URL('/shop/internal/studio-photo-queue',store.url);destination.search=new URLSearchParams({uploadId:id,name,removeBackground}).toString();
+  const destination=new URL('/shop/internal/studio-photo-queue',store.studioUrl||store.url);destination.search=new URLSearchParams({uploadId:id,name,removeBackground}).toString();
   // Workers supports manual/follow, but throws before sending for redirect: 'error'.
   // Reject 3xx below so photo bytes and credentials never follow a redirect.
   const response=await fetch(destination,{method:'POST',headers:{'Content-Type':'image/jpeg',Authorization:token,'X-Storefront-Key':key,'X-Storefront-Instance':store.instanceId},body,redirect:'manual',signal:AbortSignal.timeout(25000)});

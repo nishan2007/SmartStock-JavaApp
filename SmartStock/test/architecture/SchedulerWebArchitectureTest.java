@@ -55,10 +55,10 @@ class SchedulerWebArchitectureTest {
     @Test void autoSchedulePromptsForEmployeesAndExcludesAdministratorsByDefault()throws Exception{
         String javascript=Files.readString(ROOT.resolve("scheduler-web/app.js"));
         String employees=Files.readString(ROOT.resolve("services/ServerEmployeeScheduleService.java"));
-        assertTrue(javascript.contains("Choose employees"));
+        assertTrue(javascript.contains("Select the employees to include."));
         assertTrue(javascript.contains("name=\"autoEmployee\""));
-        assertTrue(javascript.contains("e.administrator?'':'checked'"));
-        assertTrue(javascript.contains("employeeIds=[...document.querySelectorAll"));
+        assertTrue(javascript.contains("state.employees.filter(employee => !employee.administrator)"));
+        assertTrue(javascript.contains("input[name=\"autoEmployee\"]:checked"));
         assertTrue(employees.contains("isAdministratorRole"));
         assertTrue(employees.contains("r.role_name"));
     }

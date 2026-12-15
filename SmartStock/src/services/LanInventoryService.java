@@ -55,18 +55,24 @@ final class LanInventoryService {
 
     static List<Map<String, Object>> receivingSearch(Connection c, String search,
                                                       int userId, int locationId) throws Exception {
+        return receivingSearch(c, search, userId, locationId, false);
+    }
+
+    static List<Map<String, Object>> receivingSearch(Connection c, String search,
+                                                      int userId, int locationId, boolean exactBarcode) throws Exception {
         requireAnyPermission(c, userId, "RECEIVING_INVENTORY", "RECORD_STOCK_EXPENSE");
         String query = text(search, 300);
         if (query.isBlank()) return List.of();
         String sql = ("""
-                SELECT item_type,item_id,name,description,code,quantity_on_hand,item_type_name,brand_name,price,color,flavor,image_url,size,sales_shelf FROM (
+                SELECT item_type,item_id,name,description,code,quantity_on_hand,item_type_name,brand_name,price,color,flavor,image_url,size,sales_shelf,barcode,label_name FROM (
                   SELECT 'Product' item_type,p.product_id item_id,
                     p.name||CASE WHEN COALESCE(p.size,'')='' THEN '' ELSE ' ('||p.size||')' END name,
                     COALESCE(p.description,'') description,COALESCE(p.sku,'') code,
                     COALESCE(i.quantity_on_hand,0) quantity_on_hand,COALESCE(it.name,'') item_type_name,
                     COALESCE(ib.name,'') brand_name,COALESCE(p.price,0) price,
                     COALESCE(p.color,'') color,COALESCE(p.flavor,'') flavor,COALESCE(p.image_url,'') image_url,
-                    COALESCE(p.size,'') size,COALESCE(sl.name,'') sales_shelf
+                    COALESCE(p.size,'') size,COALESCE(sl.name,'') sales_shelf,
+                    COALESCE(p.barcode,'') barcode,p.name label_name
                   FROM products p LEFT JOIN inventory i ON i.product_id=p.product_id AND i.location_id=?
                   LEFT JOIN product_shelf_assignments psa ON psa.product_id=p.product_id AND psa.location_id=?
                   LEFT JOIN shelf_locations sl ON sl.shelf_location_id=psa.shelf_location_id
@@ -77,7 +83,8 @@ final class LanInventoryService {
                   SELECT 'Custom Item',coi.custom_item_id,coi.item_name,COALESCE(coi.description,''),
                     COALESCE(NULLIF(coi.sku,''),NULLIF(coi.barcode,''),'CUSTOM-'||coi.custom_item_id),
                     COALESCE(custom_stock_value(coi.custom_item_id,NULL,__CUSTOM_STORE__,'quantity_on_hand'),0),COALESCE(it.name,''),COALESCE(ib.name,''),
-                    COALESCE(coi.fixed_price,coi.area_price,0),'' color,'' flavor,COALESCE(coi.image_url,''),'' size,NULL
+                    COALESCE(coi.fixed_price,coi.area_price,0),COALESCE(coi.color,''),'' flavor,
+                    COALESCE(coi.image_url,''),COALESCE(coi.size,''),NULL,COALESCE(coi.barcode,''),coi.item_name
                   FROM custom_order_items coi LEFT JOIN item_types it ON it.item_type_id=coi.item_type_id
                   LEFT JOIN item_brands ib ON ib.brand_id=coi.brand_id WHERE coi.is_active=TRUE AND coi.is_archived=FALSE
                     AND COALESCE(coi.product_type,'INVENTORY')='INVENTORY'
@@ -87,32 +94,54 @@ final class LanInventoryService {
                     COALESCE(coi.description,''),COALESCE(NULLIF(coiv.sku,''),NULLIF(coiv.barcode,''),
                     'CUSTOM-'||coi.custom_item_id||'-'||coiv.custom_variant_id),COALESCE(custom_stock_value(coiv.custom_item_id,coiv.custom_variant_id,__CUSTOM_STORE__,'quantity_on_hand'),0),
                     COALESCE(it.name,''),COALESCE(ib.name,''),COALESCE(coiv.fixed_price,coi.fixed_price,coi.area_price,0),
-                    '' color,'' flavor,COALESCE(NULLIF(coiv.image_url,''),coi.image_url,''),'' size,NULL
+                    COALESCE(NULLIF(BTRIM(coiv.color),''),NULLIF(BTRIM(coi.color),''),''),
+                    '' flavor,COALESCE(NULLIF(coiv.image_url,''),coi.image_url,''),
+                    COALESCE(NULLIF(BTRIM(coiv.size),''),NULLIF(BTRIM(coi.size),''),''),NULL,
+                    COALESCE(coiv.barcode,''),CONCAT_WS(CHR(10),coi.item_name,NULLIF(BTRIM(coiv.variant_name),''))
                   FROM custom_order_item_variants coiv JOIN custom_order_items coi ON coi.custom_item_id=coiv.custom_item_id
-                  LEFT JOIN item_types it ON it.item_type_id=coi.item_type_id LEFT JOIN item_brands ib ON ib.brand_id=coi.brand_id
+                  LEFT JOIN item_types it ON it.item_type_id=coi.item_type_id
+                  LEFT JOIN item_brands ib ON ib.brand_id=COALESCE(coiv.brand_id,coi.brand_id)
                   WHERE coi.is_active=TRUE AND coi.is_archived=FALSE AND coiv.is_active=TRUE
                     AND COALESCE(coi.product_type,'INVENTORY')='INVENTORY' AND %s
                 ) matched ORDER BY item_type,name LIMIT 300
-                """).replace("__CUSTOM_STORE__",Integer.toString(locationId)).formatted(ProductSearchHelper.predicate("p", locationId, query),
-                ProductSearchHelper.customItemPredicate("coi", query),
-                ProductSearchHelper.customVariantPredicate("coi", "coiv", query));
+                """).replace("__CUSTOM_STORE__",Integer.toString(locationId)).formatted(
+                exactBarcode ? "p.is_active=TRUE AND " + barcodeMatch("p","product_barcodes","product_id")
+                        : ProductSearchHelper.predicate("p", locationId, query),
+                exactBarcode ? barcodeMatch("coi","custom_order_item_barcodes","custom_item_id")
+                        : ProductSearchHelper.customItemPredicate("coi", query),
+                exactBarcode ? barcodeMatch("coiv","custom_order_item_variant_barcodes","custom_variant_id")
+                        : ProductSearchHelper.customVariantPredicate("coi", "coiv", query));
         List<Map<String, Object>> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setInt(1, locationId);
             ps.setInt(2, locationId);
-            int index = ProductSearchHelper.bindTokens(ps, 3, query);
-            index = ProductSearchHelper.bindTokens(ps, index, query);
-            ProductSearchHelper.bindTokens(ps, index, query);
+            if (exactBarcode) {
+                var candidates = c.createArrayOf("text", BarcodeNormalizer.lookupCandidates(query).toArray());
+                for (int index = 3; index <= 8; index++) ps.setArray(index, candidates);
+            } else {
+                int index = ProductSearchHelper.bindTokens(ps, 3, query);
+                index = ProductSearchHelper.bindTokens(ps, index, query);
+                ProductSearchHelper.bindTokens(ps, index, query);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) rows.add(map(
                         "itemType", rs.getString(1), "itemId", rs.getInt(2), "name", rs.getString(3),
                         "description", rs.getString(4), "code", rs.getString(5), "quantityOnHand", rs.getInt(6),
                         "itemTypeName",rs.getString(7),"brandName",rs.getString(8),"price",rs.getBigDecimal(9),
                         "color",rs.getString(10),"flavor",rs.getString(11),"imageUrl",rs.getString(12),
-                        "size",rs.getString(13),"salesShelf",rs.getString(14)));
+                        "size",rs.getString(13),"salesShelf",rs.getString(14),
+                        "barcode",rs.getString(15),"labelName",rs.getString(16)));
             }
         }
         return rows;
+    }
+
+    private static String barcodeMatch(String item, String barcodes, String id) {
+        return """
+                (UPPER(REGEXP_REPLACE(COALESCE(%1$s.barcode,''), '[\\s-]+', '', 'g')) = ANY (?)
+                  OR EXISTS (SELECT 1 FROM %2$s codes WHERE codes.%3$s=%1$s.%3$s
+                    AND UPPER(REGEXP_REPLACE(codes.barcode, '[\\s-]+', '', 'g')) = ANY (?)))
+                """.formatted(item, barcodes, id);
     }
 
     static Map<String, Object> inventory(Connection c, JsonObject body,

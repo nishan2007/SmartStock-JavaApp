@@ -16,11 +16,16 @@ import publishing.TextAlignment;
 public final class BadgeTemplate {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     public static final int MAX_BYTES = 8 * 1024 * 1024;
+    static final double MAX_PICTURE_MM = 2000;
     static String portableJson(BadgeTemplate template){
         var json=new Gson().toJsonTree(template).getAsJsonObject();
         for(var value:portableElements(json)){var element=value.getAsJsonObject();for(String name:new String[]{"italic","underline","strike","textOutline"})if(!element.get(name).getAsBoolean())element.remove(name);if(!element.has("textOutline")){element.remove("textOutlineColor");element.remove("textOutlineWidth");}}
         // Default layer settings are implicit in older store servers' portable format.
-        for(var value:portableElements(json)){var element=value.getAsJsonObject();if(element.get("rotation").getAsDouble()==0)element.remove("rotation");if(!element.get("hidden").getAsBoolean())element.remove("hidden");if(element.get("transparency").getAsInt()==0)element.remove("transparency");}
+        for(var value:portableElements(json)){var element=value.getAsJsonObject();if(element.get("rotation").getAsDouble()==0)element.remove("rotation");if(!element.get("hidden").getAsBoolean())element.remove("hidden");if(element.get("transparency").getAsInt()==0)element.remove("transparency");
+            if (element.get("cropX").getAsDouble() == 0 && element.get("cropY").getAsDouble() == 0
+                    && element.get("cropWidth").getAsDouble() == 1 && element.get("cropHeight").getAsDouble() == 1)
+                for (String key : List.of("cropX", "cropY", "cropWidth", "cropHeight")) element.remove(key);
+        }
         return json.toString();
     }
     private static com.google.gson.JsonArray portableElements(com.google.gson.JsonObject json) {
@@ -57,12 +62,16 @@ public final class BadgeTemplate {
         PhotoFraming stylePhoto(PhotoFraming frame){return frame.styled(photoBackgroundEnabled?Color.decode(photoBackgroundColor):null,photoOutlineEnabled?Color.decode(photoOutlineColor):null);}
         public String label, type = "TEXT", text = "", field = "", font = "Arial", color = "#000000", image = "";
         public double x, y, width, height, rotation, fontMm = 3;
+        public double cropX, cropY, cropWidth = 1, cropHeight = 1;
         public boolean bold,italic,underline,strike,textOutline;
         public TextAlignment textAlignment;
         public String textOutlineColor="#000000";
         public double textOutlineWidth=.2;
         private transient String decodedSource;
         private transient BufferedImage decodedArtwork;
+
+        boolean isPicture() { return "IMAGE".equals(type) || "PHOTO".equals(type); }
+        PictureCrop crop() { return new PictureCrop(cropX, cropY, cropWidth, cropHeight); }
 
         BufferedImage artwork() throws IOException {
             if (decodedArtwork == null || !Objects.equals(decodedSource, image)) {
@@ -131,9 +140,14 @@ public final class BadgeTemplate {
         for (Element e : allElements()) {
             if (e == null || e.label == null || e.label.isBlank() || e.label.length() > 160
                     || !Set.of("TEXT", "IMAGE", "PHOTO", "QR", "RECT", "ELLIPSE", "TRIANGLE", "LINE").contains(e.type == null ? "" : e.type)) throw new IllegalArgumentException("Invalid element.");
-            if (!finite(e.x, -1000, 1000) || !finite(e.y, -1000, 1000) || !finite(e.rotation,-360,360) || !finite(e.width, .01,Math.abs(Math.sin(Math.toRadians(e.rotation)))>.001?Math.max(widthMm,heightMm):widthMm)
-                    || !finite(e.height, .01,Math.abs(Math.sin(Math.toRadians(e.rotation)))>.001?Math.max(widthMm,heightMm):heightMm))
+            boolean rotated = Math.abs(Math.sin(Math.toRadians(e.rotation))) > .001;
+            double maxWidth = e.isPicture() ? MAX_PICTURE_MM : rotated ? Math.max(widthMm, heightMm) : widthMm;
+            double maxHeight = e.isPicture() ? MAX_PICTURE_MM : rotated ? Math.max(widthMm, heightMm) : heightMm;
+            if (!finite(e.x, -1000, 1000) || !finite(e.y, -1000, 1000) || !finite(e.rotation,-360,360)
+                    || !finite(e.width, .01, maxWidth) || !finite(e.height, .01, maxHeight))
                 throw new IllegalArgumentException(e.label + " has invalid workspace coordinates or dimensions.");
+            if (!e.crop().valid() || (!"IMAGE".equals(e.type) && !PictureCrop.FULL.equals(e.crop())))
+                throw new IllegalArgumentException("Invalid artwork crop.");
             if (e.text == null || e.text.length() > 1000 || e.field == null || !e.field.matches("[A-Za-z][A-Za-z0-9_]{0,39}|"))
                 throw new IllegalArgumentException("Invalid text or field name.");
             if ("QR".equals(e.type) && e.field.isEmpty()) throw new IllegalArgumentException("A QR layer requires a data field.");
@@ -205,7 +219,7 @@ public final class BadgeTemplate {
                             case "LINE" -> layer.fillRect(x,y,ew,Math.max(1,eh));
                         }
                     }
-                    else if ("IMAGE".equals(e.type)) layer.drawImage(e.artwork(),x,y,ew,eh,null);
+                    else if ("IMAGE".equals(e.type)) layer.drawImage(e.crop().region(e.artwork()),x,y,ew,eh,null);
                     else if ("QR".equals(e.type)) {
                         String value=values.getOrDefault(e.field,"");
                         if(!value.isBlank()) paintQr(layer,value,x,y,ew,eh);

@@ -37,10 +37,17 @@ public final class ServerEmployeeAutoScheduleService {
     private static final int TARGET_WORK_DAYS = 6;
     private static final int MIN_DAILY_STAFF = 2;
     private static final int HISTORY_WEEKS = 4;
-    private static final LocalTime PREFERRED_LUNCH_START = LocalTime.of(11, 30);
-    private static final LocalTime PREFERRED_LUNCH_END = LocalTime.of(14, 0);
-    private static final LocalTime EXTENDED_LUNCH_START = LocalTime.of(11, 0);
-    private static final LocalTime EXTENDED_LUNCH_END = LocalTime.of(14, 30);
+    private static final LocalTime DEFAULT_FIRST_LUNCH = EmployeeAutoScheduleService.DEFAULT_FIRST_LUNCH;
+    private static final LocalTime PREFERRED_LUNCH_END = EmployeeAutoScheduleService.LAST_FIRST_LUNCH;
+    private static final LocalTime LAST_LUNCH_START = LocalTime.of(15, 0);
+    private static final LocalTime LAST_LUNCH_END = LocalTime.of(15, 30);
+    private static final LocalTime LUNCH_RUSH_START = LocalTime.NOON;
+    private static final LocalTime LUNCH_RUSH_END = LocalTime.of(12, 15);
+    private static final int LUNCH_MINUTES = EmployeeScheduleService.LUNCH_DURATION_MINUTES;
+    private static final int SHORT_LUNCH_MINUTES = EmployeeScheduleService.SHORT_LUNCH_DURATION_MINUTES;
+    private static final int LUNCH_SLOT_MINUTES = 15;
+    private static final int LUNCH_SEARCH_LIMIT = 50_000;
+    private static final int DEFAULT_MINIMUM_WORKING = EmployeeAutoScheduleService.DEFAULT_MINIMUM_WORKING_DURING_LUNCH;
     private static final ThreadLocal<RequestContext> REQUEST_CONTEXT = new ThreadLocal<>();
 
     public enum WarningLevel { INFO, WARNING }
@@ -50,11 +57,21 @@ public final class ServerEmployeeAutoScheduleService {
 
     public record ScheduleEntry(int userId, String displayName, String username, LocalDate workDate,
                                 UUID shiftId, String shiftName, LocalTime shiftStartTime,
-                                LocalTime shiftEndTime, LocalTime lunchStartTime, boolean proposed) {
+                                LocalTime shiftEndTime, LocalTime lunchStartTime, boolean proposed, Integer lunchDurationMinutes) {
+        public ScheduleEntry { if (lunchDurationMinutes == null) lunchDurationMinutes = LUNCH_MINUTES; }
+        public ScheduleEntry(int userId, String displayName, String username, LocalDate workDate,
+                             UUID shiftId, String shiftName, LocalTime shiftStartTime, LocalTime shiftEndTime,
+                             LocalTime lunchStartTime, boolean proposed) {
+            this(userId, displayName, username, workDate, shiftId, shiftName, shiftStartTime, shiftEndTime,
+                    lunchStartTime, proposed, LUNCH_MINUTES);
+        }
+        public LocalTime lunchEndTime() { return lunchStartTime == null ? null : lunchStartTime.plusMinutes(lunchDurationMinutes); }
     }
 
     public record DailyCoverage(LocalDate workDate, int existingCount, int proposedCount,
-                                int totalCount, Map<String, Integer> shiftCounts) {
+                                int totalCount, Map<String, Integer> shiftCounts,
+                                int minimumWorkingDuringLunch, boolean lunchCoverageBlocked, LocalTime firstLunch,
+                                boolean lunchSettingsChanged) {
     }
 
     public record AutoScheduleProposal(UUID proposalId, int locationId,
@@ -71,15 +88,27 @@ public final class ServerEmployeeAutoScheduleService {
     private record AssignmentRow(int locationId, int userId, String displayName, String username,
                                  LocalDate workDate, UUID shiftId, String shiftName,
                                  LocalTime shiftStart, LocalTime shiftEnd, LocalTime lunchStart,
-                                 Timestamp updatedAt) {
+                                 int lunchDurationMinutes, LocalTime dayFirstLunch, Integer dayMinimumWorking, Timestamp updatedAt) {
+        ScheduleEntry toEntry() {
+            return new ScheduleEntry(userId, displayName, username, workDate, shiftId, shiftName, shiftStart,
+                    shiftEnd, lunchStart, false, lunchDurationMinutes);
+        }
     }
 
     private record AssignmentKey(int userId, LocalDate workDate) {
     }
 
-    private record LunchInterval(LocalTime start, LocalTime end) {
-        boolean overlaps(LunchInterval other) {
-            return start.isBefore(other.end) && other.start.isBefore(end);
+    private record LunchSlot(int start, int units) { }
+
+    static final class LunchReplanConflict extends SQLException {
+        LunchReplanConflict(int minimumWorking) {
+            super("The employee could not be removed. The remaining lunches cannot finish by 3:30 PM while keeping at least "
+                    + minimumWorking + " on duty. Adjust the shifts or add coverage and try again.");
+        }
+
+        LunchReplanConflict(String store, LunchReplanConflict cause) {
+            super("The employee could not be reassigned. " + store + " cannot meet its lunch coverage settings. "
+                    + "Adjust the shifts or add coverage and try again.", cause);
         }
     }
 
@@ -143,11 +172,78 @@ public final class ServerEmployeeAutoScheduleService {
                                                      LocalDate requestedEnd,
                                                      Set<Integer> includedEmployeeIds,
                                                      RandomGenerator random) throws SQLException {
+        return generateRange(locationId, requestedStart, requestedEnd, includedEmployeeIds, Map.of(), Map.of(), random);
+    }
+
+    public static AutoScheduleProposal generateRangeWithLunchSettings(int locationId, LocalDate start, LocalDate end,
+            Set<Integer> employees, Map<LocalDate, LocalTime> firstLunchStarts, Map<LocalDate, Integer> minimumWorkingByDate) throws SQLException {
+        return generateRange(locationId, start, end, employees, firstLunchStarts, minimumWorkingByDate, new SplittableRandom());
+    }
+
+    static Map<LocalDate, LocalTime> parseFirstLunchStarts(com.google.gson.JsonElement value) throws SQLException {
+        if (value == null || value.isJsonNull()) return Map.of();
+        if (!value.isJsonObject()) throw new SQLException("Enter first lunch times by date.");
+        Map<LocalDate, LocalTime> starts = new HashMap<>();
+        for (var entry : value.getAsJsonObject().entrySet()) {
+            if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isString()) {
+                throw new SQLException("Enter a valid first lunch time for each adjusted date.");
+            }
+            try {
+                starts.put(LocalDate.parse(entry.getKey()), LocalTime.parse(entry.getValue().getAsString()));
+            } catch (java.time.format.DateTimeParseException ex) {
+                throw new SQLException("Enter a valid date and first lunch time.", ex);
+            }
+        }
+        return starts;
+    }
+
+    static Map<LocalDate, Integer> parseMinimumWorkingByDate(com.google.gson.JsonElement value) throws SQLException {
+        if (value == null || value.isJsonNull()) return Map.of();
+        if (!value.isJsonObject()) throw new SQLException("Enter the minimum number working during lunch by date.");
+        Map<LocalDate, Integer> minimums = new HashMap<>();
+        for (var entry : value.getAsJsonObject().entrySet()) {
+            var count = entry.getValue();
+            if (!count.isJsonPrimitive() || !count.getAsJsonPrimitive().isNumber()) {
+                throw new SQLException("Enter a whole number for the minimum working during lunch.");
+            }
+            try {
+                int minimum = count.getAsBigDecimal().intValueExact();
+                if (minimum < 1) throw new SQLException("At least one employee must stay working during lunch.");
+                minimums.put(LocalDate.parse(entry.getKey()), minimum);
+            } catch (ArithmeticException | IllegalArgumentException | java.time.format.DateTimeParseException ex) {
+                throw new SQLException("Enter a valid date and positive whole number for the lunch staffing minimum.", ex);
+            }
+        }
+        return minimums;
+    }
+
+    private static AutoScheduleProposal generateRange(int locationId, LocalDate requestedStart, LocalDate requestedEnd,
+                                                       Set<Integer> includedEmployeeIds,
+                                                       Map<LocalDate, LocalTime> firstLunchStarts,
+                                                       Map<LocalDate, Integer> minimumWorkingByDate,
+                                                       RandomGenerator random) throws SQLException {
         requireLocationEditAccess(locationId);
         Objects.requireNonNull(requestedStart, "periodStart");
         Objects.requireNonNull(requestedEnd, "periodEnd");
         Objects.requireNonNull(random, "random");
         if (requestedEnd.isBefore(requestedStart)) throw new SQLException("Schedule period end cannot be before its start.");
+        for (var entry : firstLunchStarts.entrySet()) {
+            LocalDate date = entry.getKey();
+            LocalTime time = entry.getValue();
+            if (date.isBefore(requestedStart) || date.isAfter(requestedEnd)) {
+                throw new SQLException("First lunch dates must be within the schedule period.");
+            }
+            if (time.isBefore(DEFAULT_FIRST_LUNCH) || time.isAfter(PREFERRED_LUNCH_END)
+                    || time.getMinute() % 15 != 0 || time.getSecond() != 0 || time.getNano() != 0) {
+                throw new SQLException("First lunch must be in 15-minute increments from 11:30 AM to 2:00 PM.");
+            }
+        }
+        for (var entry : minimumWorkingByDate.entrySet()) {
+            LocalDate date = entry.getKey();
+            if (date.isBefore(requestedStart) || date.isAfter(requestedEnd) || entry.getValue() < 1) {
+                throw new SQLException("Lunch staffing minimums must be positive and within the schedule period.");
+            }
+        }
         Set<Integer> selectedEmployeeIds = includedEmployeeIds == null
                 ? null : Set.copyOf(includedEmployeeIds);
         LocalDate fingerprintStart = requestedStart.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
@@ -161,7 +257,8 @@ public final class ServerEmployeeAutoScheduleService {
         List<DailyCoverage> coverage = new ArrayList<>();
         List<ScheduleWarning> warnings = new ArrayList<>();
         for (LocalDate week = fingerprintStart; !week.isAfter(fingerprintEnd); week = week.plusWeeks(1)) {
-            AutoScheduleProposal weekly = generateSingleWeek(locationId, week, selectedEmployeeIds, random);
+            AutoScheduleProposal weekly = generateSingleWeek(locationId, week, selectedEmployeeIds,
+                    firstLunchStarts, minimumWorkingByDate, random);
             weekly.entries().stream()
                     .filter(entry -> !entry.workDate().isBefore(requestedStart) && !entry.workDate().isAfter(requestedEnd))
                     .forEach(entries::add);
@@ -191,6 +288,8 @@ public final class ServerEmployeeAutoScheduleService {
 
     private static AutoScheduleProposal generateSingleWeek(int locationId, LocalDate requestedWeekStart,
                                                            Set<Integer> includedEmployeeIds,
+                                                           Map<LocalDate, LocalTime> firstLunchStarts,
+                                                           Map<LocalDate, Integer> minimumWorkingByDate,
                                                            RandomGenerator random) throws SQLException {
         requireLocationEditAccess(locationId);
         Objects.requireNonNull(random, "random");
@@ -232,6 +331,20 @@ public final class ServerEmployeeAutoScheduleService {
                             && !row.workDate().isBefore(weekStart) && !row.workDate().isAfter(weekEnd))
                     .toList();
             Map<LocalDate, List<AssignmentRow>> existingByDay = groupByDay(selectedWeekRows);
+            Map<LocalDate, LocalTime> effectiveFirstLunch = new HashMap<>(firstLunchStarts);
+            Map<LocalDate, Integer> effectiveMinimum = new HashMap<>(minimumWorkingByDate);
+            Set<LocalDate> changedLunchSettings = new HashSet<>();
+            existingByDay.forEach((date, day) -> {
+                LocalTime savedFirst = day.stream().map(AssignmentRow::dayFirstLunch).filter(Objects::nonNull)
+                        .max(LocalTime::compareTo).orElse(DEFAULT_FIRST_LUNCH);
+                int savedMinimum = day.stream().map(AssignmentRow::dayMinimumWorking).filter(Objects::nonNull)
+                        .max(Integer::compareTo).orElse(DEFAULT_MINIMUM_WORKING);
+                effectiveFirstLunch.putIfAbsent(date, savedFirst);
+                effectiveMinimum.putIfAbsent(date, savedMinimum);
+                if (!effectiveFirstLunch.get(date).equals(savedFirst) || effectiveMinimum.get(date) != savedMinimum) {
+                    changedLunchSettings.add(date);
+                }
+            });
             Map<AssignmentKey, AssignmentRow> anyStoreWeek = new HashMap<>();
             for (AssignmentRow row : historyAndWeek) {
                 if (row.workDate().isBefore(weekStart) || row.workDate().isAfter(weekEnd)) continue;
@@ -294,12 +407,11 @@ public final class ServerEmployeeAutoScheduleService {
             }
 
             assignShifts(states, shifts, existingByDay, proposedByDay, random);
-            assignLunches(states, existingByDay, proposedByDay, warnings, random);
+            assignLunches(states, existingByDay, proposedByDay, effectiveFirstLunch, effectiveMinimum, warnings, random);
 
             List<ScheduleEntry> entries = new ArrayList<>();
             for (AssignmentRow row : selectedWeekRows) {
-                entries.add(new ScheduleEntry(row.userId(), row.displayName(), row.username(), row.workDate(),
-                        row.shiftId(), row.shiftName(), row.shiftStart(), row.shiftEnd(), row.lunchStart(), false));
+                entries.add(row.toEntry());
                 if (row.shiftId() == null || row.shiftStart() == null || row.shiftEnd() == null) {
                     warnings.add(new ScheduleWarning(WarningLevel.WARNING, row.workDate(), row.userId(),
                             row.displayName() + " has an existing assignment with no shift. It was preserved."));
@@ -314,7 +426,8 @@ public final class ServerEmployeeAutoScheduleService {
                     .thenComparing(entry -> entry.shiftStartTime() == null ? LocalTime.MAX : entry.shiftStartTime())
                     .thenComparing(ScheduleEntry::displayName, String.CASE_INSENSITIVE_ORDER));
 
-            List<DailyCoverage> coverage = buildCoverage(weekStart, today, entries, shifts, holidayDates, warnings);
+            List<DailyCoverage> coverage = buildCoverage(weekStart, today, entries, shifts, holidayDates,
+                    effectiveFirstLunch, effectiveMinimum, changedLunchSettings, warnings);
             addEmployeeWarnings(states, weekStart, weekEnd, warnings);
             addCrossStoreAndCoverageWarnings(locationId, weekStart, weekEnd, states, anyStoreWeek,
                     existingByDay, proposedByDay, warnings);
@@ -329,13 +442,15 @@ public final class ServerEmployeeAutoScheduleService {
         if (proposal == null) throw new SQLException("Generate an automatic schedule before applying it.");
         requireLocationEditAccess(proposal.locationId());
         List<ScheduleEntry> proposed = proposal.proposedEntries();
-        if (proposed.isEmpty()) return 0;
+        if (proposed.isEmpty() && proposal.dailyCoverage().stream().noneMatch(DailyCoverage::lunchSettingsChanged)) return 0;
+        if (proposed.stream().anyMatch(entry -> entry.lunchStartTime() == null)
+                || proposal.dailyCoverage().stream().anyMatch(DailyCoverage::lunchCoverageBlocked)) {
+            throw new SQLException("Resolve the lunch coverage warnings and regenerate before applying this schedule.");
+        }
             ServerEmployeeScheduleService.ensureSchema(conn);
                 // Wait for any in-flight manual schedule or shift edit, then prevent a new one from
                 // racing the fingerprint check and exact proposal insert below.
-                try (java.sql.Statement statement = conn.createStatement()) {
-                    statement.execute("LOCK TABLE employee_schedule_assignments, employee_schedule_shifts, employee_schedule_holidays IN SHARE MODE");
-                }
+                SchedulerWebRevision.lockForWrite(conn);
                 String currentFingerprint = assignmentFingerprint(conn, proposal.fingerprintStart(), proposal.fingerprintEnd());
                 if (!proposal.assignmentFingerprint().equals(currentFingerprint)) {
                     throw new SQLException("The schedule changed after this preview was generated. Regenerate before applying.");
@@ -362,6 +477,10 @@ public final class ServerEmployeeAutoScheduleService {
                     }
                 }
                 for (ScheduleEntry entry : proposed) {
+                    ServerEmployeeScheduleService.validateLunchDuration(entry.lunchDurationMinutes());
+                    if (entry.lunchStartTime().isAfter(LAST_LUNCH_START) || entry.lunchEndTime().isAfter(LAST_LUNCH_END)) {
+                        throw new SQLException("Regenerate the schedule to apply the current lunch cutoffs.");
+                    }
                     Shift shift = activeShifts.get(entry.shiftId());
                     if (shift == null || !shift.name().equals(entry.shiftName())
                             || !shift.startTime().equals(entry.shiftStartTime())
@@ -375,9 +494,9 @@ public final class ServerEmployeeAutoScheduleService {
                         INSERT INTO employee_schedule_assignments (
                             location_id, user_id, work_date, lunch_start_time, shift_id,
                             shift_name_snapshot, shift_start_time, shift_end_time,
-                            created_by_user_id, created_by_name
+                            created_by_user_id, created_by_name, lunch_duration_minutes
                         )
-                        SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?, ?
+                        SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?, ?, ?
                         FROM users u
                         WHERE u.user_id = ? AND COALESCE(u.is_active, TRUE)
                           AND (EXISTS (SELECT 1 FROM user_locations ul WHERE ul.user_id = u.user_id AND ul.location_id = ?)
@@ -396,9 +515,10 @@ public final class ServerEmployeeAutoScheduleService {
                         ps.setTime(6, java.sql.Time.valueOf(entry.shiftStartTime()));
                         ps.setTime(7, java.sql.Time.valueOf(entry.shiftEndTime()));
                         setCurrentUser(ps, 8, 9);
-                        ps.setInt(10, entry.userId());
-                        ps.setInt(11, proposal.locationId());
-                        ps.setDate(12, Date.valueOf(entry.workDate()));
+                        ps.setInt(10, entry.lunchDurationMinutes());
+                        ps.setInt(11, entry.userId());
+                        ps.setInt(12, proposal.locationId());
+                        ps.setDate(13, Date.valueOf(entry.workDate()));
                         int changed = ps.executeUpdate();
                         if (changed != 1) {
                             throw new SQLException("An employee or assignment changed after preview. Regenerate before applying.");
@@ -406,7 +526,73 @@ public final class ServerEmployeeAutoScheduleService {
                         inserted += changed;
                     }
                 }
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        UPDATE employee_schedule_assignments SET day_first_lunch = ?, day_minimum_working = ?
+                        WHERE location_id = ? AND work_date = ?
+                          AND (day_first_lunch IS DISTINCT FROM ? OR day_minimum_working IS DISTINCT FROM ?)
+                        """)) {
+                    Set<LocalDate> insertedDates = new HashSet<>();
+                    proposed.forEach(entry -> insertedDates.add(entry.workDate()));
+                    for (DailyCoverage day : proposal.dailyCoverage()) {
+                        if (day.firstLunch() == null || !(insertedDates.contains(day.workDate()) || day.lunchSettingsChanged())) continue;
+                        ps.setObject(1, day.firstLunch());
+                        ps.setInt(2, day.minimumWorkingDuringLunch());
+                        ps.setInt(3, proposal.locationId());
+                        ps.setObject(4, day.workDate());
+                        ps.setObject(5, day.firstLunch());
+                        ps.setInt(6, day.minimumWorkingDuringLunch());
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
                 return inserted;
+    }
+
+    static void replanLunchesAfterRemoval(Connection conn, int locationId, int removedUserId, LocalDate date) throws SQLException {
+        replanDayLunches(conn, locationId, date, removedUserId);
+    }
+
+    static void replanDayLunches(Connection conn, int locationId, LocalDate date, Integer removedUserId) throws SQLException {
+        List<AssignmentRow> day = loadAssignments(conn, date, date).stream().filter(row -> row.locationId() == locationId).toList();
+        if (removedUserId != null && day.stream().noneMatch(row -> row.userId() == removedUserId)) return;
+        LocalTime firstLunch = day.stream().map(AssignmentRow::dayFirstLunch).filter(Objects::nonNull)
+                .max(LocalTime::compareTo).orElse(DEFAULT_FIRST_LUNCH);
+        int minimumWorking = day.stream().map(AssignmentRow::dayMinimumWorking).filter(Objects::nonNull)
+                .max(Integer::compareTo).orElse(DEFAULT_MINIMUM_WORKING);
+        List<ScheduleEntry> remaining = day.stream().filter(row -> removedUserId == null || row.userId() != removedUserId)
+                .sorted(Comparator.comparing(AssignmentRow::lunchStart, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparingInt(AssignmentRow::userId))
+                .map(row -> new ScheduleEntry(row.userId(), row.displayName(), row.username(), row.workDate(),
+                        row.shiftId(), row.shiftName(), row.shiftStart(), row.shiftEnd(), null, true)).toList();
+        if (remaining.isEmpty()) return;
+        if (remaining.stream().anyMatch(entry -> entry.shiftStartTime() == null || entry.shiftEndTime() == null)) {
+            throw new LunchReplanConflict(minimumWorking);
+        }
+        List<ScheduleEntry> plan = assignDailyLunches(date, remaining, List.of(), firstLunch, minimumWorking, new ArrayList<>());
+        if (plan.stream().anyMatch(entry -> entry.lunchStartTime() == null)) throw new LunchReplanConflict(minimumWorking);
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE employee_schedule_assignments SET lunch_start_time = ?, lunch_duration_minutes = ?,
+                    day_first_lunch = ?, day_minimum_working = ?
+                WHERE location_id = ? AND work_date = ? AND user_id = ?
+                  AND (lunch_start_time, lunch_duration_minutes, day_first_lunch, day_minimum_working)
+                       IS DISTINCT FROM (?, ?, ?, ?)
+                """)) {
+            for (ScheduleEntry entry : plan) {
+                ps.setObject(1, entry.lunchStartTime());
+                ps.setInt(2, entry.lunchDurationMinutes());
+                ps.setObject(3, firstLunch);
+                ps.setInt(4, minimumWorking);
+                ps.setInt(5, locationId);
+                ps.setObject(6, date);
+                ps.setInt(7, entry.userId());
+                ps.setObject(8, entry.lunchStartTime());
+                ps.setInt(9, entry.lunchDurationMinutes());
+                ps.setObject(10, firstLunch);
+                ps.setInt(11, minimumWorking);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
     }
 
     private static void buildHistory(Map<Integer, EmployeeState> states, List<AssignmentRow> rows,
@@ -507,78 +693,190 @@ public final class ServerEmployeeAutoScheduleService {
     private static void assignLunches(Map<Integer, EmployeeState> states,
                                       Map<LocalDate, List<AssignmentRow>> existingByDay,
                                       Map<LocalDate, List<ScheduleEntry>> proposedByDay,
+                                      Map<LocalDate, LocalTime> firstLunchStarts,
+                                      Map<LocalDate, Integer> minimumWorkingByDate,
                                       List<ScheduleWarning> warnings, RandomGenerator random) {
         for (Map.Entry<LocalDate, List<ScheduleEntry>> dayEntry : proposedByDay.entrySet()) {
+            if (dayEntry.getValue().isEmpty()) continue;
             LocalDate date = dayEntry.getKey();
-            List<AssignmentRow> existing = existingByDay.getOrDefault(date, List.of());
-            int totalStaff = existing.size() + dayEntry.getValue().size();
-            int spacingMinutes = totalStaff >= 3 ? 30 : ServerEmployeeScheduleService.LUNCH_DURATION_MINUTES;
-            List<LunchInterval> occupied = new ArrayList<>();
-            for (AssignmentRow row : existing) {
-                if (row.lunchStart() != null) occupied.add(interval(row.lunchStart()));
-            }
-
+            LocalTime firstLunch = firstLunchStarts.getOrDefault(date, DEFAULT_FIRST_LUNCH);
             List<ScheduleEntry> pending = new ArrayList<>(dayEntry.getValue());
             shuffleEqual(pending, random);
             pending.sort(Comparator.comparingInt((ScheduleEntry entry) ->
                     states.get(entry.userId()).averageLunchMinutes()).reversed());
-            List<LocalTime> targets = centeredTargets(totalStaff, spacingMinutes);
-            removeTargetsForExisting(targets, existing);
-            List<ScheduleEntry> withLunch = new ArrayList<>();
-            for (int index = 0; index < pending.size(); index++) {
-                ScheduleEntry entry = pending.get(index);
-                LocalTime target = index < targets.size() ? targets.get(index) : LocalTime.of(12, 30).plusMinutes((long) index * spacingMinutes);
-                LocalTime lunch = findLunchTime(entry, target, occupied, totalStaff, PREFERRED_LUNCH_START, PREFERRED_LUNCH_END);
-                if (lunch == null) {
-                    lunch = findLunchTime(entry, target, occupied, totalStaff, EXTENDED_LUNCH_START, EXTENDED_LUNCH_END);
-                }
-                if (lunch == null) {
-                    lunch = clampLunchToShift(entry, target);
-                    warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, entry.userId(),
-                            "A fully covered lunch slot could not be found for " + entry.displayName() + ". Review this lunch manually."));
-                }
-                occupied.add(interval(lunch));
-                withLunch.add(new ScheduleEntry(entry.userId(), entry.displayName(), entry.username(), date,
-                        entry.shiftId(), entry.shiftName(), entry.shiftStartTime(), entry.shiftEndTime(), lunch, true));
-            }
-            dayEntry.setValue(withLunch);
+            List<ScheduleEntry> existing = existingByDay.getOrDefault(date, List.of()).stream()
+                    .map(AssignmentRow::toEntry).toList();
+            int minimumWorking = minimumWorkingByDate.getOrDefault(date, DEFAULT_MINIMUM_WORKING);
+            dayEntry.setValue(assignDailyLunches(date, pending, existing, firstLunch, minimumWorking, warnings));
         }
     }
 
-    private static LocalTime findLunchTime(ScheduleEntry entry, LocalTime target, List<LunchInterval> occupied,
-                                           int totalStaff, LocalTime windowStart, LocalTime windowEnd) {
-        List<LocalTime> candidates = quarterHourCandidates(windowStart, windowEnd);
-        candidates.sort(Comparator.comparingLong(time -> Math.abs(minutes(time) - minutes(target))));
-        for (LocalTime candidate : candidates) {
-            if (candidate.isBefore(entry.shiftStartTime())
-                    || candidate.plusMinutes(ServerEmployeeScheduleService.LUNCH_DURATION_MINUTES).isAfter(entry.shiftEndTime())) continue;
-            LunchInterval proposed = interval(candidate);
-            int maxConcurrent = maxConcurrentLunches(occupied, proposed);
-            if (maxConcurrent >= totalStaff) continue;
-            if (totalStaff >= 3 && maxConcurrent > 2) continue;
-            if (totalStaff == 2 && occupied.stream().anyMatch(proposed::overlaps)) continue;
-            return candidate;
+    static List<ScheduleEntry> assignDailyLunches(LocalDate date, List<ScheduleEntry> pending,
+            List<ScheduleEntry> existing, LocalTime firstLunch, List<ScheduleWarning> warnings) {
+        return assignDailyLunches(date, pending, existing, firstLunch, DEFAULT_MINIMUM_WORKING, warnings);
+    }
+
+    static List<ScheduleEntry> assignDailyLunches(LocalDate date, List<ScheduleEntry> pending,
+            List<ScheduleEntry> existing, LocalTime firstLunch, int minimumWorking, List<ScheduleWarning> warnings) {
+        int[] capacity = lunchCapacity(firstLunch, pending, existing, minimumWorking, true);
+        int totalStaff = existing.size() + pending.size();
+        int spacing = totalStaff - minimumWorking >= 2 ? SHORT_LUNCH_MINUTES : LUNCH_MINUTES;
+        List<LocalTime> targets = new ArrayList<>();
+        for (int i = 0; i < totalStaff; i++) {
+            targets.add(firstLunch.plusMinutes(Math.min((long) i * spacing, minutes(LAST_LUNCH_START) - minutes(firstLunch))));
+        }
+        for (ScheduleEntry entry : existing) {
+            if (entry.lunchStartTime() != null) {
+                targets.stream().min(Comparator.comparingInt(time -> Math.abs(minutes(time) - minutes(entry.lunchStartTime()))))
+                        .ifPresent(targets::remove);
+            }
+        }
+        List<ScheduleEntry> ordered = new ArrayList<>(pending);
+        if (!targets.isEmpty() && targets.get(0).equals(firstLunch) && capacity[0] > 0) {
+            for (int index = 0; index < ordered.size(); index++) {
+                if (lunchFitsShift(ordered.get(index), firstLunch, LUNCH_MINUTES)) {
+                    ordered.add(0, ordered.remove(index));
+                    break;
+                }
+            }
+        }
+        LunchSlot[] chosen = findLunchPlan(ordered, firstLunch, targets, capacity);
+        if (chosen == null && firstLunch.isBefore(LUNCH_RUSH_END)) {
+            chosen = findLunchPlan(ordered, firstLunch, targets,
+                    lunchCapacity(firstLunch, pending, existing, minimumWorking, false));
+            if (chosen != null) warnings.add(new ScheduleWarning(WarningLevel.INFO, date, null,
+                    "Lunches overlap during the noon rush to meet the lunch cutoffs and staffing minimum."));
+        }
+        if (chosen == null) {
+            warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, null,
+                    "A covered lunch schedule could not be found starting at or after " + firstLunch
+                            + " while keeping at least " + minimumWorking + " working. Try an earlier first lunch, revise shifts, or add coverage."));
+            return pending;
+        }
+
+        List<ScheduleEntry> withLunch = new ArrayList<>();
+        for (int index = 0; index < ordered.size(); index++) {
+            ScheduleEntry entry = ordered.get(index);
+            LunchSlot slot = chosen[index];
+            LocalTime lunch = firstLunch.plusMinutes((long) slot.start * LUNCH_SLOT_MINUTES);
+            withLunch.add(new ScheduleEntry(entry.userId(), entry.displayName(), entry.username(), date,
+                    entry.shiftId(), entry.shiftName(), entry.shiftStartTime(), entry.shiftEndTime(), lunch, true,
+                    slot.units * LUNCH_SLOT_MINUTES));
+        }
+        java.util.stream.Stream.concat(existing.stream(), withLunch.stream()).map(ScheduleEntry::lunchStartTime)
+                .filter(Objects::nonNull).min(LocalTime::compareTo)
+                .filter(start -> start.isAfter(firstLunch)).ifPresent(start -> warnings.add(
+                        new ScheduleWarning(WarningLevel.WARNING, date, null,
+                                "The first lunch is at " + start + ". The requested " + firstLunch + " slot was unavailable.")));
+        return withLunch;
+    }
+
+    private static LunchSlot[] findLunchPlan(List<ScheduleEntry> ordered, LocalTime firstLunch,
+                                             List<LocalTime> targets, int[] capacity) {
+        List<List<LunchSlot>> options = new ArrayList<>();
+        for (int index = 0; index < ordered.size(); index++) {
+            options.add(lunchOptions(ordered.get(index), firstLunch, targets.get(index), capacity));
+        }
+        var chosen = new LunchSlot[ordered.size()];
+        int capacityUnits = java.util.Arrays.stream(capacity).sum();
+        int minimumShort = Math.max(0, ordered.size() * (LUNCH_MINUTES / LUNCH_SLOT_MINUTES) - capacityUnits);
+        int[] remainingSearch = {LUNCH_SEARCH_LIMIT};
+        for (int shortened = minimumShort; shortened <= ordered.size() && remainingSearch[0] > 0; shortened++) {
+            if (placeLunches(options, capacity, chosen, 0, shortened, remainingSearch, new HashSet<>())) return chosen;
         }
         return null;
     }
 
-    private static int maxConcurrentLunches(List<LunchInterval> occupied, LunchInterval proposed) {
-        List<LunchInterval> all = new ArrayList<>(occupied);
-        all.add(proposed);
-        int max = 0;
-        for (int minute = 11 * 60; minute <= 15 * 60; minute += 15) {
-            LocalTime point = LocalTime.of(minute / 60, minute % 60);
-            int concurrent = 0;
-            for (LunchInterval interval : all) {
-                if (!point.isBefore(interval.start) && point.isBefore(interval.end)) concurrent++;
+    private static List<LunchSlot> lunchOptions(ScheduleEntry entry, LocalTime firstLunch, LocalTime target, int[] capacity) {
+        var options = new ArrayList<LunchSlot>();
+        for (int duration : new int[]{LUNCH_MINUTES, SHORT_LUNCH_MINUTES}) {
+            int units = duration / LUNCH_SLOT_MINUTES;
+            for (int i = 0; i + units <= capacity.length; i++) {
+                LocalTime start = firstLunch.plusMinutes((long) i * LUNCH_SLOT_MINUTES);
+                var slot = new LunchSlot(i, units);
+                if (!start.isAfter(LAST_LUNCH_START) && lunchFitsShift(entry, start, duration) && hasCapacity(capacity, slot)) {
+                    options.add(slot);
+                }
             }
-            max = Math.max(max, concurrent);
         }
-        return max;
+        int targetSlot = (minutes(target) - minutes(firstLunch)) / LUNCH_SLOT_MINUTES;
+        options.sort(Comparator.comparingInt(LunchSlot::units).reversed()
+                .thenComparingInt(slot -> Math.abs(slot.start - targetSlot)));
+        return options;
+    }
+
+    private static boolean placeLunches(List<List<LunchSlot>> options, int[] capacity, LunchSlot[] chosen,
+                                         int index, int remainingShort, int[] remainingSearch, Set<LunchSearchState> tried) {
+        if (index == chosen.length) return true;
+        long slots = 0;
+        int availableUnits = 0;
+        for (int available : capacity) {
+            slots = (slots << 2) | available;
+            availableUnits += available;
+        }
+        int pending = chosen.length - index;
+        int requiredUnits = pending * (LUNCH_MINUTES / LUNCH_SLOT_MINUTES) - Math.min(pending, remainingShort);
+        if (availableUnits < requiredUnits || !tried.add(new LunchSearchState(index, remainingShort, slots))) return false;
+        for (LunchSlot slot : options.get(index)) {
+            if (--remainingSearch[0] < 0) return false;
+            int shortened = slot.units == SHORT_LUNCH_MINUTES / LUNCH_SLOT_MINUTES ? 1 : 0;
+            if (shortened > remainingShort || !hasCapacity(capacity, slot)) continue;
+            for (int i = slot.start; i < slot.start + slot.units; i++) capacity[i]--;
+            chosen[index] = slot;
+            if (placeLunches(options, capacity, chosen, index + 1, remainingShort - shortened, remainingSearch, tried)) return true;
+            for (int i = slot.start; i < slot.start + slot.units; i++) capacity[i]++;
+        }
+        return false;
+    }
+
+    private record LunchSearchState(int index, int remainingShort, long capacity) { }
+
+    private static boolean hasCapacity(int[] capacity, LunchSlot slot) {
+        for (int i = slot.start; i < slot.start + slot.units; i++) {
+            if (capacity[i] < 1) return false;
+        }
+        return true;
+    }
+
+    private static int[] lunchCapacity(LocalTime firstLunch, List<ScheduleEntry> pending, List<ScheduleEntry> existing,
+                                       int minimumWorking, boolean protectRush) {
+        List<ScheduleEntry> staff = new ArrayList<>(pending);
+        staff.addAll(existing);
+        // Sample at every shift or saved lunch boundary, including times between the proposed 15-minute slots.
+        var boundaries = scheduleBoundaries(staff);
+        int[] capacity = new int[(minutes(LAST_LUNCH_END) - minutes(firstLunch)) / LUNCH_SLOT_MINUTES];
+        for (int i = 0; i < capacity.length; i++) {
+            LocalTime start = firstLunch.plusMinutes((long) i * LUNCH_SLOT_MINUTES);
+            LocalTime end = start.plusMinutes(LUNCH_SLOT_MINUTES);
+            int maxAtLunch = protectRush && start.isBefore(LUNCH_RUSH_END) && end.isAfter(LUNCH_RUSH_START) ? 1 : 2;
+            capacity[i] = remainingLunchCapacity(staff, start, minimumWorking, maxAtLunch);
+            for (LocalTime boundary : boundaries.subSet(start, false, end, false)) {
+                capacity[i] = Math.min(capacity[i], remainingLunchCapacity(staff, boundary, minimumWorking, maxAtLunch));
+            }
+        }
+        return capacity;
+    }
+
+    private static int remainingLunchCapacity(List<ScheduleEntry> staff, LocalTime time, int minimumWorking, int maxAtLunch) {
+        int onShift = 0;
+        int atLunch = 0;
+        for (ScheduleEntry entry : staff) {
+            if (!contains(entry.shiftStartTime(), entry.shiftEndTime(), time)) continue;
+            onShift++;
+            if (contains(entry.lunchStartTime(), entry.lunchEndTime(), time)) atLunch++;
+        }
+        return Math.max(0, Math.min(maxAtLunch - atLunch, onShift - atLunch - minimumWorking));
+    }
+
+    private static boolean contains(LocalTime start, LocalTime end, LocalTime time) {
+        return start != null && end != null && !time.isBefore(start) && time.isBefore(end);
     }
 
     private static List<DailyCoverage> buildCoverage(LocalDate weekStart, LocalDate today, List<ScheduleEntry> entries,
                                                      List<Shift> shifts, Set<LocalDate> holidayDates,
+                                                     Map<LocalDate, LocalTime> firstLunchByDate,
+                                                     Map<LocalDate, Integer> minimumWorkingByDate,
+                                                     Set<LocalDate> changedLunchSettings,
                                                      List<ScheduleWarning> warnings) {
         List<DailyCoverage> result = new ArrayList<>();
         for (int day = 0; day < 7; day++) {
@@ -591,9 +889,18 @@ public final class ServerEmployeeAutoScheduleService {
             for (ScheduleEntry entry : dayEntries) {
                 if (entry.shiftId() != null) shiftCounts.computeIfPresent(entry.shiftName(), (ignored, count) -> count + 1);
             }
-            result.add(new DailyCoverage(date, existing, proposed, dayEntries.size(), Map.copyOf(shiftCounts)));
-            if (date.isBefore(today) || date.getDayOfWeek() == DayOfWeek.SUNDAY
-                    || holidayDates.contains(date)) continue;
+            int minimumWorking = minimumWorkingByDate.getOrDefault(date, DEFAULT_MINIMUM_WORKING);
+            boolean autoDay = !date.isBefore(today) && date.getDayOfWeek() != DayOfWeek.SUNDAY && !holidayDates.contains(date);
+            boolean coverageBlocked = false;
+            if (autoDay) {
+                LocalTime coverageGap = validateLunchCoverage(date, dayEntries, minimumWorking, warnings);
+                coverageBlocked = dayEntries.stream().anyMatch(entry -> entry.proposed() && entry.lunchStartTime() == null)
+                        || (minimumWorking > DEFAULT_MINIMUM_WORKING && coverageGap != null);
+            }
+            result.add(new DailyCoverage(date, existing, proposed, dayEntries.size(), Map.copyOf(shiftCounts),
+                    minimumWorking, coverageBlocked, firstLunchByDate.getOrDefault(date, DEFAULT_FIRST_LUNCH),
+                    autoDay && changedLunchSettings.contains(date)));
+            if (!autoDay) continue;
             if (dayEntries.size() < MIN_DAILY_STAFF) {
                 warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, null,
                         "Only " + dayEntries.size() + " employee" + (dayEntries.size() == 1 ? " is" : "s are")
@@ -613,28 +920,49 @@ public final class ServerEmployeeAutoScheduleService {
                             "Shift staffing differs by more than one employee. Existing assignments were preserved."));
                 }
             }
-            validateLunchCoverage(date, dayEntries, warnings);
         }
         return result;
     }
 
-    private static void validateLunchCoverage(LocalDate date, List<ScheduleEntry> entries,
-                                              List<ScheduleWarning> warnings) {
-        if (entries.isEmpty()) return;
-        for (int minute = 11 * 60; minute <= 15 * 60; minute += 15) {
-            LocalTime point = LocalTime.of(minute / 60, minute % 60);
-            int atLunch = 0;
-            for (ScheduleEntry entry : entries) {
-                if (entry.lunchStartTime() == null) continue;
-                LocalTime end = entry.lunchStartTime().plusMinutes(ServerEmployeeScheduleService.LUNCH_DURATION_MINUTES);
-                if (!point.isBefore(entry.lunchStartTime()) && point.isBefore(end)) atLunch++;
-            }
-            if (atLunch >= entries.size()) {
-                warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, null,
-                        "Lunch coverage reaches zero around " + point + ". Review this day manually."));
-                return;
+    private static LocalTime validateLunchCoverage(LocalDate date, List<ScheduleEntry> entries,
+                                                    int minimumWorking, List<ScheduleWarning> warnings) {
+        for (ScheduleEntry entry : entries) {
+            if (!entry.proposed() && entry.lunchStartTime() != null
+                    && (entry.lunchStartTime().isAfter(LAST_LUNCH_START) || entry.lunchEndTime().isAfter(LAST_LUNCH_END))) {
+                warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, entry.userId(),
+                        entry.displayName() + " has an existing lunch outside the 3:00 PM start or 3:30 PM end cutoff. Edit that assignment to adjust it."));
             }
         }
+        LocalTime gap = firstLunchCoverageGap(entries, minimumWorking);
+        if (gap != null) {
+            warnings.add(new ScheduleWarning(WarningLevel.WARNING, date, null,
+                    "Lunch coverage falls below " + minimumWorking + " working at " + gap
+                            + ". Adjust any overlapping saved lunches or add coverage."));
+        }
+        return gap;
+    }
+
+    static LocalTime firstLunchCoverageGap(List<ScheduleEntry> entries, int minimumWorking) {
+        for (LocalTime point : scheduleBoundaries(entries)) {
+            int working = 0;
+            boolean anyoneAtLunch = false;
+            for (ScheduleEntry entry : entries) {
+                if (!contains(entry.shiftStartTime(), entry.shiftEndTime(), point)) continue;
+                if (contains(entry.lunchStartTime(), entry.lunchEndTime(), point)) anyoneAtLunch = true;
+                else working++;
+            }
+            if (anyoneAtLunch && working < minimumWorking) return point;
+        }
+        return null;
+    }
+
+    private static java.util.NavigableSet<LocalTime> scheduleBoundaries(List<ScheduleEntry> staff) {
+        var boundaries = new java.util.TreeSet<LocalTime>();
+        for (ScheduleEntry entry : staff) {
+            java.util.stream.Stream.of(entry.shiftStartTime(), entry.shiftEndTime(), entry.lunchStartTime(), entry.lunchEndTime())
+                    .filter(Objects::nonNull).forEach(boundaries::add);
+        }
+        return boundaries;
     }
 
     private static void addEmployeeWarnings(Map<Integer, EmployeeState> states, LocalDate weekStart,
@@ -687,7 +1015,8 @@ public final class ServerEmployeeAutoScheduleService {
     private static List<AssignmentRow> loadAssignments(Connection conn, LocalDate from, LocalDate to) throws SQLException {
         String sql = """
                 SELECT s.location_id, s.user_id, s.work_date, s.shift_id, s.shift_name_snapshot,
-                       s.shift_start_time, s.shift_end_time, s.lunch_start_time, s.updated_at,
+                       s.shift_start_time, s.shift_end_time, s.lunch_start_time, s.lunch_duration_minutes,
+                       s.day_first_lunch, s.day_minimum_working, s.updated_at,
                        COALESCE(NULLIF(TRIM(u.full_name), ''),
                                 NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username) AS display_name,
                        u.username
@@ -706,7 +1035,9 @@ public final class ServerEmployeeAutoScheduleService {
                             rs.getString("display_name"), rs.getString("username"),
                             rs.getDate("work_date").toLocalDate(), rs.getObject("shift_id", UUID.class),
                             rs.getString("shift_name_snapshot"), toTime(rs, "shift_start_time"),
-                            toTime(rs, "shift_end_time"), toTime(rs, "lunch_start_time"), rs.getTimestamp("updated_at")));
+                            toTime(rs, "shift_end_time"), toTime(rs, "lunch_start_time"),
+                            rs.getInt("lunch_duration_minutes"), toTime(rs, "day_first_lunch"),
+                            rs.getObject("day_minimum_working", Integer.class), rs.getTimestamp("updated_at")));
                 }
             }
         }
@@ -732,11 +1063,13 @@ public final class ServerEmployeeAutoScheduleService {
 
     private static String assignmentFingerprint(Connection conn, LocalDate from, LocalDate to) throws SQLException {
         List<AssignmentRow> rows = loadAssignments(conn, from, to);
-        StringBuilder canonical = new StringBuilder();
+        StringBuilder canonical = new StringBuilder("DAY_LUNCH_SETTINGS\n");
         for (AssignmentRow row : rows) {
             canonical.append(row.locationId()).append('|').append(row.userId()).append('|').append(row.workDate())
                     .append('|').append(row.shiftId()).append('|').append(row.shiftName()).append('|')
                     .append(row.shiftStart()).append('|').append(row.shiftEnd()).append('|').append(row.lunchStart())
+                    .append('|').append(row.lunchDurationMinutes())
+                    .append('|').append(row.dayFirstLunch()).append('|').append(row.dayMinimumWorking())
                     .append('|').append(row.updatedAt() == null ? null : row.updatedAt().toInstant()).append('\n');
         }
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -794,49 +1127,15 @@ public final class ServerEmployeeAutoScheduleService {
                 + proposedByDay.getOrDefault(date, List.of()).size();
     }
 
-    private static List<LocalTime> centeredTargets(int totalStaff, int spacingMinutes) {
-        List<LocalTime> targets = new ArrayList<>();
-        if (totalStaff <= 0) return targets;
-        int centerMinutes = 12 * 60 + 30;
-        int first = centerMinutes - ((totalStaff - 1) * spacingMinutes) / 2;
-        first = Math.round(first / 15f) * 15;
-        for (int index = 0; index < totalStaff; index++) targets.add(timeFromMinutes(first + index * spacingMinutes));
-        return targets;
-    }
-
-    private static void removeTargetsForExisting(List<LocalTime> targets, List<AssignmentRow> existing) {
-        for (AssignmentRow row : existing) {
-            if (row.lunchStart() == null || targets.isEmpty()) continue;
-            targets.stream().min(Comparator.comparingLong(time -> Math.abs(minutes(time) - minutes(row.lunchStart()))))
-                    .ifPresent(targets::remove);
-        }
-    }
-
-    private static List<LocalTime> quarterHourCandidates(LocalTime start, LocalTime end) {
-        List<LocalTime> result = new ArrayList<>();
-        for (LocalTime value = start; !value.isAfter(end); value = value.plusMinutes(15)) result.add(value);
-        return result;
-    }
-
-    private static LocalTime clampLunchToShift(ScheduleEntry entry, LocalTime target) {
-        LocalTime latest = entry.shiftEndTime().minusMinutes(ServerEmployeeScheduleService.LUNCH_DURATION_MINUTES);
-        if (target.isBefore(entry.shiftStartTime())) return entry.shiftStartTime();
-        if (target.isAfter(latest)) return latest;
-        return target;
-    }
-
-    private static LunchInterval interval(LocalTime start) {
-        return new LunchInterval(start, start.plusMinutes(ServerEmployeeScheduleService.LUNCH_DURATION_MINUTES));
+    private static boolean lunchFitsShift(ScheduleEntry entry, LocalTime start, int durationMinutes) {
+        return !start.isBefore(entry.shiftStartTime())
+                && !start.plusMinutes(durationMinutes).isAfter(entry.shiftEndTime());
     }
 
     private static int minutes(LocalTime time) {
         return time.getHour() * 60 + time.getMinute();
     }
 
-    private static LocalTime timeFromMinutes(int minutes) {
-        int dayMinutes = Math.floorMod(minutes, 24 * 60);
-        return LocalTime.of(dayMinutes / 60, dayMinutes % 60);
-    }
 
     private static LocalTime toTime(ResultSet rs, String column) throws SQLException {
         java.sql.Time value = rs.getTime(column);

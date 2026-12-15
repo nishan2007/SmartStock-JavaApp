@@ -203,7 +203,13 @@ public final class ReportDataService {
     private static List<CashRow> loadCash(Connection c, Filters f, boolean includeAccounting) throws SQLException {
         List<CashRow> out=new ArrayList<>();
         cashQuery(c,f,out,"SELECT created_at, 'IN','POS',payment_method,COALESCE(payment_reference,receipt_number,''),amount_paid FROM sales WHERE created_at>=? AND created_at<? AND payment_method<>'ACCOUNT' AND amount_paid>0","location_id");
-        cashQuery(c,f,out,"SELECT p.created_at,CASE WHEN p.payment_action IN ('REFUND','REVERSAL') THEN 'OUT' ELSE 'IN' END,'CUSTOM ORDER',p.payment_method,COALESCE(p.payment_reference,''),p.payment_amount FROM custom_order_payments p JOIN custom_orders o ON o.custom_order_id=p.custom_order_id WHERE p.created_at>=? AND p.created_at<? AND p.payment_method NOT IN ('ACCOUNT','ACCOUNT_CREDIT')","o.location_id");
+        cashQuery(c,f,out,"SELECT p.created_at,CASE WHEN p.payment_action IN ('REFUND','REVERSAL') THEN 'OUT' ELSE 'IN' END,'CUSTOM ORDER',p.payment_method,COALESCE(p.payment_reference,''),p.payment_amount FROM custom_order_payments p JOIN custom_orders o ON o.custom_order_id=p.custom_order_id WHERE p.created_at>=? AND p.created_at<? AND p.payment_store_id IS NULL AND p.payment_method NOT IN ('ACCOUNT','ACCOUNT_CREDIT')","o.location_id");
+        cashQuery(c,f,out,"""
+                SELECT t.posted_at,CASE WHEN t.result->>'paymentAction' IN ('REFUND','REVERSAL') THEN 'OUT' ELSE 'IN' END,
+                       'CUSTOM ORDER',t.result->>'method',COALESCE(t.result->>'reference',''),(t.result->>'amount')::numeric
+                FROM cross_store_order_till_requests t WHERE t.posted_at>=? AND t.posted_at<?
+                    AND t.result->>'method' NOT IN ('ACCOUNT','ACCOUNT_CREDIT')
+                ""","t.local_store_id");
         cashQuery(c,f,out,"SELECT created_at,CASE WHEN payment_action IN ('REFUND','REVERSAL') THEN 'OUT' ELSE 'IN' END,'INVOICE',payment_method,COALESCE(payment_reference,''),payment_amount FROM invoice_payments WHERE created_at>=? AND created_at<? AND voided_at IS NULL AND payment_method NOT IN ('ACCOUNT','ACCOUNT_CREDIT')","location_id");
         cashQuery(c,f,out,"SELECT created_at,'IN','ACCOUNT',COALESCE(payment_method,'ACCOUNT'),COALESCE(payment_reference,payment_id,''),ABS(amount) FROM customer_account_transactions WHERE created_at>=? AND created_at<? AND transaction_type='PAYMENT' AND COALESCE(payment_method,'')<>'ACCOUNT_CREDIT'","location_id");
         cashQuery(c,f,out,"SELECT deposited_at,'IN','CHEQUE DEPOSIT','CHEQUE',COALESCE(payment_reference,''),amount FROM cheque_bank_deposits WHERE deposited_at>=? AND deposited_at<?","location_id");
@@ -211,7 +217,7 @@ public final class ReportDataService {
         cashQuery(c,f,out,"SELECT reversed_at,'OUT','MINUTES REFUND','CASH','MIN-'||minutes_id||'/REV',amount FROM phone_minutes_sales WHERE reversed_at>=? AND reversed_at<? AND payment_method='CASH'","location_id");
         if (includeAccounting) {
             cashDateQuery(c,f,out,"SELECT transaction_date,CASE WHEN transaction_direction='PAID' THEN 'OUT' ELSE 'IN' END,'BANK',CASE WHEN transaction_direction='PAID' THEN 'BANK PAID' ELSE 'BANK RECEIVED' END,COALESCE(payment_reference,''),amount FROM bank_transactions WHERE transaction_date>=? AND transaction_date<?","location_id");
-            cashDateQuery(c,f,out,"SELECT expense_date,'OUT','EXPENSE',COALESCE(payment_method,'UNKNOWN'),COALESCE(payment_reference,''),amount FROM expenses WHERE expense_date>=? AND expense_date<? AND status='PAID'","location_id");
+            cashDateQuery(c,f,out,"SELECT expense_date,'OUT','EXPENSE',COALESCE(payment_method,'UNKNOWN'),COALESCE(payment_reference,''),amount FROM expenses WHERE expense_date>=? AND expense_date<? AND status='PAID' AND source_type IS DISTINCT FROM 'CUSTOM_ORDER_STORE_EXPENSE'","location_id");
         }
         cashQuery(c,f,out,"SELECT created_at,'OUT','SALE REFUND',COALESCE(refund_method,'UNKNOWN'),'Sale #'||sale_id,refund_amount FROM sale_returns WHERE created_at>=? AND created_at<?","location_id");
         if (f.paymentMethods() != null && !f.paymentMethods().isEmpty()) {

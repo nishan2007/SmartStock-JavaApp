@@ -12,15 +12,18 @@ import java.security.cert.X509Certificate;
 
 /** Explicit server trust. Peer keys never travel through the register API or settings UI. */
 final class LoyaltyPeer {
+    static final String PATH="/v1/loyalty/peer";
     private LoyaltyPeer() { }
     static JsonObject call(int authority,int origin,String action,JsonObject body)throws Exception {
         String prefix="SMARTSTOCK_LOYALTY_STORE_"+authority;
         String url=System.getenv(prefix+"_URL"),key=System.getenv(prefix+"_KEY"),pin=System.getenv(prefix+"_SHA256");
+        var payload=new JsonObject();payload.addProperty("action",action);payload.addProperty("authorityLocationId",authority);payload.add("body",body);
+        if(url==null&&key==null&&pin==null&&StoreNetworkProvisioning.managedPeerKey(StoreNetworkProvisioning.StorePeer.LOYALTY)!=null)
+            return responseData(StoreNetworkProvisioning.relay(StoreNetworkProvisioning.StorePeer.LOYALTY,authority,payload));
         if(url==null||key==null||key.length()<32)throw new IllegalStateException("Loyalty authority connectivity is not configured on this store server.");
         URI base=URI.create(url);
         if(!"https".equalsIgnoreCase(base.getScheme())||base.getHost()==null||base.getUserInfo()!=null||base.getQuery()!=null||base.getFragment()!=null)
             throw new IllegalStateException("Loyalty peer URLs must be authenticated HTTPS server origins.");
-        var payload=new JsonObject();payload.addProperty("action",action);payload.addProperty("authorityLocationId",authority);payload.add("body",body);
         String content=payload.toString(),time=Long.toString(Instant.now().getEpochSecond());
         String signature=LanSecurity.hmacSha256(key,origin+"\n"+time+"\n"+content);
         var client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).followRedirects(HttpClient.Redirect.NEVER);
@@ -36,11 +39,13 @@ final class LoyaltyPeer {
             }};
             SSLContext ssl=SSLContext.getInstance("TLS");ssl.init(null,trust,null);client.sslContext(ssl);
         }
-        var request=HttpRequest.newBuilder(base.resolve("/v1/loyalty/peer")).timeout(Duration.ofSeconds(8))
+        var request=HttpRequest.newBuilder(base.resolve(PATH)).timeout(Duration.ofSeconds(8))
                 .header("Content-Type","application/json").header("X-Loyalty-Origin",Integer.toString(origin))
                 .header("X-Loyalty-Time",time).header("X-Loyalty-Signature",signature)
                 .POST(HttpRequest.BodyPublishers.ofString(content)).build();
-        var response=client.build().send(request,HttpResponse.BodyHandlers.ofString());
+        return responseData(client.build().send(request,HttpResponse.BodyHandlers.ofString()));
+    }
+    private static JsonObject responseData(HttpResponse<String> response){
         if(response.statusCode()!=200)throw new IllegalStateException("The loyalty authority rejected the request (HTTP "+response.statusCode()+").");
         var envelope=JsonParser.parseString(response.body()).getAsJsonObject();
         return envelope.has("data")?envelope.getAsJsonObject("data"):envelope;
@@ -48,6 +53,10 @@ final class LoyaltyPeer {
     static boolean verify(int origin,String time,String signature,String content) {
         String key=System.getenv("SMARTSTOCK_LOYALTY_PEER_"+origin+"_KEY");
         return verify(key,origin,time,signature,content,Instant.now().getEpochSecond());
+    }
+    static boolean verifyManaged(int origin,String time,String signature,String content){
+        return verify(StoreNetworkProvisioning.managedPeerKey(StoreNetworkProvisioning.StorePeer.LOYALTY),
+            origin,time,signature,content,Instant.now().getEpochSecond());
     }
     static boolean verify(String key,int origin,String time,String signature,String content,long now) {
         try {

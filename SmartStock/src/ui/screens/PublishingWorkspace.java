@@ -341,6 +341,15 @@ public final class PublishingWorkspace extends JFrame {
     item(publication, "Apply style…", this::applyStyle);
     item(publication, "Link selected text frames…", this::linkText);
     item(publication, "Preflight…", this::preflight);
+    item(publication, "3D product preview…", () -> {
+      if (masterMode || !publishing.SublimationViewer.hasModel(document)) {
+        JOptionPane.showMessageDialog(this,
+            "Open a design linked to a product model in Smart Studio to preview its artwork in 3D.");
+        return;
+      }
+      var fields = document.mergeRows.isEmpty() ? Map.<String, String>of() : document.mergeRows.get(0);
+      publishing.SublimationViewer.openDesignAsync(this, document.copy(), pageIndex, fields);
+    });
     item(
         publication,
         "Mark as shared template",

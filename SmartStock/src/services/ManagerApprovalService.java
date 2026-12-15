@@ -5,6 +5,7 @@ import ui.helpers.NfcBadgePromptController;
 import javax.swing.*;
 import java.awt.*;
 import java.util.Arrays;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -16,18 +17,113 @@ public final class ManagerApprovalService {
         return requestApproval(parent, requiredPermission, actionLabel, reasonPrompt, null, null);
     }
 
+    /** Held by one register draft or one open record workspace. */
+    public static final class OverrideContext {
+        private final String workflow;
+        private String target;
+        private LanApiClient.TransactionOverride grant;
+
+        public OverrideContext(String workflow) {
+            this(workflow, UUID.randomUUID().toString());
+        }
+
+        public OverrideContext(String workflow, String target) {
+            this.workflow = workflow;
+            this.target = target;
+        }
+
+        public boolean active() {
+            return grant != null && java.time.Instant.parse(grant.activeUntil()).isAfter(java.time.Instant.now());
+        }
+
+        public UUID id() {
+            return grant == null ? null : grant.id();
+        }
+
+        public String target() {
+            return target;
+        }
+
+        public boolean accepts(String token) {
+            if (token == null || token.isBlank()) return false;
+            return !token.startsWith("REMOTE_OVERRIDE:")
+                    || (active() && token.startsWith("REMOTE_OVERRIDE:" + grant.id() + ":"));
+        }
+
+        public void movedTo(String savedTarget) {
+            target = savedTarget;
+        }
+
+        public void end() throws Exception {
+            if (grant == null) return;
+            LanApiClient.endOverrideCode(grant.id());
+            grant = null;
+        }
+
+        public void endInBackground() {
+            UUID previous = id();
+            grant = null;
+            if (previous != null) ui.helpers.UiTaskRunner.supplyAsync(() -> {
+                LanApiClient.endOverrideCode(previous);
+                return null;
+            });
+        }
+
+        private ApprovalResult approve(String permission, String reason) {
+            if (!active() || !grant.permissions().contains(permission)) return null;
+            String detail = reason == null || reason.isBlank() ? grant.reason() : reason;
+            return new ApprovalResult(0, grant.issuerName(), detail, "REMOTE_OVERRIDE:" + grant.id() + ":" + target);
+        }
+
+        public ApprovalResult enter(Component parent, String permission, String reason) {
+            String code = JOptionPane.showInputDialog(parent, "Enter the code from Deckers.",
+                    "Enter Override Code", JOptionPane.PLAIN_MESSAGE);
+            if (code == null || code.isBlank()) return null;
+            try {
+                var attached = ui.helpers.ResponsiveTask.await(parent, "Attaching override code…",
+                        () -> LanApiClient.attachOverrideCode(code.trim(), workflow, target, permission));
+                if (attached == null) return null;
+                grant = attached;
+                ApprovalResult approval = approve(permission, reason);
+                if (approval == null) throw new IllegalStateException("This override does not cover the requested action.");
+                return approval;
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure.getMessage(), failure);
+            }
+        }
+    }
+
+    public static ApprovalResult requestApproval(Component parent, OverrideContext override, String permission,
+                                                  String action, String prompt) {
+        return requestApprovalDialog(parent, permission, action, prompt, null, null, null, override);
+    }
+
+    public static ApprovalResult requestApproval(Component parent, OverrideContext override, String permission,
+                                                  String action, String prompt, String resourceLabel, String resourceIdentity) {
+        return requestApprovalDialog(parent, permission, action, prompt, resourceLabel, resourceIdentity, null, override);
+    }
+
+    public static ApprovalResult requestApprovalWithReason(Component parent, OverrideContext override,
+                                                           String permission, String action, String reason) {
+        return requestApprovalDialog(parent, permission, action, null, null, null, reason, override);
+    }
+
     public static ApprovalResult requestApproval(Component parent, String requiredPermission,
                                                   String actionLabel, String reasonPrompt,
                                                   String resourceLabel, String resourceIdentity) {
-        return requestApprovalDialog(parent,requiredPermission,actionLabel,reasonPrompt,resourceLabel,resourceIdentity,null);
+        return requestApprovalDialog(parent,requiredPermission,actionLabel,reasonPrompt,resourceLabel,resourceIdentity,null,null);
     }
 
     public static ApprovalResult requestApprovalWithReason(Component parent,String permission,String action,String reason) {
-        return requestApprovalDialog(parent,permission,action,null,null,null,reason);
+        return requestApprovalDialog(parent,permission,action,null,null,null,reason,null);
     }
 
     private static ApprovalResult requestApprovalDialog(Component parent,String requiredPermission,String actionLabel,
-            String reasonPrompt,String resourceLabel,String resourceIdentity,String fixedReason) {
+            String reasonPrompt,String resourceLabel,String resourceIdentity,String fixedReason,OverrideContext override) {
+        if (override != null) {
+            var attached = override.approve(requiredPermission, fixedReason);
+            if (attached != null) return attached;
+        }
         JTextField loginField = new JTextField();
         JPasswordField passwordField = new JPasswordField();
         JLabel passwordLabel = new JLabel("Manager Password:");
@@ -68,19 +164,24 @@ public final class ManagerApprovalService {
         NfcBadgePromptController nfc = new NfcBadgePromptController(
                 loginField, passwordField, passwordLabel, nfcStatusLabel);
         installWalletScanPrompt(loginField, passwordField, passwordLabel, nfcStatusLabel, nfc);
+        boolean offerCode = override != null && !override.active();
         int result;
         try {
             nfc.start();
             SwingUtilities.invokeLater(loginField::requestFocusInWindow);
-            result = JOptionPane.showConfirmDialog(
-                    parent,
-                    panel,
-                    "Manager Approval Required - " + actionLabel,
-                    JOptionPane.OK_CANCEL_OPTION,
-                    JOptionPane.WARNING_MESSAGE
-            );
+            if (!offerCode) {
+                result = JOptionPane.showConfirmDialog(parent, panel, "Manager Approval Required - " + actionLabel,
+                        JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+            } else {
+                Object[] options = {"Approve", "Enter Override Code", "Cancel"};
+                result = JOptionPane.showOptionDialog(parent, panel, "Manager Approval Required - " + actionLabel,
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+            }
         } finally {
             nfc.close();
+        }
+        if (offerCode && result == 1) {
+            return override.enter(parent, requiredPermission, fixedReason);
         }
         if (result != JOptionPane.OK_OPTION) {
             return null;

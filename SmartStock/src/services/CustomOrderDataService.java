@@ -69,7 +69,10 @@ public final class CustomOrderDataService {
         return call(() -> LanApiClient.searchCustomOrderItems(search));
     }
 
-    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl) {
+    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode) {
+        public ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl) {
+            this(customItemId,customVariantId,label,imageUrl,false);
+        }
         public ItemSearchOption(Long customItemId, Long customVariantId, String label) { this(customItemId,customVariantId,label,null); }
         @Override public String toString() { return label; }
     }
@@ -126,7 +129,8 @@ public final class CustomOrderDataService {
         }
     }
 
-    public record CustomerOption(Integer customerId, String name, String phone, String accountNumber, String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt) {
+    public record CustomerOption(Integer customerId, String name, String phone, String accountNumber, String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt,boolean creditOnHold) {
+        public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt){this(customerId,name,phone,accountNumber,email,requireChargeAuthorization,customOrderDiscountEnabled,customOrderDiscountPercent,customOrderDepositExempt,false);}
         public CustomerOption(Integer customerId,String name,String phone,String accountNumber,String email,boolean requireChargeAuthorization,boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent){this(customerId,name,phone,accountNumber,email,requireChargeAuthorization,customOrderDiscountEnabled,customOrderDiscountPercent,false);}
         @Override public String toString() {
             String account=accountNumber==null||accountNumber.isBlank()?"":accountNumber+" - ";
@@ -138,7 +142,13 @@ public final class CustomOrderDataService {
     public record CatalogSnapshot(List<CustomItemOption> items,
                                   List<PrintMaterialOption> materials,
                                   List<String> placements,
-                                  List<CustomerOption> initialCustomers) { }
+                                  List<CustomerOption> initialCustomers,
+                                  LanApiClient.StoreExpenseAccount expenseAccount) {
+        public CatalogSnapshot(List<CustomItemOption> items, List<PrintMaterialOption> materials,
+                               List<String> placements, List<CustomerOption> initialCustomers) {
+            this(items, materials, placements, initialCustomers, null);
+        }
+    }
 
     public record EmployeeOption(Integer userId, String name) {
         @Override public String toString() { return name; }
@@ -184,7 +194,20 @@ public final class CustomOrderDataService {
             String lineDiscountByName, String lineDiscountReason, BigDecimal minimumDepositPercent,
             BigDecimal originalBasePrice, BigDecimal priceOverridePrice, String priceOverrideReason,
             Integer priceOverrideByUserId, String priceOverrideByName, List<PrintAddonRequest> printAddons,
+            String lineDiscountApprovalToken, String priceOverrideApprovalToken, String itemSize, String itemColor, CustomerSuppliedItem customerItem, Integer inventoryProductId, CustomOrderQuickPicks.Quote quickPick) {
+        public OrderLineRequest(
+            Long customItemId, Long customVariantId, String itemName, String variantName, String pricingType,
+            BigDecimal unitPrice, String customizationDetails, String orderInstructions, BigDecimal widthValue,
+            BigDecimal lengthValue, String dimensionUnit, BigDecimal areaValue, String areaUnit, BigDecimal areaPrice,
+            BigDecimal baseItemPrice, Long printMaterialId, String printMaterialName, Long printSizePresetId,
+            String printSizeName, BigDecimal printCharge, int printLineCount, BigDecimal originalLineTotal,
+            BigDecimal lineDiscountPercent, BigDecimal lineDiscountAmount, Integer lineDiscountByUserId,
+            String lineDiscountByName, String lineDiscountReason, BigDecimal minimumDepositPercent,
+            BigDecimal originalBasePrice, BigDecimal priceOverridePrice, String priceOverrideReason,
+            Integer priceOverrideByUserId, String priceOverrideByName, List<PrintAddonRequest> printAddons,
             String lineDiscountApprovalToken, String priceOverrideApprovalToken, String itemSize, String itemColor, CustomerSuppliedItem customerItem, Integer inventoryProductId) {
+            this(customItemId, customVariantId, itemName, variantName, pricingType, unitPrice, customizationDetails, orderInstructions, widthValue, lengthValue, dimensionUnit, areaValue, areaUnit, areaPrice, baseItemPrice, printMaterialId, printMaterialName, printSizePresetId, printSizeName, printCharge, printLineCount, originalLineTotal, lineDiscountPercent, lineDiscountAmount, lineDiscountByUserId, lineDiscountByName, lineDiscountReason, minimumDepositPercent, originalBasePrice, priceOverridePrice, priceOverrideReason, priceOverrideByUserId, priceOverrideByName, printAddons, lineDiscountApprovalToken, priceOverrideApprovalToken, itemSize, itemColor, customerItem, inventoryProductId, null);
+        }
         public OrderLineRequest(
             Long customItemId, Long customVariantId, String itemName, String variantName, String pricingType,
             BigDecimal unitPrice, String customizationDetails, String orderInstructions, BigDecimal widthValue,

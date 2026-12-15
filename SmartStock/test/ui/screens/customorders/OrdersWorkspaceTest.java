@@ -91,6 +91,21 @@ class OrdersWorkspaceTest {
         });
   }
 
+  @Test
+  void aNegativeBalanceAllowsRefundsWithoutEnablingPayment() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var legacy = new CustomOrderDetailsPanel(enabled -> {});
+      var workspace = new OrdersDetailWorkspace(legacy);
+      JButton refund = new JButton("Process Refund");
+      workspace.showOverpaymentAction(refund);
+      legacy.showDetails(legacy.loading(),CustomOrderDetailsPanelTest.fixture("-80",false));
+      assertFalse(legacy.canPay());
+      assertTrue(refund.isVisible());
+      legacy.showDetails(legacy.loading(),CustomOrderDetailsPanelTest.fixture("0",false));
+      assertFalse(refund.isVisible());
+    });
+  }
+
   private boolean hasLabel(Container parent, String text) {
     for (Component c : parent.getComponents()) {
       if (c instanceof JLabel label && text.equals(label.getText())) return true;
@@ -115,6 +130,7 @@ class OrdersWorkspaceTest {
                               "canAssignOrders",
                               "canUpdateProduction",
                               "canDeliverOrderLines",
+                              "canEditOrder",
                               "canRefundPayments",
                               "canReversePayments",
                               "canCancelOrders",

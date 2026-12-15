@@ -4,7 +4,7 @@ import worker from '../src/index.mjs';
 const origin='https://overseasshipping.deckers.gy';
 const env={EMPLOYEE_TUNNEL_HOST:'scheduler.deckers.gy',EMPLOYEE_ORIGIN:'https://timeclock.deckers.gy'};
 test('blocks unrelated hosts, register paths and payroll routes',async()=>{
-  for(const url of ['https://evil.example/employees/','/v1/cash/drawer/close','/employees/api/v1/history','/employees/api/v1/employees']){
+  for(const url of ['https://evil.example/employees/','/v1/cash/drawer/close','/employees/api/v1/history','/employees/api/v1/employees','/employees/api/v1/overseas-peer']){
     const r=await worker.fetch(new Request(url.startsWith('https:')?url:origin+url),env);assert.equal(r.status,404);
   }
 });

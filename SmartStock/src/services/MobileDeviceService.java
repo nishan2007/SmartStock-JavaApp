@@ -28,6 +28,10 @@ public final class MobileDeviceService {
         new App("EMPLOYEE_WEB", "Employee History", "Employees", "timeclock", "/employees/"),
         new App("OVERSEAS_ORDERS", "Overseas Orders", "Orders", "overseas", "/employees/"),
         new App("BALANCE_SHEET", "Balance Sheet", "Accounts", "balance", "/employees/balance-sheet.html"),
+        new App("INVENTORY_EXPENSE", "Inventory Expense", "Accounts", "workspace", "/employees/inventory-expense.html"),
+        new App("EMPLOYEES", "Employees", "Employees", "workspace", "/employees/staff.html"),
+        new App("WEB_STATUS", "Web Status", "Administration", "workspace", "/employees/web-status.html"),
+        new App("OVERRIDE_CODES", "Override Codes", "Accounts", "workspace", "/employees/override-codes.html"),
         new App("CUSTOMERS", "Customer Accounts", "Accounts", "customers", "/employees/customers.html"),
         new App("PHONE_MINUTES", "Phone Minutes", "Accounts", "customers", "/employees/minutes.html"),
         new App("PAYROLL", "Payroll", "Employees", "timeclock", "/employees/payroll.html"),
@@ -133,6 +137,31 @@ public final class MobileDeviceService {
         List<String> keys=new ArrayList<>();
         try(var p=c.prepareStatement("SELECT app_key FROM mobile_device_apps WHERE device_id=? ORDER BY app_key")) {p.setObject(1,id);try(var r=p.executeQuery()){while(r.next())keys.add(r.getString(1));}}
         return keys;
+    }
+    private static String deviceName(Connection c,UUID device) throws SQLException {
+        try(var p=c.prepareStatement("SELECT device_name FROM mobile_managed_devices WHERE device_id=?")) {
+            p.setObject(1,device);
+            try(var r=p.executeQuery()){r.next();return r.getString(1);}
+        }
+    }
+    static CompanyDeviceApproval companyApproval(Connection c,String credential) throws Exception {
+        if(credential==null||!credential.matches("[A-Za-z0-9_-]{32,128}"))
+            throw new Denied(401,"DEVICE_REQUIRED","Approve this browser in Deckers Apps.");
+        try(var p=c.prepareStatement("""
+                SELECT d.device_id,d.device_name,d.remember_login,
+                    COALESCE(array_agg(a.app_key) FILTER (WHERE a.app_key IS NOT NULL),ARRAY[]::text[])
+                FROM mobile_device_credentials k JOIN mobile_managed_devices d USING(device_id)
+                LEFT JOIN mobile_device_apps a USING(device_id)
+                WHERE k.credential_hash=? AND d.revoked_at IS NULL
+                GROUP BY d.device_id,d.device_name,d.remember_login
+                """)) {
+            p.setString(1,LanSecurity.sha256(credential));
+            try(var r=p.executeQuery()) {
+                if(r.next())return new CompanyDeviceApproval(r.getObject(1,UUID.class),r.getString(2),r.getBoolean(3),
+                        new LinkedHashSet<>(Arrays.asList((String[])r.getArray(4).getArray())),null);
+            }
+        }
+        throw new Denied(401,"DEVICE_REVOKED","This browser no longer has company approval.");
     }
     static UUID redeemPairing(Connection c,String code,String credential) throws Exception {
         String name;List<String> keys;
@@ -255,6 +284,7 @@ public final class MobileDeviceService {
     static String broker(Connection c) throws Exception {
         try(var p=c.prepareStatement("SELECT public_origin FROM employee_web_runtime WHERE runtime_id=1 AND enabled AND gateway_running AND gateway_heartbeat_at>CURRENT_TIMESTAMP-INTERVAL '10 seconds'");var r=p.executeQuery()) {
             if(r.next()&&r.getString(1)!=null&&!r.getString(1).isBlank()) {
+                if(CompanyDeviceApproval.authorityEnabled())return DeckersWorkspace.HOME;
                 String assigned=StoreNetworkProvisioning.assignedWebsite();
                 return DeckersWorkspace.workspaceHome(assigned==null?r.getString(1):assigned,data.DatabaseConfig.load().locationId());
             }
@@ -391,12 +421,19 @@ public final class MobileDeviceService {
         String path=x.getRequestURI().getPath();
         if(!path.startsWith(prefix))return false;
         String caller=x.getRequestHeaders().getFirst("Origin");
-        if(prefix.equals("/employees/mobile-management/") && (Set.of(DeckersWorkspace.ORIGIN,"https://timeclock.deckers.gy","https://overseasshipping.deckers.gy","https://ordersmanagement.deckers.gy","https://inventory.deckers.gy","https://balancesheet.deckers.gy","https://customermanagement.deckers.gy").contains(caller==null?"":caller)||DeckersWorkspace.managedOrigin(caller,data.DatabaseConfig.load().locationId()))) origin=caller;
         String route=path.substring(prefix.length());
+        boolean employeeWorkspace=prefix.equals("/employees/mobile-management/");
+        boolean storeRequest=employeeWorkspace&&DeckersWorkspace.routedStoreRequest(x)
+                &&Set.of("state","screen","screen-api","network-challenge").contains(route);
+        if(storeRequest) {
+            origin=caller;
+            if(DeckersWorkspace.storeWorkspaceCors(x))return true;
+        }
+        if(prefix.equals("/employees/mobile-management/") && (Set.of(DeckersWorkspace.ORIGIN,"https://timeclock.deckers.gy","https://overseasshipping.deckers.gy","https://ordersmanagement.deckers.gy","https://inventory.deckers.gy","https://balancesheet.deckers.gy","https://customermanagement.deckers.gy").contains(caller==null?"":caller)||DeckersWorkspace.managedOrigin(caller,data.DatabaseConfig.load().locationId()))) origin=caller;
         x.getResponseHeaders().set("Cache-Control","no-store");
         x.getResponseHeaders().set("Referrer-Policy","no-referrer");
         x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
-        x.getResponseHeaders().set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src 'self' blob:; connect-src 'self' "+mobileBase()+"; img-src 'self' data: blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        x.getResponseHeaders().set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src 'self' blob:; connect-src 'self' "+mobileBase()+(employeeWorkspace?" https://*.deckers.gy https://*.deckers.gy:"+MobileItemWebServer.UI_PORT:"")+"; img-src 'self' data: blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         try {
             String image=DeckersWorkspace.asset(route);
             if(image==null)image=DeckersScreens.asset(route);
@@ -428,6 +465,9 @@ public final class MobileDeviceService {
             }
             if(!"POST".equals(x.getRequestMethod()))throw new Denied(405,"METHOD_NOT_ALLOWED","POST is required.");
             if(!origin.equals(x.getRequestHeaders().getFirst("Origin")))throw new Denied(403,"ORIGIN_INVALID","Open this page on its configured HTTPS address.");
+            Integer workspaceLocation=storeRequest?data.DatabaseConfig.load().locationId():null;
+            boolean selectedStore=storeRequest&&DeckersWorkspace.requireSelectedStore(x,workspaceLocation);
+            CompanyDeviceApproval company=CompanyDeviceApproval.forStore(x,selectedStore);
             int limit=route.equals("screen-api")?18*1024*1024:8192;
             byte[] bytes=x.getRequestBody().readNBytes(limit+1);
             if(bytes.length>limit)throw new Denied(413,"REQUEST_TOO_LARGE","Request is too large.");
@@ -462,14 +502,17 @@ public final class MobileDeviceService {
                     }else if(route.equals("redeem")) {
                         newCredential=credential(x);if(newCredential==null)newCredential=LanSecurity.randomToken();result=Map.of("url",redeemHandoff(c,value(b,"token"),origin+prefix,newCredential));
                     }else {
-                        UUID id=identity(c,credential(x));
-                        newCredential=credential(x);
+                        UUID id=company==null?identity(c,credential(x)):company.deviceId();
+                        if(company==null)newCredential=credential(x);
                         if(authentication==null)throw new Denied(401,"SESSION_REQUIRED","Sign in to continue.");
-                        DeckersWorkspace.User user=authentication.require(x,c);
+                        DeckersWorkspace.User user=authentication.require(x,c,company);
+                        if(selectedStore&&company==null)DeckersWorkspace.requireStoreAssignment(c,user.id(),workspaceLocation);
                         if(route.equals("open")||route.equals("screen")||route.equals("screen-api")||route.equals("network-challenge")) {
                             String key=value(b,"app");App selected=app(key);
-                            requireGrant(c,id,key);
+                            if(company==null)requireGrant(c,id,key);else company.requireAny(List.of(key));
                             if(!DeckersWorkspace.canOpen(key,user.permissions()))throw new Denied(403,"ACCESS_DENIED","Your employee role does not have access to this app.");
+                            if(selected.gateway.equals("workspace")&&(!employeeWorkspace||route.equals("open")))
+                                throw new Denied(409,"WORKSPACE_REQUIRED","Open "+selected.name()+" from the Deckers workspace.");
                             if(route.equals("network-challenge")) {
                                 if(!selected.gateway.equals("mobile")&&!key.equals("PAYROLL"))throw new Denied(400,"APP_UNKNOWN","This app does not need a store network check.");
                                 result=Map.of("challenge",DeckersWorkspace.challenge(id,user.id(),key,origin),"probeUrl",mobileBase()+"/mobile-management/network-probe");
@@ -496,9 +539,12 @@ public final class MobileDeviceService {
                             }
                         }
                         else if(route.equals("state")) {
-                            List<String> enabled=grants(c,id);String name;
-                            try(var p=c.prepareStatement("SELECT device_name FROM mobile_managed_devices WHERE device_id=?")){p.setObject(1,id);try(var r=p.executeQuery()){r.next();name=r.getString(1);}}
-                            result=Map.of("name",name,"employeeName",user.name(),"userId",user.id(),"screens",user.api()!=null,"apps",DeckersWorkspace.apps(enabled,user.permissions()));
+                            List<String> enabled=company==null?grants(c,id):List.copyOf(company.apps());
+                            if(!employeeWorkspace)enabled=enabled.stream()
+                                    .filter(key->!Set.of("INVENTORY_EXPENSE","OVERRIDE_CODES","EMPLOYEES","WEB_STATUS").contains(key)).toList();
+                            String name=company==null?deviceName(c,id):company.name();
+                            result=Map.of("name",name,"employeeName",user.name(),"userId",user.id(),"screens",user.api()!=null,"apps",DeckersWorkspace.apps(enabled,user.permissions()),
+                                "store",prefix.equals("/employees/mobile-management/")?DeckersWorkspace.storeContext(c,user.id(),data.DatabaseConfig.load().locationId()):Map.of());
                         }else throw new Denied(404,"NOT_FOUND","Unknown mobile management route.");
                     }
                     c.commit();

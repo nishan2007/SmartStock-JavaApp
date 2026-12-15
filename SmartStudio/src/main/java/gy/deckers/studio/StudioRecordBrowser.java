@@ -17,14 +17,19 @@ import javax.swing.event.DocumentListener;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableRowSorter;
+import ui.design.DeckersSwing;
 
 import static gy.deckers.studio.StudioVisuals.*;
 
-/** Read-only view of a template's records. Opening a row uses its original record identity. */
+/** Browse a template's records and act on the selected record's identity. */
 final class StudioRecordBrowser<K> extends JPanel {
     record Row<K>(K id, Map<String,String> values) {}
-    record Details(BufferedImage preview, Runnable load) {}
+    record Details(BufferedImage preview, Runnable load, RecordEdit edit) {
+        Details(BufferedImage preview, Runnable load){this(preview,load,null);}
+    }
+    record RecordEdit(Map<String,String> values, Set<String> required, SaveFields save) {}
     @FunctionalInterface interface ReadDetails<K> { Details read(Row<K> row) throws Exception; }
+    @FunctionalInterface interface SaveFields { Map<String,String> save(Map<String,String> changes) throws Exception; }
 
     private static final Color LAVENDER=new Color(0xF4EDF8), HEADER=new Color(0xEFE5F4);
     private static final Color SELECTED=new Color(0xE9D8F3), MUTED=new Color(0x625967);
@@ -54,12 +59,13 @@ final class StudioRecordBrowser<K> extends JPanel {
     private final JPanel fields=new JPanel(new GridBagLayout());
     private final Preview preview=new Preview();
     final JButton open=new JButton("Load record");
+    final JButton edit=new JButton("Edit record…");
     private final ReadDetails<K> readDetails;
     private SwingWorker<List<Row<K>>,Void> listWorker;
     private SwingWorker<Details,Void> detailWorker;
     private Row<K> inspected;
     private Details ready;
-    private boolean loaded, closed;
+    private boolean loaded, closed, saving;
 
     StudioRecordBrowser(String title, Map<String,String> columns, ReadDetails<K> readDetails, Runnable close){
         super(new BorderLayout(0,20));
@@ -82,6 +88,7 @@ final class StudioRecordBrowser<K> extends JPanel {
             }
         };
         sorter=new TableRowSorter<>(model);
+        sorter.setSortsOnUpdates(true);
         table.setRowSorter(sorter);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
@@ -203,6 +210,9 @@ final class StudioRecordBrowser<K> extends JPanel {
         open.setPreferredSize(new Dimension(100,52));
         open.setEnabled(false);
         footer.add(open);
+        recordsButton(edit);
+        edit.setVisible(false);
+        footer.add(edit,BorderLayout.SOUTH);
         inspector.add(footer,BorderLayout.SOUTH);
 
         // A fixed proportion keeps the details visible while the wide table scrolls independently.
@@ -229,6 +239,7 @@ final class StudioRecordBrowser<K> extends JPanel {
             if(ready!=null)ready.load().run();
             else if(inspected!=null)readSelection();
         });
+        edit.addActionListener(e->editSelected());
         table.getSelectionModel().addListSelectionListener(e->{if(!e.getValueIsAdjusting())updateSelection();});
         table.addMouseListener(new MouseAdapter(){
             @Override public void mouseClicked(MouseEvent e){
@@ -320,6 +331,7 @@ final class StudioRecordBrowser<K> extends JPanel {
         ready=null;
         open.setText("Load record");
         open.setEnabled(false);
+        edit.setVisible(false);
         notice.setVisible(false);
         preview.image=null;
         preview.setVisible(row!=null);
@@ -395,10 +407,78 @@ final class StudioRecordBrowser<K> extends JPanel {
                     open.setText("Retry");
                 }catch(InterruptedException ex){Thread.currentThread().interrupt();return;}
                 preview.repaint();
-                open.setEnabled(true);
+                edit.setVisible(ready!=null&&ready.edit()!=null);
+                edit.setEnabled(!saving);
+                open.setEnabled(!saving);
             }
         };
         detailWorker.execute();
+    }
+
+    private void editSelected(){
+        if(ready==null||ready.edit()==null||saving)return;
+        Row<K> row=inspected;
+        RecordEdit editor=ready.edit();
+        var inputs=new LinkedHashMap<String,JTextField>();
+        JPanel form=new JPanel(new GridLayout(0,2,8,8));
+        editor.values().forEach((key,value)->{
+            JTextField field=new JTextField(value,22);
+            DeckersSwing.styleField(field);
+            JLabel label=label(model.columns.getOrDefault(key,key),Font.PLAIN,16,INK);
+            label.setLabelFor(field);
+            form.add(label);
+            form.add(field);
+            inputs.put(key,field);
+        });
+        JScrollPane scroll=new JScrollPane(form);
+        scroll.getVerticalScrollBar().setUnitIncrement(20);
+        scroll.setPreferredSize(new Dimension(530,Math.min(400,form.getPreferredSize().height+8)));
+        Object[] options={"Save changes","Cancel"};
+        while(JOptionPane.showOptionDialog(this,scroll,"Edit saved record",JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE,null,options,options[0])==0){
+            var changes=new LinkedHashMap<String,String>();
+            inputs.forEach((key,field)->{
+                if(!field.getText().equals(editor.values().get(key)))changes.put(key,field.getText());
+            });
+            if(changes.isEmpty())return;
+            if(changes.entrySet().stream().anyMatch(change->change.getValue().length()>1000
+                    ||(editor.required().contains(change.getKey())&&change.getValue().isBlank()))){
+                JOptionPane.showMessageDialog(this,"Use up to 1,000 characters per field and complete any required details.");
+                continue;
+            }
+            if(!closed)saveFields(row,editor,changes);
+            return;
+        }
+    }
+
+    private void saveFields(Row<K> row,RecordEdit editor,Map<String,String> changes){
+        saving=true;
+        edit.setEnabled(false);
+        open.setEnabled(false);
+        status.setText("Saving record…");
+        new SwingWorker<Map<String,String>,Void>(){
+            protected Map<String,String> doInBackground()throws Exception{return editor.save().save(changes);}
+            protected void done(){
+                saving=false;
+                if(closed)return;
+                try{
+                    var values=new LinkedHashMap<>(get());
+                    values.put("_savedAt",row.values().get("_savedAt"));
+                    model.replace(row,new Row<>(row.id(),values));
+                    filter();
+                    status.setText("Record changes saved.");
+                }catch(ExecutionException ex){
+                    filter();
+                    JOptionPane.showMessageDialog(StudioRecordBrowser.this,message(ex,"Could not save the record."),
+                            "Save record",JOptionPane.ERROR_MESSAGE);
+                }catch(InterruptedException ex){
+                    Thread.currentThread().interrupt();
+                }finally{
+                    open.setEnabled(ready!=null||"Retry".equals(open.getText()));
+                    edit.setEnabled(ready!=null&&ready.edit()!=null);
+                }
+            }
+        }.execute();
     }
 
     private void filter(){
@@ -503,15 +583,27 @@ final class StudioRecordBrowser<K> extends JPanel {
 
     private static final class Records<K> extends AbstractTableModel {
         private final Map<String,String> columns;
-        private List<String> keys,searchable=List.of();
-        private List<Row<K>> rows=List.of();
+        private List<String> keys;
+        private final List<String> searchable=new ArrayList<>();
+        private final List<Row<K>> rows=new ArrayList<>();
         Records(Map<String,String> columns){this.columns=new LinkedHashMap<>(columns);keys=List.copyOf(columns.keySet());}
         void load(List<Row<K>> rows){
-            this.rows=List.copyOf(rows);
+            this.rows.clear();
+            this.rows.addAll(rows);
             for(var row:rows)for(String key:row.values().keySet())columns.putIfAbsent(key,key);
             keys=List.copyOf(columns.keySet());
-            searchable=rows.stream().map(row->String.join("\n",row.values().values()).toLowerCase(Locale.ROOT)).toList();
+            searchable.clear();
+            rows.forEach(row->searchable.add(searchText(row)));
             fireTableStructureChanged();
+        }
+        void replace(Row<K> old,Row<K> updated){
+            int index=rows.indexOf(old);
+            rows.set(index,updated);
+            searchable.set(index,searchText(updated));
+            fireTableRowsUpdated(index,index);
+        }
+        private static String searchText(Row<?> row){
+            return String.join("\n",row.values().values()).toLowerCase(Locale.ROOT);
         }
         String nameKey(){
             if(columns.containsKey("name"))return "name";

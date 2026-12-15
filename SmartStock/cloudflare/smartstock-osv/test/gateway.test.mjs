@@ -39,3 +39,42 @@ test('rejects cross-origin posts, staff operations, and oversized uploads before
   assert.equal((await worker.fetch(post({ action: 'QUEUE_LIST', token }), denied)).status, 400);
   assert.equal((await worker.fetch(post({ action: 'SUBMIT', token, photo: 'a'.repeat(3 * 1024 * 1024) }), denied)).status, 413);
 });
+
+test('shares confirmed colors with another signed-in user on the same store only', async () => {
+  const stores = new Map();
+  let lookups = 0;
+  const env = {
+    EYE_COLORS: { getByName(name) {
+      lookups++;
+      if (!stores.has(name)) stores.set(name, new Set());
+      const colors = stores.get(name);
+      return { remember: color => colors.add(color), list: () => [...colors] };
+    } },
+    STOREFRONT: { fetch(url, options) {
+      const input = JSON.parse(options.body);
+      if (input.session === 'denied') return Response.json({ message: 'Sign in.' }, { status: 403 });
+      if (input.action === 'SUBMIT') return Response.json({ received: true, permitNumber: 'OSV-0017' });
+      return Response.json({ form: { fields: { eyeColor: 'Eye color' }, schema: 'current' } });
+    } },
+  };
+  const post = (body, target = endpoint) => worker.fetch(new Request(target, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...body }),
+  }), env);
+
+  const submit = { action: 'SUBMIT', session: 'writer', payload: { values: { eyeColor: '  Light   Hazel  ' } } };
+  assert.equal((await post({ ...submit, session: 'denied' })).status, 403);
+  assert.equal((await post({ action: 'FORM', session: 'denied' })).status, 403);
+  assert.equal(lookups, 0);
+  const receipt = await post(submit);
+  assert.deepEqual(await receipt.json(), { received: true, permitNumber: 'OSV-0017' });
+  await post(submit);
+
+  const refreshed = await post({ action: 'FORM', session: 'reader' });
+  assert.equal(refreshed.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual((await refreshed.json()).form, {
+    fields: { eyeColor: 'Eye color' }, schema: 'current', eyeColors: ['LIGHT HAZEL'],
+  });
+  const otherStore = await post({ action: 'LOGIN' }, origin + '/api?instance=23fcb44f-ce9b-4dbf-b19b-aec7a90d419c');
+  assert.deepEqual((await otherStore.json()).form.eyeColors, []);
+});

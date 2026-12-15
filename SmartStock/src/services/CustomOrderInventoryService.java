@@ -8,6 +8,13 @@ import java.sql.SQLException;
 public final class CustomOrderInventoryService {
     private CustomOrderInventoryService() {}
 
+    static final class InsufficientStock extends SQLException {
+        InsufficientStock(String itemName, long requested, long available) {
+            super("Insufficient stock for " + itemName + ". This order needs " + requested
+                    + " and this store has " + available + " on hand. Update the order quantity or receive stock before saving.");
+        }
+    }
+
     public static ServerCustomOrderDataService.OrderLineRequest validate(Connection c,
             ServerCustomOrderDataService.OrderLineRequest line, boolean pending) throws SQLException {
         if (line == null || line.inventoryProductId() == null) return line;
@@ -44,29 +51,64 @@ public final class CustomOrderInventoryService {
 
     public static void consume(Connection c,long order,long line,Integer product,Integer location,Integer uid,String user,String device,String deviceName) throws SQLException {
         if(product==null)return;
-        try(var p=c.prepareStatement("UPDATE inventory SET quantity_on_hand=quantity_on_hand-1,updated_at=now() WHERE product_id=? AND location_id=? AND quantity_on_hand>=1")) {
-            p.setInt(1,product);p.setInt(2,location);
-            if(p.executeUpdate()!=1)throw new SQLException("Insufficient inventory for this custom order. Refresh the item quantity.");
+        consume(c,order,line,product,1,location,uid,user,device,deviceName,null);
+    }
+
+    static void consume(Connection c,long order,long line,int product,int quantity,int location,Integer uid,
+                        String user,String device,String deviceName,String partName) throws SQLException {
+        try(var p=c.prepareStatement("""
+                UPDATE inventory SET quantity_on_hand=quantity_on_hand-?,updated_at=now()
+                WHERE product_id=? AND location_id=? AND quantity_on_hand>=?
+                """)) {
+            p.setInt(1,quantity);p.setInt(2,product);p.setInt(3,location);p.setInt(4,quantity);
+            if(p.executeUpdate()!=1) {
+                if(partName!=null)throw new SQLException("Insufficient stock for "+partName+".","SS001");
+                throw new SQLException("Insufficient inventory for this custom order. Refresh the item quantity.");
+            }
         }
-        movement(c,product,location,-1,order,line,uid,user,device,deviceName,"Custom order item issued");
+        movement(c,product,location,-quantity,order,line,uid,user,device,deviceName,"Custom order item issued");
     }
 
     /** Returns true for product lines, including lines already restocked by an earlier refund. */
     public static boolean restock(Connection c,long order,long line,int location,int uid,String user,String device,String deviceName,String reason) throws SQLException {
         Integer product;
-        try(var p=c.prepareStatement("SELECT inventory_product_id,inventory_restocked FROM custom_order_lines WHERE custom_order_id=? AND custom_order_line_id=? FOR UPDATE")) {
+        CustomOrderQuickPicks.Quote quickPick;
+        try(var p=c.prepareStatement("SELECT inventory_product_id,inventory_restocked,quick_pick_snapshot,stock_source_store_id FROM custom_order_lines WHERE custom_order_id=? AND custom_order_line_id=? FOR UPDATE")) {
             p.setLong(1,order);p.setLong(2,line);
             try(var r=p.executeQuery()) {
                 if(!r.next())return false;
-                product=(Integer)r.getObject(1);if(product==null)return false;if(r.getBoolean(2))return true;
+                Integer source=r.getObject(4,Integer.class);
+                if(source!=null&&source!=location){
+                    if(!r.getBoolean(2))CrossStoreOrderStock.restock(c,order,line,location,source);
+                    return true;
+                }
+                product=(Integer)r.getObject(1);
+                quickPick=product==null?LanJson.create().fromJson(r.getString(3),CustomOrderQuickPicks.Quote.class):null;
+                if(product==null&&quickPick==null)return false;
+                if(r.getBoolean(2))return true;
             }
         }
-        try(var p=c.prepareStatement("INSERT INTO inventory(product_id,location_id,quantity_on_hand) VALUES(?,?,1) ON CONFLICT(product_id,location_id) DO UPDATE SET quantity_on_hand=inventory.quantity_on_hand+1,updated_at=now()")) {
-            p.setInt(1,product);p.setInt(2,location);p.executeUpdate();
+        if(quickPick==null) {
+            restore(c,order,line,product,1,location,uid,user,device,deviceName,reason);
+        } else {
+            for(var part:quickPick.parts())restore(c,order,line,part.productId(),part.quantity()*quickPick.quantity(),location,uid,user,device,deviceName,reason);
         }
-        try(var p=c.prepareStatement("UPDATE custom_order_lines SET inventory_restocked=true WHERE custom_order_line_id=?")) {p.setLong(1,line);p.executeUpdate();}
-        movement(c,product,location,1,order,line,uid,user,device,deviceName,reason);
+        try(var p=c.prepareStatement("UPDATE custom_order_lines SET inventory_restocked=true WHERE custom_order_line_id=?")) {
+            p.setLong(1,line);p.executeUpdate();
+        }
         return true;
+    }
+
+    private static void restore(Connection c,long order,long line,int product,int quantity,int location,int uid,
+                                String user,String device,String deviceName,String reason) throws SQLException {
+        try(var p=c.prepareStatement("""
+                INSERT INTO inventory(product_id,location_id,quantity_on_hand) VALUES(?,?,?)
+                ON CONFLICT(product_id,location_id) DO UPDATE
+                  SET quantity_on_hand=inventory.quantity_on_hand+EXCLUDED.quantity_on_hand,updated_at=now()
+                """)) {
+            p.setInt(1,product);p.setInt(2,location);p.setInt(3,quantity);p.executeUpdate();
+        }
+        movement(c,product,location,quantity,order,line,uid,user,device,deviceName,reason);
     }
 
     private static void movement(Connection c,int product,int location,int quantity,long order,long line,Integer uid,String user,String device,String deviceName,String reason) throws SQLException {

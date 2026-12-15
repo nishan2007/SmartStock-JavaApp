@@ -32,6 +32,7 @@ final class StoreTemplateFolders {
     private boolean visible(JsonObject row){return view==0||visibleAt(row,view);}
     String label(Path file,String name){JsonObject row=metadata(file);return row.has("ownerStoreName")?name+" · "+row.get("ownerStoreName").getAsString()+(row.has("sharedStoreIds")&&!row.getAsJsonArray("sharedStoreIds").isEmpty()?" · shared":""):name;}
     void resetView(){view=current;}
+    int currentStore(){return current;}
     String viewName(){if(view==0)return "All accessible stores";for(var value:stores){var s=value.getAsJsonObject();if(s.get("id").getAsInt()==view)return s.get("name").getAsString();}return "My store";}
     JComponent selector(Runnable changed){
         JComboBox<String> choice=new JComboBox<>();java.util.List<Integer> ids=new ArrayList<>();boolean[] updating={false};String[] previous={""};

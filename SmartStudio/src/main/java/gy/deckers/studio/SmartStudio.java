@@ -58,13 +58,19 @@ public final class SmartStudio extends JFrame {
     private String lastAutomaticBadge, lastBadgeError;
     private BadgeCardsPanel badgeCards;
     private BusinessCardsPanel businessCards;
+    private BusinessCardsPanel designSpace;
+    private BusinessCardsPanel invitations;
     private BusinessCardsPanel labels;
     private BusinessCardsPanel vinyl;
     private BusinessCardsPanel banners;
     private BusinessCardsPanel billBooks;
     private PassportPhotosPanel passportPhotos;
     private StudioPhotoQueuePanel photoQueue;
+    private StudioImageGenPanel imageGen;
     private PdfEditorPanel pdfEditor;
+    private DocumentsPanel documents;
+    private SublimationPanel sublimation;
+    private GreetingCardsPanel greetingCards;
     private Runnable chooseWorkspace=()->{};
     private Runnable imageReady = () -> { };
     private boolean checkOnly;
@@ -73,6 +79,7 @@ public final class SmartStudio extends JFrame {
     private java.util.function.Consumer<String> selectFileWorkspace=type->{};
 
     public static void main(String[] args) {
+        services.LanHttpsTransport.preserveDefaultProvider();
         PublicationPrinting.configureNativePipeline();
         // Keep Studio sessions and credentials separate from the register.
         String home = System.getProperty("user.home");
@@ -116,21 +123,32 @@ public final class SmartStudio extends JFrame {
             if(extension.endsWith(".sstbadge")) {
                 badgeCards.openDocument(file);
                 selectFileWorkspace.accept("Badge Cards");
+            } else if(extension.endsWith(GreetingCardsPanel.EXTENSION)) {
+                selectFileWorkspace.accept(GreetingCardsPanel.NAME);
+                greetingCards.openDocument(file);
             } else if(extension.endsWith(".sspub")) {
-                String[] choices={"Business Cards","Labels","Bill Books","Banners","Vinyl Cut"};
+                String[] choices={BusinessCardsPanel.DESIGN_SPACE,"Business Cards","Invitations","Labels","Bill Books",StudioWorkspaceChooser.LARGE_FORMAT_PRINTING,"Vinyl Cut",SublimationPanel.NAME};
                 String type=(String)JOptionPane.showInputDialog(this,"Choose the workspace for this design.",
                         "Open SmartStudio file",JOptionPane.QUESTION_MESSAGE,null,choices,choices[0]);
                 if(type==null)return;
+                if(type.equals(SublimationPanel.NAME)){
+                    selectFileWorkspace.accept(type);
+                    sublimation.openDocument(file);
+                    return;
+                }
                 BusinessCardsPanel target=switch(type) {
+                    case BusinessCardsPanel.DESIGN_SPACE->designSpace;
+                    case "Invitations"->invitations;
                     case "Labels"->labels;
                     case "Bill Books"->billBooks;
-                    case "Banners"->banners;
+                    case StudioWorkspaceChooser.LARGE_FORMAT_PRINTING->banners;
                     case "Vinyl Cut"->vinyl;
                     default->businessCards;
                 };
+                if((target==invitations||target==designSpace)&&!target.discard())return;
                 target.openDocument(file);
                 selectFileWorkspace.accept(type);
-            } else throw new java.io.IOException("Choose a .sspub or .sstbadge SmartStudio file.");
+            } else throw new java.io.IOException("Choose a .sspub, .sstbadge or .ssgreet SmartStudio file.");
         } catch(Exception ex) {
             JOptionPane.showMessageDialog(this,ex.getMessage(),"Open SmartStudio file",JOptionPane.ERROR_MESSAGE);
         }
@@ -181,10 +199,15 @@ public final class SmartStudio extends JFrame {
         if (DatabaseConfig.hasConfigFile()) port.setText(String.valueOf(config.serverPort()));
         addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) {
             if (busy) { status.setText("Please wait for the current operation to finish."); return; }
+            if (documents != null && !documents.discard()) return;
             if (pdfEditor != null && !pdfEditor.discard()) return;
+            if (sublimation != null && !sublimation.discard()) return;
             if (badgeCards != null && !badgeCards.discard()) return;
             if (billBooks != null && !billBooks.discard()) return;
             if (businessCards != null && !businessCards.discard()) return;
+            if (designSpace != null && !designSpace.discard()) return;
+            if (invitations != null && !invitations.discard()) return;
+            if (greetingCards != null && !greetingCards.discard()) return;
             if(vinyl!=null&&!vinyl.discard())return;if(labels!=null&&!labels.discard())return;if(banners!=null&&!banners.discard())return;
             work("Closing…", () -> { LanApiClient.logoutWithoutWaiting(); return true; }, ignored -> dispose());
         }});
@@ -207,6 +230,7 @@ public final class SmartStudio extends JFrame {
     @Override public void dispose() {
         if(badgeListener!=null)badgeListener.stop();
         if(badgeCards!=null)stopTemplateLibraries();
+        if(documents!=null)documents.shutdown();
         if(pdfEditor!=null)pdfEditor.shutdown();
         super.dispose();
     }
@@ -258,7 +282,7 @@ public final class SmartStudio extends JFrame {
                 } catch (Exception ex) { LanApiClient.logoutWithoutWaiting(); throw ex; }
                 finally { Arrays.fill(secret,'\0'); }
             }, data -> {
-                signedIn = true;
+                signedIn = true;documents.signedIn(data.session.user());
                 capturedBadge=null;identifier.setText("");identifier.setEditable(true);
                 applyBrand(data.brand);useTemplateLibraries(false); chooseWorkspace.run(); showPage("studio");openPendingDocument();
                 status.setText("Signed in as " + data.session.user().fullName() + " • Choose a template or image workspace.");
@@ -325,7 +349,7 @@ public final class SmartStudio extends JFrame {
                 return new LoginData(session,LanApiClient.studioBranding());
             }catch(Exception ex){LanApiClient.logoutWithoutWaiting();throw ex;}
             finally{Arrays.fill(passwordValue,'\0');Arrays.fill(pinValue,'\0');}
-        },data->{signedIn=true;capturedBadge=null;identifier.setText("");identifier.setEditable(true);applyBrand(data.brand);useTemplateLibraries(false);chooseWorkspace.run();showPage("studio");openPendingDocument();status.setText("Signed in as "+data.session.user().fullName());});
+        },data->{signedIn=true;documents.signedIn(data.session.user());capturedBadge=null;identifier.setText("");identifier.setEditable(true);applyBrand(data.brand);useTemplateLibraries(false);chooseWorkspace.run();showPage("studio");openPendingDocument();status.setText("Signed in as "+data.session.user().fullName());});
     }
 
     private JPanel studioPage() {
@@ -405,6 +429,7 @@ public final class SmartStudio extends JFrame {
         imageShell.ribbon().add("Home","Output",sendArtwork);
         imageShell.quickAction(sendArtwork);
         imageShell.addTools(save);imageShell.addTools(print);
+        imageShell.ribbon().add("Home","Output",StudioRibbon.button("Check output",this::checkImageOutput));
         JComboBox<String> imageView=new JComboBox<>(new String[]{"Original","Result","Compare"});imageView.setToolTipText("Image preview view");
         imageView.addActionListener(e->{previews.removeAll();int view=imageView.getSelectedIndex();previews.setLayout(new GridLayout(1,view==2?2:1,12,0));if(view!=1)previews.add(originalScroll);if(view!=0)previews.add(resultScroll);previews.revalidate();previews.repaint();});
         imageShell.ribbon().add("View","Preview",StudioRibbon.field("Preview",imageView,130));
@@ -447,28 +472,50 @@ public final class SmartStudio extends JFrame {
         save.addActionListener(e -> saveImage()); logout.addActionListener(e -> signOut()); updateButtons();
         badgeCards = new BadgeCardsPanel();
         businessCards = new BusinessCardsPanel();
+        invitations = BusinessCardsPanel.invitations();
+        designSpace = BusinessCardsPanel.designSpace();
         billBooks=new BusinessCardsPanel(false,false,true);labels=new BusinessCardsPanel(true);vinyl=new BusinessCardsPanel(true,false,false,true);banners=new BusinessCardsPanel(false,true);
         CardLayout editorLayout=new CardLayout();JPanel sections=DeckersSwing.panel();sections.setLayout(editorLayout);
-        passportPhotos=new PassportPhotosPanel();sections.add(passportPhotos,"Passport Pictures");sections.add(panel,"Image Studio");sections.add(badgeCards,"Badge Cards");sections.add(businessCards,"Business Cards");sections.add(labels,"Labels");sections.add(vinyl,"Vinyl Cut");sections.add(banners,"Banners");sections.add(billBooks,"Bill Books");
+        passportPhotos=new PassportPhotosPanel();sections.add(passportPhotos,"Passport Pictures");sections.add(panel,"Image Studio");sections.add(badgeCards,"Badge Cards");sections.add(businessCards,"Business Cards");sections.add(invitations,"Invitations");sections.add(labels,"Labels");sections.add(vinyl,"Vinyl Cut");sections.add(banners,StudioWorkspaceChooser.LARGE_FORMAT_PRINTING);sections.add(billBooks,"Bill Books");
+        sections.add(designSpace,BusinessCardsPanel.DESIGN_SPACE);
+        documents=new DocumentsPanel();sections.add(documents,DocumentsPanel.NAME);
         pdfEditor=new PdfEditorPanel();sections.add(pdfEditor,"PDF Editor");
-        JLabel active=new JLabel("Choose a template, image or PDF workspace");
+        sublimation=new SublimationPanel();sections.add(sublimation,SublimationPanel.NAME);
+        greetingCards=new GreetingCardsPanel();sections.add(greetingCards,GreetingCardsPanel.NAME);
+        JLabel active=new JLabel("Choose a workspace");
         final String[] selected={"Choose"};
         photoQueue=new StudioPhotoQueuePanel(photo->{selected[0]="Passport Pictures";active.setText("Passport Pictures");editorLayout.show(sections,"Passport Pictures");passportPhotos.useQueued(photo);});
         sections.add(photoQueue,"Photo Queue");
+        imageGen=new StudioImageGenPanel();sections.add(imageGen,StudioImageGenPanel.NAME);
+        imageGen.setArtworkDestination(this::sendArtworkToDesign);
         passportPhotos.setPhotoQueueChooser(()->{selected[0]="Photo Queue";active.setText("Photo Queue");editorLayout.show(sections,"Photo Queue");});
-        StudioWorkspaceChooser chooser=new StudioWorkspaceChooser(type->{if(type.equals("Badge Cards")&&!badgeCards.chooseTemplate())return;if(type.equals("Business Cards")&&!businessCards.chooseTemplate())return;if(type.equals("Labels")&&!labels.chooseTemplate())return;if(type.equals("Bill Books")&&!billBooks.chooseTemplate())return;if(type.equals("Banners")&&!banners.chooseTemplate())return;selectFileWorkspace.accept(type);});
+        Consumer<String> openStudioTool=type->{
+            if(type.equals(BusinessCardsPanel.DESIGN_SPACE)&&!designSpace.chooseTemplate())return;
+            if(type.equals("Badge Cards")&&!badgeCards.chooseTemplate())return;if(type.equals("Business Cards")&&!businessCards.chooseTemplate())return;if(type.equals("Labels")&&!labels.chooseTemplate())return;if(type.equals("Bill Books")&&!billBooks.chooseTemplate())return;if(type.equals(StudioWorkspaceChooser.LARGE_FORMAT_PRINTING)&&!banners.chooseTemplate())return;selectFileWorkspace.accept(type);};
+        StudioWorkspaceChooser chooser=new StudioWorkspaceChooser(openStudioTool);
+        designSpace.installStudioTools(openStudioTool);
+        JButton returnToDesign=StudioWorkspaceShell.button("Return to Design Space",()->selectFileWorkspace.accept(BusinessCardsPanel.DESIGN_SPACE));
+        returnToDesign.setVisible(false);
         JScrollPane workspaceChoices=new JScrollPane(chooser);workspaceChoices.setBorder(BorderFactory.createEmptyBorder());workspaceChoices.getViewport().setBackground(StudioVisuals.BACKGROUND);sections.add(workspaceChoices,"Choose");editorLayout.show(sections,"Choose");
-        chooseWorkspace=()->editorLayout.show(sections,"Choose");
+        chooseWorkspace=()->{editorLayout.show(sections,"Choose");returnToDesign.setVisible(openDesigns.contains(BusinessCardsPanel.DESIGN_SPACE));};
         selectFileWorkspace=type->{
-            if(type.equals("Badge Cards")||type.equals("PDF Editor")||publicationEditor(type)!=null)
+            if(type.equals("Badge Cards")||type.equals("PDF Editor")||type.equals(SublimationPanel.NAME)||type.equals(GreetingCardsPanel.NAME)||publicationEditor(type)!=null)
                 openDesigns.add(type);
             selected[0]=type;active.setText(type);editorLayout.show(sections,type);
+            returnToDesign.setVisible(!BusinessCardsPanel.DESIGN_SPACE.equals(type)&&openDesigns.contains(BusinessCardsPanel.DESIGN_SPACE));
+            if(type.equals(SublimationPanel.NAME))sublimation.open();
+            if(type.equals(StudioImageGenPanel.NAME))imageGen.open();
         };
-        for(String type:java.util.List.of("Badge Cards","Business Cards","Labels","Banners","Bill Books","Vinyl Cut")){
-            JComponent editor=type.equals("Badge Cards")?badgeCards:publicationEditor(type);
+        for(String type:java.util.List.of(BusinessCardsPanel.DESIGN_SPACE,"Badge Cards","Business Cards","Invitations","Labels",StudioWorkspaceChooser.LARGE_FORMAT_PRINTING,"Bill Books","Vinyl Cut",SublimationPanel.NAME,GreetingCardsPanel.NAME)){
+            JComponent editor=switch(type){
+                case "Badge Cards" -> badgeCards;
+                case SublimationPanel.NAME -> sublimation;
+                case GreetingCardsPanel.NAME -> greetingCards;
+                default -> publicationEditor(type);
+            };
             editor.addPropertyChangeListener("closeWorkspace",e->{
                 openDesigns.remove(type);
-                selected[0]="Choose";active.setText("Choose a template, image or PDF workspace");chooseWorkspace.run();
+                selected[0]="Choose";active.setText("Choose a workspace");chooseWorkspace.run();
             });
         }
         JPanel navigation=new JPanel(new BorderLayout(8,0)){
@@ -480,7 +527,7 @@ public final class SmartStudio extends JFrame {
         workspaceLogo.setForeground(Color.WHITE);workspaceLogo.setFont(StudioVisuals.font(Font.BOLD,18));change.add(workspaceLogo);
         change.setOpaque(false);active.setForeground(Color.WHITE);active.setFont(new Font(Font.SANS_SERIF,Font.PLAIN,15));
         navigation.setBackground(StudioVisuals.PLUM);navigation.setBorder(BorderFactory.createEmptyBorder(4,8,4,8));
-        change.add(StudioWorkspaceShell.button("Workspaces",()->editorLayout.show(sections,"Choose")));change.add(active);navigation.add(change);
+        change.add(StudioWorkspaceShell.button("Workspaces",chooseWorkspace));change.add(returnToDesign);change.add(active);navigation.add(change);
         JPanel account=DeckersSwing.panel();account.setLayout(new GridLayout(0,1));account.add(updates);JButton fonts=button("Shared fonts…",DeckersPalette.PURPLE);fonts.addActionListener(e->SharedFontLibrary.show(this));account.add(fonts);
         JButton permissions=button("Role permissions…",DeckersPalette.PURPLE);
         permissions.addActionListener(e->{
@@ -498,14 +545,20 @@ public final class SmartStudio extends JFrame {
         JPanel workspace = DeckersSwing.panel(); workspace.setLayout(new BorderLayout(8,8)); workspace.add(navigation,BorderLayout.NORTH); workspace.add(sections);
         workspace.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_P,InputEvent.CTRL_DOWN_MASK),"print");
         workspace.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_P,Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()),"print");
-        workspace.getActionMap().put("print",new AbstractAction(){public void actionPerformed(ActionEvent e){if(!workspaceChoices.isVisible()){if(selected[0].equals("PDF Editor"))pdfEditor.printDocument();else if(selected[0].equals("Badge Cards"))badgeCards.printCard();else if(selected[0].equals("Business Cards"))businessCards.printCards();else if(selected[0].equals("Labels"))labels.printCards();else if(selected[0].equals("Vinyl Cut"))vinyl.printCards();else if(selected[0].equals("Bill Books"))billBooks.printCards();else if(selected[0].equals("Banners"))banners.printCards();else if(selected[0].equals("Passport Pictures"))passportPhotos.printPhotos();else if(!selected[0].equals("Photo Queue"))printImage();}}});
+        workspace.getActionMap().put("print",new AbstractAction(){public void actionPerformed(ActionEvent e){if(!workspaceChoices.isVisible()){if(selected[0].equals(DocumentsPanel.NAME))documents.printDocument();else if(selected[0].equals("PDF Editor"))pdfEditor.printDocument();else if(selected[0].equals("Badge Cards"))badgeCards.printCard();else if(selected[0].equals(BusinessCardsPanel.DESIGN_SPACE))designSpace.printCards();else if(selected[0].equals("Business Cards"))businessCards.printCards();else if(selected[0].equals("Invitations"))invitations.printCards();else if(selected[0].equals(GreetingCardsPanel.NAME))greetingCards.print();else if(selected[0].equals("Labels"))labels.printCards();else if(selected[0].equals("Vinyl Cut"))vinyl.printCards();else if(selected[0].equals("Bill Books"))billBooks.printCards();else if(selected[0].equals(StudioWorkspaceChooser.LARGE_FORMAT_PRINTING))banners.printCards();else if(selected[0].equals("Passport Pictures"))passportPhotos.printPhotos();else if(selected[0].equals(SublimationPanel.NAME))sublimation.print();else if(selected[0].equals("Image Studio"))printImage();}}});
         return workspace;
+    }
+
+    private void checkImageOutput() {
+        BufferedImage image=result.image!=null?result.image:original.image;
+        PrintCheck.review(this,null,()->PrintCheck.image(image));
     }
 
     private void printImage() {
         if(busy){showError(new IllegalStateException("Wait for image processing to finish before printing."));return;}
         BufferedImage image=result.image!=null?result.image:original.image;
         if(image==null){showError(new IllegalStateException("Choose an image before printing."));return;}
+        if(!PrintCheck.review(this,"Continue to print setup…",()->PrintCheck.image(image)))return;
         try {StudioPrinting.print(this,image,fileName,0,0,status::setText);}
         catch(Exception ex){showError(ex);}
     }
@@ -526,7 +579,11 @@ public final class SmartStudio extends JFrame {
             work("Downloading and verifying SmartStudio update…",()->StudioUpdates.download(release), installer -> {
                 if(JOptionPane.showConfirmDialog(this,"The update is verified and ready.\nSmartStudio will close for installation.\nInstall now?",
                         "SmartStudio update",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION){status.setText("Update downloaded. Check for updates when ready to install.");return;}
+                if(documents!=null&&!documents.discard())return;
                 if(pdfEditor!=null&&!pdfEditor.discard())return;
+                if(!designSpace.discard())return;
+                if(!invitations.discard())return;
+                if(!greetingCards.discard())return;
                 work("Starting SmartStudio update…",()->{StudioUpdates.install(installer,release);LanApiClient.logoutWithoutWaiting();return true;}, ignored->{
                     dispose();System.exit(0);
                 });
@@ -550,16 +607,19 @@ public final class SmartStudio extends JFrame {
     }
 
     private void saveImage() {
+        BufferedImage image=result.image;
+        byte[] png=outputBytes;
+        if(!PrintCheck.review(this,"Continue to export…",()->PrintCheck.image(image).withDetails("PNG export · original result pixels")))return;
         JFileChooser picker = new JFileChooser(); picker.setSelectedFile(new java.io.File(fileName+"-processed.png"));
         if (picker.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
         Path selected=picker.getSelectedFile().toPath(); Path path=selected.toString().toLowerCase().endsWith(".png") ? selected : Path.of(selected+".png");
         if (Files.exists(path) && JOptionPane.showConfirmDialog(this,"Replace " + path.getFileName() + "?","Save PNG",JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
-        work("Saving PNG…",() -> { Files.write(path,outputBytes); return path; }, saved -> status.setText("Saved " + saved.getFileName()));
+        work("Saving PNG…",() -> { Files.write(path,png); return path; }, saved -> status.setText("Saved " + saved.getFileName()));
     }
 
-    private void useTemplateLibraries(boolean offline){SharedFontLibrary.start(offline);badgeCards.useSharedLibrary(offline);businessCards.useSharedLibrary(offline);labels.useSharedLibrary(offline);banners.useSharedLibrary(offline);billBooks.useSharedLibrary(offline);}
-    private void stopTemplateLibraries(){if(rolePermissions!=null){rolePermissions.dispose();rolePermissions=null;}ui.helpers.SessionDataCache.invalidate("roles.");SharedFontLibrary.stop();if(badgeCards!=null)badgeCards.stopSharedLibrary();if(businessCards!=null)businessCards.stopSharedLibrary();if(labels!=null)labels.stopSharedLibrary();if(vinyl!=null)vinyl.closeProduction();if(labels!=null)labels.closeProduction();if(banners!=null)banners.stopSharedLibrary();if(billBooks!=null)billBooks.stopSharedLibrary();}
-    private void signOut() {if((labels!=null&&labels.productionBusy())||(vinyl!=null&&vinyl.productionBusy())){status.setText("Wait for print/cut sending to finish before signing out.");return;}if(pdfEditor!=null){if(!pdfEditor.discard())return;pdfEditor.reset();}badgeCards.clearFileHistory();for(BusinessCardsPanel editor:new BusinessCardsPanel[]{businessCards,labels,banners,billBooks,vinyl})editor.clearFileHistory();photoQueue.reset();passportPhotos.reset();capturedBadge=null;identifier.setText("");identifier.setEditable(true);stopTemplateLibraries(); work("Signing out…",() -> { LanApiClient.logout(); return true; }, ignored -> { signedIn=false; openDesigns.clear(); sourceBytes=null; outputBytes=null; original.image=null; result.image=null; badgeCards.resetFields(); businessCards.resetFields(); labels.resetFields();vinyl.resetFields(); banners.resetFields(); billBooks.resetFields(); original.repaint(); result.repaint(); showPage("login"); status.setText("Signed out."); }); }
+    private void useTemplateLibraries(boolean offline){SharedFontLibrary.start(offline);badgeCards.useSharedLibrary(offline);businessCards.useSharedLibrary(offline);designSpace.useSharedLibrary(offline);labels.useSharedLibrary(offline);banners.useSharedLibrary(offline);billBooks.useSharedLibrary(offline);sublimation.online(!offline);}
+    private void stopTemplateLibraries(){if(rolePermissions!=null){rolePermissions.dispose();rolePermissions=null;}ui.helpers.SessionDataCache.invalidate("roles.");SharedFontLibrary.stop();if(badgeCards!=null)badgeCards.stopSharedLibrary();if(businessCards!=null)businessCards.stopSharedLibrary();if(designSpace!=null)designSpace.stopSharedLibrary();if(labels!=null)labels.stopSharedLibrary();if(vinyl!=null)vinyl.closeProduction();if(labels!=null)labels.closeProduction();if(banners!=null)banners.stopSharedLibrary();if(billBooks!=null)billBooks.stopSharedLibrary();}
+    private void signOut() {if(imageGen.requestInProgress()){status.setText("Wait for the Image Gen request to finish before signing out.");return;}if((labels!=null&&labels.productionBusy())||(vinyl!=null&&vinyl.productionBusy())){status.setText("Wait for print/cut sending to finish before signing out.");return;}if(!designSpace.discard()||!sublimation.discard()||!invitations.discard()||!greetingCards.discard())return;if(!documents.discard())return;if(pdfEditor!=null){if(!pdfEditor.discard())return;pdfEditor.reset();}documents.signedOut();badgeCards.clearFileHistory();for(BusinessCardsPanel editor:new BusinessCardsPanel[]{businessCards,invitations,labels,banners,billBooks,vinyl})editor.clearFileHistory();photoQueue.reset();passportPhotos.reset();imageGen.reset();capturedBadge=null;identifier.setText("");identifier.setEditable(true);stopTemplateLibraries(); designSpace.clearFileHistory();designSpace.resetDesignSpace();openDesigns.remove(BusinessCardsPanel.DESIGN_SPACE);chooseWorkspace.run(); work("Signing out…",() -> { LanApiClient.logout(); return true; }, ignored -> { signedIn=false; sublimation.online(false); openDesigns.clear(); sourceBytes=null; outputBytes=null; original.image=null; result.image=null; badgeCards.resetFields(); businessCards.resetFields(); labels.resetFields();vinyl.resetFields(); banners.resetFields(); billBooks.resetFields(); invitations.resetInvitations(); greetingCards.reset(); original.repaint(); result.repaint(); showPage("login"); status.setText("Signed out."); }); }
 
     private void applyBrand(JsonObject brand) {
         company.setText(brand.get("name").getAsString()); motto.setText(brand.get("motto").getAsString());
@@ -604,9 +664,11 @@ public final class SmartStudio extends JFrame {
     }
     private BusinessCardsPanel publicationEditor(String type){
         return switch(type){
+            case BusinessCardsPanel.DESIGN_SPACE -> designSpace;
             case "Business Cards" -> businessCards;
+            case "Invitations" -> invitations;
             case "Labels" -> labels;
-            case "Banners" -> banners;
+            case StudioWorkspaceChooser.LARGE_FORMAT_PRINTING -> banners;
             case "Bill Books" -> billBooks;
             case "Vinyl Cut" -> vinyl;
             default -> null;
@@ -615,10 +677,15 @@ public final class SmartStudio extends JFrame {
 
     private void sendImageToDesign(){
         if(busy||outputBytes==null||result.image==null)return;
+        sendArtworkToDesign(new StudioImageFile.Loaded(outputBytes,result.image,fileName+" (processed)"));
+    }
+
+    private void sendArtworkToDesign(StudioImageFile.Loaded image){
         var targets=new java.util.ArrayList<>(openDesigns);
         if(!pdfEditor.canInsertArtwork())targets.remove("PDF Editor");
+        if(!sublimation.hasDesign())targets.remove(SublimationPanel.NAME);
         if(targets.isEmpty()){
-            JOptionPane.showMessageDialog(this,"Open a design workspace, then return to Image Studio to send this result.");
+            JOptionPane.showMessageDialog(this,"Open a design workspace, then return to send this result.");
             return;
         }
         String destination=targets.size()==1?targets.get(0):(String)JOptionPane.showInputDialog(this,
@@ -626,9 +693,10 @@ public final class SmartStudio extends JFrame {
                 targets.toArray(String[]::new),targets.get(targets.size()-1));
         if(destination==null)return;
         try{
-            var image=new StudioImageFile.Loaded(outputBytes,result.image,fileName+" (processed)");
             if(destination.equals("PDF Editor"))pdfEditor.insertArtwork(image.image());
             else if(destination.equals("Badge Cards"))badgeCards.receiveArtwork(image);
+            else if(destination.equals(SublimationPanel.NAME))sublimation.receiveArtwork(image);
+            else if(destination.equals(GreetingCardsPanel.NAME))greetingCards.receiveArtwork(image);
             else publicationEditor(destination).receiveArtwork(image);
             selectFileWorkspace.accept(destination);
             status.setText("Image sent to "+destination+".");
@@ -649,9 +717,12 @@ public final class SmartStudio extends JFrame {
         if(checkOnly){ex.printStackTrace();dispose();System.exit(1);return;}
         if (ex instanceof LanApiClient.LanApiException api && (api.code().contains("SESSION") || api.code().equals("LOGIN_REQUIRED"))) {
             stopTemplateLibraries();
+            sublimation.online(false);
+            greetingCards.reset();
             openDesigns.clear();
+            designSpace.clearFileHistory();designSpace.resetDesignSpace();chooseWorkspace.run();
             signedIn=false; sourceBytes=null; outputBytes=null; original.image=null; result.image=null; showPage("login");
-            badgeCards.resetFields(); businessCards.resetFields(); labels.resetFields();vinyl.resetFields(); banners.resetFields(); billBooks.resetFields();
+            badgeCards.resetFields(); businessCards.resetFields(); labels.resetFields();vinyl.resetFields(); banners.resetFields(); billBooks.resetFields(); invitations.clearFileHistory(); invitations.resetInvitations();
         }
         String message=ex.getMessage()==null?"The operation could not finish. Check your store connection.":ex.getMessage();
         status.setText(message.split("\\R",2)[0]);status.setForeground(DeckersPalette.CORAL);

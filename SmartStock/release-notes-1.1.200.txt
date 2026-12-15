@@ -1,0 +1,4 @@
+SmartStock 1.1.200
+- Fixed Record spoil staying disabled after taking or choosing a photo in the Deckers workspace.
+
+Update the store server first, then the registers. Reload the Deckers workspace and reopen Custom Order Spoils.

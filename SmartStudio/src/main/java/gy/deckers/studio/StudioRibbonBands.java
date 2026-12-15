@@ -26,7 +26,7 @@ final class StudioRibbonBands implements LayoutManager {
  private String group(String label,Component c,Container parent){
   String s=label.toLowerCase(Locale.ROOT);
   if(c instanceof JComponent tool&&Boolean.TRUE.equals(tool.getClientProperty("studio.layerOrder")))return "Layer order";
-  if(parent instanceof ImageFormattingToolbar t){if(c==t.angle||s.contains("90")||s.contains("180")||s.contains("rotation"))return "Rotation";if(c==t.transparency||s.contains("recolour")||s.contains("transparency"))return "Appearance";return "Picture size";}
+  if(parent instanceof ImageFormattingToolbar t){if(c==t.angle||s.contains("90")||s.contains("180")||s.contains("rotation"))return "Rotation";if(c==t.transparency||s.contains("recolour")||s.contains("transparency")||s.contains("crop"))return "Appearance";return "Picture size";}
   if(parent instanceof TextFormattingToolbar t){if(c==t.fonts||c==t.styles)return "Font";if(c==t.size||s.startsWith("a"))return "Font size";if(c==t.bold||c==t.italic||c==t.underline||c==t.strike)return "Emphasis";if(c==t.outline||c==t.width||s.contains("outline"))return "Text outline";return "Colour";}
   if(tab.equals("Layout")){if(s.startsWith("paper"))return "Paper";if(s.contains("page layout"))return "Page layout";if(s.equals("layers")||s.equals("align…"))return "Selection";if(s.contains("template")||s.contains("page"))return "Pages & templates";return "Template size";}
   if(s.contains("left")||s.contains("right")||s.contains("top")||s.contains("bottom"))return "Margins";

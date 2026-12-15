@@ -3,6 +3,7 @@ package gy.deckers.studio;
 
 
 import publishing.*;
+import services.LanApiClient;
 
 import ui.design.*;
 
@@ -40,7 +41,7 @@ final class BusinessCardsPanel extends JPanel {
     private Publication previewDocument;
     private PublicationRenderer previewRenderer;
     private PublicationRenderer canvasRenderer(){
-        if(previewDocument!=document){previewDocument=document;previewRenderer=new PublicationRenderer(document,banners?2048:0);}
+        if(previewDocument!=document){previewDocument=document;previewRenderer=new PublicationRenderer(document,banners||designSpace?2048:0);}
         return previewRenderer;
     }
 
@@ -77,6 +78,13 @@ final class BusinessCardsPanel extends JPanel {
     private final boolean banners;
     private final boolean billBooks;
     private final boolean vinylWorkspace;
+    private final boolean invitations;
+    private final boolean designSpace;
+    private final JComboBox<DesignSpaceOutput.Mode> outputMode=new JComboBox<>(DesignSpaceOutput.Mode.values());
+    private SharedPublicationLibrary.Job currentJob;
+    private final Runnable sublimationPicker;
+    private boolean sublimation(){return sublimationPicker!=null;}
+    private boolean largeTemplate(){return banners||sublimation()||designSpace;}
     private final JComboBox<String> billBookOutput=new JComboBox<>(new String[]{"Full template + numbers","Numbers only (preprinted books)","Template only (no numbering)"});
     private final JTextField billBookNumberFields=new JTextField("number, num, serial, page1_number",24);
     private SheetNumberingControls numberingControls;
@@ -136,7 +144,14 @@ final class BusinessCardsPanel extends JPanel {
     void useSharedLibrary(boolean offline){
 
         if(banners){sharedLibraryStatus.setText("Banner templates on this computer • Export .sspub to reuse elsewhere");return;}
-        stopSharedLibrary();SharedPublicationLibrary next=new SharedPublicationLibrary(labels,billBooks);
+        stopSharedLibrary();
+        if(designSpace){
+            shared=offline?null:new SharedPublicationLibrary("DESIGN_SPACE","design-space");
+            sharedActive=!offline;
+            sharedLibraryStatus.setText(offline?"Offline · Open a portable job file":"Shared jobs available on the store server");
+            return;
+        }
+        SharedPublicationLibrary next=sublimation()?new SharedPublicationLibrary("SUBLIMATION","sublimation"):new SharedPublicationLibrary(labels,billBooks);
 
         if(shared==null||!shared.folder().equals(next.folder())){shared=next;currentSharedFile=null;currentSharedHash="";}
 
@@ -161,6 +176,7 @@ final class BusinessCardsPanel extends JPanel {
             protected String doInBackground()throws Exception{
 
                 active.refresh();if(!sharedActive||generation!=sharedGeneration)return null;
+                if(sublimation())return null;
 
                 return active.migrate(billBooks?BillBookDocuments.files():PublicationTemplateLibrary.files(labels),()->sharedActive&&generation==sharedGeneration,billBooks);
 
@@ -219,10 +235,39 @@ final class BusinessCardsPanel extends JPanel {
         this(labels,banners,billBooks,false);
     }
     BusinessCardsPanel(boolean labels,boolean banners,boolean billBooks,boolean vinylWorkspace) {
+        this(labels,banners,billBooks,vinylWorkspace,null);
+    }
+
+    BusinessCardsPanel(boolean labels,boolean banners,boolean billBooks,boolean vinylWorkspace,Runnable sublimationPicker) {
+        this(labels,banners,billBooks,vinylWorkspace,sublimationPicker,false,false);
+    }
+
+    static BusinessCardsPanel invitations() {
+        return new BusinessCardsPanel(false,false,false,false,null,true,false);
+    }
+
+    static final String DESIGN_SPACE="Design Space";
+
+    static BusinessCardsPanel designSpace() {
+        return new BusinessCardsPanel(false,false,false,false,null,false,true);
+    }
+
+    private BusinessCardsPanel(boolean labels,boolean banners,boolean billBooks,boolean vinylWorkspace,
+                               Runnable sublimationPicker,boolean invitations,boolean designSpace) {
 
         super(new BorderLayout(8,8));
 
-        this.labels=labels;this.banners=banners;this.billBooks=billBooks;this.vinylWorkspace=vinylWorkspace;if(banners)document=BannerDocuments.create(20,4,"FT");else if(billBooks)document=BillBookDocuments.create();else if(labels)document=labelTemplate();document.displayUnit="IN"; setBackground(DeckersPalette.background());
+        this.labels=labels;this.banners=banners;this.billBooks=billBooks;this.vinylWorkspace=vinylWorkspace;this.sublimationPicker=sublimationPicker;
+        this.invitations=invitations;
+        this.designSpace=designSpace;
+        if(designSpace){document=newDesignSpaceJob();loadRows(List.of("name"),List.of());}
+        else if(invitations)document=invitationTemplate();
+        else if(sublimation())document=new Publication();
+        else if(banners)document=BannerDocuments.create(20,4,"FT");
+        else if(billBooks)document=BillBookDocuments.create();
+        else if(labels)document=labelTemplate();
+        document.displayUnit="IN";
+        setBackground(DeckersPalette.background());
 
         resetHistory();bindHistory("control Z","undoDesign",false);bindHistory("control Y","redoDesign",true);bindHistory("control shift Z","redoDesignAlternate",true);
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke("control S"),"saveTemplateChanges");
@@ -235,19 +280,22 @@ final class BusinessCardsPanel extends JPanel {
 
         JPanel tools = DeckersSwing.panel(); tools.setLayout(new FlowLayout(FlowLayout.LEFT));
 
-        addButton(tools,billBooks?"New bill book":banners?"New banner":labels?"New label":"New card",this::newCard);
+        addButton(tools,designSpace?"New job":invitations?"New invitation":sublimation()?"New sublimation template":billBooks?"New bill book":banners?"New banner":labels?"New label":"New card",this::newCard);
 
-        addButton(tools,"Template library…",()->chooseTemplate());
+        addButton(tools,designSpace?"Open shared job…":sublimation()?"Choose SmartStock size…":"Template library…",()->chooseTemplate());
 
-        addButton(tools,"Template size…",this::changeTemplateSize);
+        if(!sublimation())addButton(tools,"Template size…",this::changeTemplateSize);
 
-        addButton(tools,"Open Publisher template",this::openTemplate);
+        addButton(tools,designSpace?"Open design file…":sublimation()?"Open saved template…":"Open Publisher template",this::openTemplate);
 
         JButton undoCommand=addButton(tools,"Undo (Ctrl+Z)",()->historyAction(false));JButton redoCommand=addButton(tools,"Redo (Ctrl+Y)",()->historyAction(true));
 
-        addButton(tools,"Save (Ctrl+S)",this::saveChanges);addButton(tools,"Export template file…",this::saveTemplate);addButton(tools,"Save to template library…",this::saveToLibrary); tools.add(pages);addPageCommand=addButton(tools,"Add page",this::addPage);deletePageCommand=addButton(tools,"Delete page",this::deletePage);pagePreviews.setPageActions(addPageCommand,deletePageCommand);JButton pageNumberCommand=addButton(tools,"Page number field",this::pageNumberField);
+        addButton(tools,designSpace?"Save job":"Save (Ctrl+S)",this::saveChanges);
+        addButton(tools,designSpace?"Save portable job file…":"Export template file…",this::saveTemplate);
+        addButton(tools,designSpace?"Save as new shared job…":"Save to template library…",this::saveToLibrary);
+        tools.add(pages);addPageCommand=addButton(tools,"Add page",this::addPage);deletePageCommand=addButton(tools,"Delete page",this::deletePage);pagePreviews.setPageActions(addPageCommand,deletePageCommand);JButton pageNumberCommand=addButton(tools,"Page number field",this::pageNumberField);
 
-        JButton textCommand=addButton(tools,"Add text",() -> {Publication.Element e=new Publication.Element();e.width=Math.min(78,document.width);e.height=Math.min(10,document.height);e.text=vinylWorkspace?"Vinyl":banners?"Banner text":"{{name}}";if(banners){e.x=document.width*.05;e.y=document.height*.05;e.width=document.width*.8;e.height=document.height*.25;e.fontSize=Math.min(10000,document.height*.18*72/25.4);}currentPage().objects.add(e);changed();});
+        JButton textCommand=addButton(tools,"Add text",() -> {Publication.Element e=new Publication.Element();e.width=Math.min(78,document.width);e.height=Math.min(10,document.height);e.text=designSpace||sublimation()?"Text":vinylWorkspace?"Vinyl":banners?"Banner text":"{{name}}";if(banners){e.x=document.width*.05;e.y=document.height*.05;e.width=document.width*.8;e.height=document.height*.25;e.fontSize=Math.min(10000,document.height*.18*72/25.4);}currentPage().objects.add(e);changed();});
 
         JButton imageCommand=addButton(tools,"Insert image…",this::artwork);
         JButton tableCommand=addButton(tools,"Insert table…",()->editTable(true));
@@ -331,6 +379,7 @@ final class BusinessCardsPanel extends JPanel {
 
         JPanel mergeTools=DeckersSwing.panel();mergeTools.setLayout(new FlowLayout(FlowLayout.LEFT));
 
+        if(designSpace)addButton(mergeTools,"Paste names…",this::pasteNames);
         addButton(mergeTools,"Add row",() -> records.addRow(new Object[records.getColumnCount()]));
 
         addButton(mergeTools,"Remove row",() -> {int r=table.getSelectedRow();if(r>=0)records.removeRow(r);});
@@ -342,7 +391,7 @@ final class BusinessCardsPanel extends JPanel {
 
         addButton(mergeTools,"Clear table",() -> {if(JOptionPane.showConfirmDialog(this,"Clear all merge records?","Business Cards",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION){records.setRowCount(0);excel=null;source.setText("Built-in table");}});
 
-        mergeTools.add(source);JScrollPane mergeToolbar=new JScrollPane(mergeTools,JScrollPane.VERTICAL_SCROLLBAR_NEVER,JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);mergeToolbar.setPreferredSize(new Dimension(700,60));merge.add(mergeToolbar,BorderLayout.NORTH);table.setRowHeight(25);table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);merge.add(new JScrollPane(table));
+        mergeTools.add(source);JScrollPane mergeToolbar=new JScrollPane(mergeTools,JScrollPane.VERTICAL_SCROLLBAR_NEVER,JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);mergeToolbar.setPreferredSize(new Dimension(700,60));merge.add(mergeToolbar,BorderLayout.NORTH);table.setRowHeight(25);table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);if(designSpace)table.putClientProperty("terminateEditOnFocusLost",Boolean.TRUE);merge.add(new JScrollPane(table));
 
         merge.setPreferredSize(new Dimension(900,160));merge.setMinimumSize(new Dimension(220,100));
         merge.putClientProperty("studio.task.fill",Boolean.TRUE);
@@ -354,7 +403,7 @@ final class BusinessCardsPanel extends JPanel {
 
         shell=new StudioWorkspaceShell(pageLayout);
         shell.useTaskWindows();
-        shell.title(vinylWorkspace?"Vinyl Cut":billBooks?"Bill Books":banners?"Banners":labels?"Labels":"Business Cards");
+        shell.title(workspaceName());
 
         remove(toolsScroll);
 
@@ -364,7 +413,21 @@ final class BusinessCardsPanel extends JPanel {
                 deleteLayersCommand,wordArtCommand,tableCommand,barcodeCommand,qrCommand,pageNumberCommand,addPageCommand,
                 deletePageCommand,editWordArt,editCode,replaceWithCode,editTable})tools.remove(editingCommand);
         shell.addTools(StudioWorkspaceShell.menu("Template",tools));
-        shell.ribbon().add(StudioCommand.CHANGE_TEMPLATE,this::chooseTemplate);
+        if(designSpace){
+            shell.ribbon().add("Home","Job",StudioRibbon.button("Open shared job…",this::browseDesignSpaceJobs));
+            shell.ribbon().add("Home","Job",StudioRibbon.button("Save as new job…",this::saveNewDesignSpaceJob));
+            shell.ribbon().add("Home","Job",StudioRibbon.button("Save portable job…",()->{
+                try{saveTemplate();}catch(Exception ex){error(ex);}
+            }));
+            shell.ribbon().add("Home","Job",StudioRibbon.button("Open design file…",()->{try{openTemplate();}catch(Exception ex){error(ex);}}));
+        }else shell.ribbon().add(StudioCommand.CHANGE_TEMPLATE,this::chooseTemplate);
+        if(sublimation()){
+            shell.ribbon().add("Home","Template",StudioRibbon.button("Product proof…",() -> showSublimationProof(true)));
+            shell.ribbon().add("Home","Template",StudioRibbon.button("Photo proof…",() -> showSublimationProof(false)));
+            shell.ribbon().add("Home","Template",StudioRibbon.button("Heat settings…",this::showSublimationHeatSettings));
+            shell.ribbon().add("Home","Template",StudioRibbon.button("Shared library…",this::browseSharedSublimation));
+            shell.ribbon().add("Home","Template",StudioRibbon.button("Save to shared library…",()->{try{saveToLibrary();}catch(Exception ex){error(ex);}}));
+        }
         shell.addTextAndImage(textCommand,imageCommand);
         shell.ribbon().add(StudioCommand.UNDO,undoCommand);
         shell.ribbon().add(StudioCommand.REDO,redoCommand);
@@ -391,7 +454,7 @@ final class BusinessCardsPanel extends JPanel {
         shell.ribbon().add("Code format","Selection",editCode);
         shell.ribbon().add("Home","Picture",replaceWithCode);
         shell.ribbon().add("Table","Selection",StudioWorkspaceShell.button("Select whole table",()->{try{selectTable();}catch(Exception ex){error(ex);}}));
-        shell.addPrimaryAction("New template",()->{if(!working)newCard();});
+        shell.addPrimaryAction(designSpace?"New job":"New template",()->{if(!working)newCard();});
 
         shell.addTools(StudioWorkspaceShell.button("Save",()->{try{saveChanges();}catch(Exception ex){error(ex);}}));
 
@@ -401,9 +464,11 @@ final class BusinessCardsPanel extends JPanel {
         JPanel risoTools=DeckersSwing.panel();risoTools.setLayout(new BoxLayout(risoTools,BoxLayout.Y_AXIS));risoTools.add(StudioWorkspaceShell.button("Automatic colour separation…",this::separateRiso));risoTools.add(StudioWorkspaceShell.button("Linked Riso sub-pages…",()->organiseRiso(pageIndex,LinkedRiso.MAIN)));shell.addTools(StudioWorkspaceShell.menu("Riso",risoTools));
         pagePreviews.setRisoSelection(this::organiseRiso);
 
-        textFormatting=new TextFormattingToolbar(this::selectedTextStyle,this::applyTextStyle,()->publishing.TextAlignment.LEFT);if(banners)textFormatting.setMaximumFontSize(10000);
+        textFormatting=new TextFormattingToolbar(this::selectedTextStyle,this::applyTextStyle,()->publishing.TextAlignment.LEFT);if(banners||designSpace)textFormatting.setMaximumFontSize(10000);
         BarcodeFormattingToolbar barcodeFormatting=new BarcodeFormattingToolbar(this::selectedBarcode,this::applyBarcodeSettings);
-        ImageFormattingToolbar imageFormatting=new ImageFormattingToolbar(this::selectedPicture,this::applyPictureSize,this::recolourPicture);imageFormatting.setTransparencyEditor(this::applyPictureTransparency);imageFormatting.setRotationEditor(this::applyPictureRotation);if(banners)imageFormatting.setMaximumSizeMm(BannerDocuments.MAX_MM);
+        ImageFormattingToolbar imageFormatting=new ImageFormattingToolbar(this::selectedPicture,this::applyPictureSize,this::recolourPicture);imageFormatting.setTransparencyEditor(this::applyPictureTransparency);imageFormatting.setRotationEditor(this::applyPictureRotation);
+        imageFormatting.setMaximumSizeMm(BannerDocuments.MAX_MM);
+        imageFormatting.setCropEditor(this::cropPicture);
         design.setAspectRatioPolicy(i->currentPage().objects.get(i).type.equals("IMAGE")?imageFormatting.locked.isSelected():null);
         design.setLayerActivation(row->{
             if(StudioTables.isTable(currentPage().objects.get(row))){try{editTable(false);}catch(Exception ex){error(ex);}return true;}
@@ -438,12 +503,13 @@ final class BusinessCardsPanel extends JPanel {
             getActionMap().put(key,new AbstractAction(){public void actionPerformed(java.awt.event.ActionEvent e){try{reorderLayers(move);}catch(Exception ex){error(ex);}}});
         }
         layerPanel.add(orderTools,BorderLayout.NORTH);layerPanel.add(layerScroll);
-        shell.addArrangement(this::changeLayerOrder,()->arrangeSelection(false),()->arrangeSelection(true));
+        shell.addArrangement(layerTable,this::canReorderSelection,this::alignableSelectionSize,
+                this::changeLayerOrder,this::arrangeLayers);
         shell.ribbon().retain(layerPanel);
         shell.ribbon().add(StudioCommand.LAYERS,this::showLayers);
         layers.addTableModelListener(e->{if(floatingLayers!=null)floatingLayers.refresh();});
         layerTable.getSelectionModel().addListSelectionListener(e->{if(floatingLayers!=null&&!e.getValueIsAdjusting())floatingLayers.refresh();});
-        shell.addSection(billBooks?"Bill book library":banners?"Banner library":"Shared library",sharedLibraryStatus);
+        if(!invitations)shell.addSection(designSpace?"Shared jobs":billBooks?"Bill book library":banners?"Banner library":"Shared library",sharedLibraryStatus);
 
         JCheckBox barcodeCaption=new JCheckBox("Show text/numbers below barcode");
         barcodeCaption.setOpaque(false);barcodeCaption.setToolTipText("Select a generated barcode. Uncheck to hide its caption without changing the encoded data.");
@@ -457,12 +523,15 @@ final class BusinessCardsPanel extends JPanel {
         refreshBarcodeCaption.run();shell.addSection("Properties",properties);
 
         if(!banners){
-            shell.addSection("Data",merge);
-            shell.ribbon().add(StudioCommand.BROWSE_RECORDS,this::browseMergeRecords);
-            shell.ribbon().task("Data","Records","Edit records",merge);
+            String dataTab=designSpace?"Merge":"Data";
+            shell.addSection(dataTab,merge);
+            if(designSpace)shell.ribbon().add(dataTab,"Records",StudioRibbon.button("Browse records",this::browseMergeRecords));
+            else shell.ribbon().add(StudioCommand.BROWSE_RECORDS,this::browseMergeRecords);
+            shell.ribbon().task(dataTab,"Records","Edit records",merge);
             records.addTableModelListener(event->shell.closeRecords());
             for(Component control:mergeTools.getComponents())if(control instanceof JButton command)
-                shell.ribbon().add("Data","Merge",StudioRibbon.shortcut(command,command.getText()));
+                shell.ribbon().add(dataTab,"Merge",StudioRibbon.shortcut(command,command.getText()));
+            if(designSpace)shell.ribbon().add(dataTab,"Fields",StudioRibbon.button("Insert merge field…",this::insertMergeField));
             shell.ribbon().add(StudioCommand.MERGE_FIELD,this::insertMergeField);
         }
 
@@ -487,7 +556,12 @@ final class BusinessCardsPanel extends JPanel {
 
         JPanel footer=DeckersSwing.panel();footer.setLayout(new BorderLayout(16,0));footer.add(templateSize,BorderLayout.WEST);footer.add(status);
 
-        if(billBooks){sharedLibraryStatus.setText("Shared bill book library — sign in to synchronize");status.setText("Use Number series to fill {{number}}. Check imported fonts and every page before printing.");}else if(banners){sharedLibraryStatus.setText("Banner templates on this computer • Export .sspub to reuse elsewhere");status.setText("Ctrl+wheel zoom • middle-drag / scrollbars pan • Fit resets view • PDF at actual size.");}else if(labels)status.setText("Use {{field}} in text to merge table columns. Sheet size is set in Print setup.");
+        if(designSpace){
+            status.setText("Set the design size in Layout or add names in Merge.");
+            outputMode.addActionListener(e->{dirty=true;updateDesignStockControls();refresh.restart();});
+        }
+        else if(invitations)status.setText("4 invitations per Letter sheet");
+        else if(billBooks){sharedLibraryStatus.setText("Shared bill book library — sign in to synchronize");status.setText("Use Number series to fill {{number}}. Check imported fonts and every page before printing.");}else if(banners){sharedLibraryStatus.setText("Banner templates on this computer • Export .sspub to reuse elsewhere");status.setText("Ctrl+wheel zoom • middle-drag / scrollbars pan • Fit resets view • PDF at actual size.");}else if(labels)status.setText("Use {{field}} in text to merge table columns. Sheet size is set in Print setup.");
 
         add(footer,BorderLayout.SOUTH);shell.ribbon().addPropertyChangeListener("fileOpen",e->footer.setVisible(!Boolean.TRUE.equals(e.getNewValue())));
 
@@ -497,26 +571,494 @@ final class BusinessCardsPanel extends JPanel {
 
         pages.addActionListener(e -> {if(!updatingPages){commit();pageIndex=pages.getSelectedIndex();pagePreviews.select(pageIndex);configureDesign();layers.fireTableDataChanged();design.repaint();}});
 
-        pageMode.addActionListener(e -> {dirty=true;refresh.restart();});paper.addActionListener(e -> {boolean custom="Custom".equals(paper.getSelectedItem());customWidth.setEnabled(custom);customHeight.setEnabled(custom);dirty=true;refresh.restart();});
+        pageMode.addActionListener(e -> {dirty=true;refresh.restart();});paper.addActionListener(e -> {boolean custom="Custom".equals(paper.getSelectedItem());if(designSpace)updateDesignStockControls();else{customWidth.setEnabled(custom);customHeight.setEnabled(custom);}dirty=true;refresh.restart();});
 
         for(JSpinner spinner:List.of(leftMargin,rightMargin,topMargin,bottomMargin,gap,verticalGap,copies,sheet,customWidth,customHeight))spinner.addChangeListener(e -> {if(spinner!=sheet)dirty=true;refresh.restart();});
 
         rotate.addActionListener(e -> {dirty=true;refresh.restart();});marks.addActionListener(e -> {dirty=true;refresh.restart();});
 
-        if(!billBooks){document.print.width=215.9;document.print.height=279.4;}restoreSheetSize(document.print);dirty=false;refresh.restart();
+        if(!billBooks&&!invitations){document.print.width=215.9;document.print.height=279.4;}
+        restoreSheetSize(document.print);if(designSpace)updateDesignStockControls();dirty=false;refresh.restart();
 
     }
 
-    private void newCard(){if(discard()){Publication banner=banners?newBanner():null;if(banners&&banner==null)return;currentLocalFile=null;currentLocalHash="";currentSharedFile=null;currentSharedHash="";document=billBooks?BillBookDocuments.create():banners?banner:labels?labelTemplate():builtin();document.displayUnit="IN";if(!billBooks){document.print.width=215.9;document.print.height=279.4;}restoreSheetSize(document.print);pageIndex=0;refreshPages();records.setDataVector(new Object[0][0],new String[0]);excel=null;source.setText("Built-in table");configureDesign();resetHistory();changed();dirty=false;}}
+    private static Publication newDesignSpaceJob(){
+        Publication job=new Publication();
+        job.title="Untitled design";
+        job.displayUnit="IN";
+        job.width=job.print.width=215.9;
+        job.height=job.print.height=279.4;
+        job.print.quantity=1;
+        job.print.mixPages=true;
+        job.designSpaceOutput=DesignSpaceOutput.Mode.ACTUAL.name();
+        job.mergeColumns.add("name");
+        job.template=true;
+        return job;
+    }
+
+    void resetDesignSpace(){
+        resetFields();
+        previewDocument=null;
+        previewRenderer=null;
+        applyDesignSpaceJob(newDesignSpaceJob(),null,null,"");
+        shell.closeRecords();
+        status.setText("Set the design size in Layout or add names in Merge.");
+    }
+
+    void installStudioTools(java.util.function.Consumer<String> open){
+        JPanel tools=DeckersSwing.panel();
+        StudioWorkspaceShell.stack(tools);
+        for(String name:StudioWorkspaceChooser.NAMES){
+            if(!DESIGN_SPACE.equals(name))tools.add(StudioWorkspaceShell.button("Open "+name,()->{
+                if(SwingUtilities.getWindowAncestor(tools) instanceof JDialog dialog)dialog.dispose();
+                SwingUtilities.invokeLater(()->open.accept(name));
+            }));
+        }
+        shell.addTools(StudioWorkspaceShell.menu("Studio Tools",tools));
+    }
+
+    private void applyDesignSpaceJob(Publication job,SharedPublicationLibrary.Job entry,Path file,String hash){
+        currentJob=entry;
+        currentLocalFile=file;
+        currentLocalHash=hash;
+        currentSharedFile=null;
+        currentSharedHash="";
+        job.smartDrive=null;
+        job.orderId=null;
+        job.lineId=null;
+        job.template=true;
+        if(job.designSpaceOutput==null){
+            job.designSpaceOutput=DesignSpaceOutput.Mode.ACTUAL.name();
+            if(job.mergeColumns.isEmpty()&&job.mergeRows.isEmpty())job.mergeColumns.add("name");
+        }
+        document=job;
+        pageIndex=0;
+        refreshPages();
+        restoreSheetSize(job.print);
+        outputMode.setSelectedItem(DesignSpaceOutput.Mode.valueOf(job.designSpaceOutput));
+        updateDesignStockControls();
+        loadRows(job.mergeColumns,job.mergeRows);
+        sheet.setValue(1);
+        excel=null;
+        worksheet=null;
+        source.setText("Built-in table");
+        source.setToolTipText(null);
+        configureDesign();
+        resetHistory();
+        changed();
+        dirty=false;
+        status.setText(entry==null?"Design ready":"Opened shared job "+job.title);
+    }
+
+    private void updateDesignStockControls(){
+        boolean packed=outputMode.getSelectedItem()==DesignSpaceOutput.Mode.PACKED;
+        boolean custom=packed&&"Custom".equals(paper.getSelectedItem());
+        paper.setEnabled(packed);
+        customWidth.setEnabled(custom);
+        customHeight.setEnabled(custom);
+        pageMode.setEnabled(packed);
+        for(var control:List.of(leftMargin,rightMargin,topMargin,bottomMargin,gap,verticalGap,rotate,marks))
+            control.setEnabled(packed);
+    }
+
+    private void pasteNames(){
+        JTextArea names=new JTextArea(12,36);
+        names.getAccessibleContext().setAccessibleName("Names, one per line");
+        if(JOptionPane.showConfirmDialog(this,new JScrollPane(names),"Paste names, one per line",
+                JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION)return;
+        List<String> pasted=names.getText().lines().map(String::strip).filter(value->!value.isEmpty()).toList();
+        if(pasted.isEmpty())return;
+        if(records.getRowCount()+pasted.size()>10000)throw new IllegalArgumentException("A job supports up to 10000 merge rows.");
+        if(pasted.stream().anyMatch(value->value.length()>10000))throw new IllegalArgumentException("A name may contain up to 10000 characters.");
+        int name=records.findColumn("name");
+        if(name<0){
+            if(records.getColumnCount()>=200)throw new IllegalArgumentException("Remove a field before adding the name field.");
+            records.addColumn("name");
+            name=records.findColumn("name");
+        }
+        int first=records.getRowCount();
+        for(String value:pasted){
+            Object[] row=new Object[records.getColumnCount()];
+            row[name]=value;
+            records.addRow(row);
+        }
+        table.setRowSelectionInterval(first,first);
+    }
+
+    private void browseDesignSpaceJobs(){
+        chooseTemplate();
+    }
+
+    private boolean chooseDesignSpaceJob() throws Exception {
+        var library=sharedSaveAvailable()?shared:null;
+        long generation=sharedGeneration;
+        var choice=DesignSpacePicker.choose(this,library,()->sharedActive&&generation==sharedGeneration);
+        if(choice==null||generation!=sharedGeneration)return false;
+        if(choice.kind()==BadgeTemplatePicker.Kind.CURRENT)return true;
+        if(!discard())return false;
+        switch(choice.kind()){
+            case BLANK -> resetDesignSpace();
+            case IMPORT -> {
+                Path file=chooseDesignFile();
+                if(file==null)return false;
+                openDocument(file);
+            }
+            case FILE -> openDesignSpaceJob(library,choice.job());
+            default -> {return false;}
+        }
+        shell.ribbon().select("Home");
+        return true;
+    }
+
+    private void openDesignSpaceJob(SharedPublicationLibrary library,SharedPublicationLibrary.Job job){
+        long generation=sharedGeneration;
+        run("Opening shared job…",()->library.openJob(job,()->sharedActive&&sharedGeneration==generation),
+                publication->applyDesignSpaceJob(publication,job,null,""));
+    }
+
+    private void saveNewDesignSpaceJob(){
+        try{saveToLibrary();}catch(Exception ex){error(ex);}
+    }
+
+    private void saveDesignSpaceJob(Publication draft,SharedPublicationLibrary.Job current){
+        if(!sharedSaveAvailable())throw new IllegalStateException("Connect and sign in to save the shared job.");
+        var library=shared;
+        long generation=sharedGeneration;
+        run("Saving shared job…",()->{
+            try{return library.saveJob(draft,current,()->sharedActive&&sharedGeneration==generation);}
+            catch(LanApiClient.LanApiException ex){if("TEMPLATE_CONFLICT".equals(ex.code()))return null;throw ex;}
+        },saved->{
+            if(saved==null){
+                status.setText("Shared job changed. Your draft is still open.");
+                String[] options={"Save as new job","Open shared jobs","Keep editing"};
+                int choice=JOptionPane.showOptionDialog(this,"Another computer saved a newer revision.","Shared job changed",
+                        JOptionPane.DEFAULT_OPTION,JOptionPane.WARNING_MESSAGE,null,options,options[0]);
+                if(choice==0)saveNewDesignSpaceJob();else if(choice==1)browseDesignSpaceJobs();
+                return;
+            }
+            currentJob=saved;
+            currentLocalFile=null;
+            currentLocalHash="";
+            document.title=draft.title;
+            savedState(draft);
+            status.setText("Saved to shared jobs • "+saved.storeName());
+        },failure->{
+            if(!(failure instanceof SharedPublicationLibrary.DesignSpaceServerUpdateRequired)){
+                error(failure);
+                return;
+            }
+            status.setText("Update the SmartStock server to use shared jobs.");
+            String[] options={"Save portable job…","Keep editing"};
+            int choice=JOptionPane.showOptionDialog(this,failure.getMessage()
+                    +"\nSave an editable .sspub file to keep the design, merge records and print setup.",
+                    "Shared jobs require a server update",JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.INFORMATION_MESSAGE,null,options,options[0]);
+            if(choice!=0)return;
+            try {
+                Publication portable=output();
+                portable.title=draft.title;
+                savePortableDesignSpaceJob(portable);
+            }catch(Exception ex){error(ex);}
+        });
+    }
+
+    private void printDesignSpace(){
+        if(working)return;
+        try{
+            Publication job=output();
+            if(!showPrintPreview(job))return;
+            var plan=new DesignSpaceOutput(job,Integer.MAX_VALUE);
+            var printer=PrinterJob.getPrinterJob();
+            printer.setJobName(job.title);
+            Publication mediaJob=job.copy();
+            mediaJob.width=plan.width();
+            mediaJob.height=plan.height();
+            var requested=BannerPrinting.format(mediaJob);
+            Printable artwork=plan.printable();
+            printer.setPageable(BannerPrinting.pages(plan.count(),artwork,requested));
+            String stock=plan.packed()?paper.getSelectedItem().toString():designStock(plan.width(),plan.height());
+            var settings=PublicationPrinting.settings(job,stock);
+            settings.add(plan.width()>plan.height()?javax.print.attribute.standard.OrientationRequested.LANDSCAPE
+                    :javax.print.attribute.standard.OrientationRequested.PORTRAIT);
+            boolean custom="Custom".equals(stock)||DesignSpaceOutput.Mode.LARGE.name().equals(job.designSpaceOutput);
+            PageFormat actual;
+            if(custom){
+                settings.remove(javax.print.attribute.standard.Media.class);
+                if(!BannerPrinting.showDialog(this,mediaJob,printer,artwork,settings,plan.count(),"Print Design Space"))return;
+                actual=BannerPrinting.selectedFormat(mediaJob,printer,settings);
+            }else{
+                if(!printer.printDialog(settings))return;
+                if(plan.packed())PublicationPrinting.selectedPrinterArea(job,printer.getPrintService(),settings);
+                else settings.add(PrintMargins.requestedArea(plan.width(),plan.height(),printer.getPrintService(),settings));
+                actual=printer.getPageFormat(settings);
+            }
+            var report=plan.packed()?PublicationPrinting.exactMediaCheck(job,actual):BannerPrinting.mediaCheck(mediaJob,actual);
+            if(!plan.packed())plan.requireMedia(actual);
+            if(!report.warnings().isEmpty()&&!PrintCheck.review(this,"Send to printer…",()->report))return;
+            printer.setPageable(BannerPrinting.pages(plan.count(),artwork,actual));
+            run("Sending Design Space job to printer…",()->{printer.print(settings);return true;},
+                    ignored->status.setText("Print job sent."));
+        }catch(Exception ex){error(ex);}
+    }
+
+    private static String designStock(double width,double height){
+        for(String name:List.of("Letter","A4","Legal","11 × 17")){
+            double[] size=BusinessCardPaper.size(name,1,1);
+            if(Math.abs(Math.min(width,height)-size[0])<.01&&Math.abs(Math.max(width,height)-size[1])<.01)
+                return name;
+        }
+        return "Custom";
+    }
+
+    private void exportDesignSpace()throws Exception{
+        if(working)return;
+        Publication job=output();
+        var plan=new DesignSpaceOutput(job,Integer.MAX_VALUE);
+        if(!PrintCheck.review(this,"Continue to export…",plan::check))return;
+        int first=0,last=plan.count()-1;
+        if(plan.count()>1000){
+            var from=new JSpinner(new SpinnerNumberModel(1,1,plan.count(),1));
+            var to=new JSpinner(new SpinnerNumberModel(1000,1,plan.count(),1));
+            var range=new JPanel(new GridLayout(0,2,8,8));
+            range.add(new JLabel("First output page"));range.add(from);
+            range.add(new JLabel("Last output page"));range.add(to);
+            if(JOptionPane.showConfirmDialog(this,range,"Export up to 1000 pages",
+                    JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+            from.commitEdit();to.commitEdit();
+            first=(int)from.getValue()-1;last=(int)to.getValue()-1;
+            if(last<first||last-first>=1000)throw new IllegalArgumentException("Choose a range of up to 1000 output pages.");
+        }
+        int start=first,end=last;
+        Path file=choose(true,"Export Design Space PDF","pdf");
+        if(file!=null)run("Exporting Design Space PDF…",()->{plan.export(file,start,end);return file;},
+                saved->status.setText("Saved "+saved.getFileName()+" • Actual size"));
+    }
+
+    private void newCard(){if(designSpace){if(discard())resetDesignSpace();return;}if(sublimation()){sublimationPicker.run();return;}if(discard()){if(invitations){resetInvitations();return;}Publication banner=banners?newBanner():null;if(banners&&banner==null)return;currentLocalFile=null;currentLocalHash="";currentSharedFile=null;currentSharedHash="";document=billBooks?BillBookDocuments.create():banners?banner:labels?labelTemplate():builtin();document.displayUnit="IN";if(!billBooks){document.print.width=215.9;document.print.height=279.4;}restoreSheetSize(document.print);pageIndex=0;refreshPages();records.setDataVector(new Object[0][0],new String[0]);excel=null;source.setText("Built-in table");configureDesign();resetHistory();changed();dirty=false;}}
+
+    void resetInvitations(){
+        resetFields();
+        document=invitationTemplate();
+        restoreSheetSize(document.print);
+        sheet.setValue(1);
+        pageIndex=0;refreshPages();configureDesign();resetHistory();changed();dirty=false;
+    }
+
+    private static Publication invitationTemplate(){
+        Publication p=new Publication();
+        p.title="Invitation";
+        p.displayUnit="IN";
+        p.width=4.25*25.4;
+        p.height=5.5*25.4;
+        p.print.width=2*p.width;
+        p.print.height=2*p.height;
+        p.print.left=p.print.right=p.print.top=p.print.bottom=0;
+        p.print.gapX=p.print.gapY=0;
+        p.print.rotate=false;
+        p.print.cropMarks=true;
+        p.print.quantity=4;
+        return p;
+    }
+
+    private String workspaceName(){return designSpace?DESIGN_SPACE:invitations?"Invitations":sublimation()?SublimationPanel.NAME:vinylWorkspace?"Vinyl Cut":billBooks?"Bill Books":banners?StudioWorkspaceChooser.LARGE_FORMAT_PRINTING:labels?"Labels":"Business Cards";}
+
+    boolean hasSublimationTemplate(){return document.sublimationBleed!=null;}
+    private SublimationItemTemplates.ServerItem serverItem;
+
+    SublimationItemTemplates.Destination sublimationDestination(long item, int location) throws Exception {
+        if (!sharedActive) throw new java.io.IOException("Sign in to open the shared library.");
+        return SublimationItemTemplates.destination(item, location, shared);
+    }
+
+    private boolean serverItemOpen() {
+        return serverItem != null && shared != null && shared.itemPath(serverItem).equals(currentSharedFile);
+    }
+
+    boolean isSublimationItem(long itemId) {
+        return serverItemOpen() ? serverItem.item() == itemId : SublimationItemTemplates.isItem(currentLocalFile, itemId);
+    }
+
+    boolean canLinkSublimation() { return hasSublimationTemplate(); }
+
+    void linkSublimation(services.LanApiClient.SublimationTemplate template,
+                         services.LanApiClient.SublimationSetup setup, SublimationSurface surface) {
+        if (!canLinkSublimation()) return;
+        commit();
+        Publication next = document.copy();
+        SublimationSheet.bind(next, template, setup, surface);
+        document = next;
+        changed();
+        firePropertyChange("sublimationDocument", false, true);
+    }
+
+    boolean canPreviewSublimation(SublimationSurface surface, services.LanApiClient.SublimationSetup setup) {
+        return SublimationSheet.matchesSurface(document, surface) && setup != null
+                && (!surface.views().isEmpty() || setup.model() != null && setup.model().forSurface(surface.id()) != null);
+    }
+
+    void previewSublimation(services.LanApiClient.SublimationTemplate template,
+                             services.LanApiClient.SublimationSetup setup, SublimationSurface surface,
+                             boolean prefer3D) {
+        try {
+            var preview = output();
+            SublimationSheet.bind(preview, template, setup, surface);
+            openSublimationProof(preview, prefer3D);
+        } catch (Exception ex) { error(ex); }
+    }
+
+    private void showSublimationProof(boolean prefer3D) {
+        try {
+            if (document.sublimationSurface == null) {
+                if (hasSublimationTemplate()) {
+                    firePropertyChange(prefer3D ? "sublimationProofRequested" : "sublimationPhotoProofRequested", false, true);
+                }
+                else JOptionPane.showMessageDialog(this, "Open or create a sublimation design first.");
+                return;
+            }
+            openSublimationProof(output(), prefer3D);
+        } catch (Exception ex) { error(ex); }
+    }
+
+    private void openSublimationProof(Publication proof, boolean prefer3D) {
+        boolean hasModel = publishing.SublimationViewer.hasModel(proof);
+        if (hasModel && (prefer3D || proof.sublimationSurface.surface().views().isEmpty()))
+            publishing.SublimationViewer.openDesignAsync(this, proof, pageIndex, selectedRecord());
+        else if (!proof.sublimationSurface.surface().views().isEmpty())
+            SublimationProofDialog.show(this, proof, pageIndex, selectedRecord());
+        else JOptionPane.showMessageDialog(this, "This surface needs reference photos or a 3D model.");
+    }
+
+    void createSublimation(Publication next){
+        if(!discard())return;
+        resetFields();
+        document=next;
+        restoreSheetSize(document.print);
+        pageIndex=0;refreshPages();configureDesign();resetHistory();changed();dirty=true;
+        shell.ribbon().select("Home");
+        status.setText("Add a page for each design. Save keeps all pages in this template.");
+        firePropertyChange("sublimationDocument",false,true);
+    }
+
+    void openSublimationItem(LanApiClient.SublimationTemplate template, int location, SublimationItemTemplates.Locator locator) {
+        if (!discard()) return;
+        run("Opening shared product template…", () -> SublimationItemTemplates.open(locator.find(template.itemId(), location)),
+                opened -> {
+                    PlaqueGuide.applySelection(opened.document(), template);
+                    loadSublimationItem(opened, false);
+                });
+    }
+
+    void appendSublimationItem(long item, int location, Publication selected, SublimationItemTemplates.Locator locator) {
+        if (working || productionBusy()) return;
+        // Clean editors must reload the latest shared pages, including edits from another computer.
+        if (dirty && isSublimationItem(item) && (serverItemOpen() || document.smartDrive != null)) {
+            Path openFile = (serverItemOpen() ? currentSharedFile : currentLocalFile).toAbsolutePath().normalize();
+            String expected = serverItemOpen() ? currentSharedHash : currentLocalHash;
+            var next = SublimationSheet.applyCatalogSize(output(), selected);
+            SublimationItemTemplates.appendPage(next);
+            run("Checking shared product template…", () -> {
+                var destination = locator.find(item, location);
+                if (!openFile.equals(destination.file().toAbsolutePath().normalize()))
+                    throw new java.io.IOException("This item template belongs to a different location. Close it and open the active store’s template.");
+                String latest = destination.server() == null ? StudioDocumentSave.observe(openFile) : destination.serverRevision();
+                if (!expected.equals(latest))
+                    throw new java.io.IOException("The shared template changed. Save a copy of your edits before reopening the product.");
+                return next;
+            }, updated -> {
+                document = updated;
+                pageIndex = updated.pages.size() - 1;
+                refreshPages();configureDesign();changed();
+                showSublimationItem(true);
+            });
+            return;
+        }
+        if (!discard()) return;
+        run("Loading shared product designs…", () -> SublimationItemTemplates.append(locator.find(item, location), selected),
+                opened -> loadSublimationItem(opened, true));
+    }
+
+    private void loadSublimationItem(SublimationItemTemplates.Opened opened, boolean newDesign) {
+        resetFields();
+        serverItem = opened.server();
+        if (serverItem != null) {
+            currentSharedFile = opened.file();
+            currentSharedHash = opened.revision();
+        } else {
+            currentLocalFile = opened.file();
+            currentLocalHash = opened.revision();
+        }
+        document = opened.document();
+        pageIndex = newDesign ? document.pages.size() - 1 : SublimationItemTemplates.resumePage(document);
+        restoreSheetSize(document.print);
+        loadRows(document.mergeColumns, document.mergeRows);
+        refreshPages();configureDesign();resetHistory();changed();
+        dirty = newDesign;
+        showSublimationItem(newDesign);
+    }
+
+    private void showSublimationItem(boolean newDesign) {
+        shell.ribbon().select("Home");
+        status.setText(newDesign ? "New design page ready. Save to share it with this store."
+                : "Opened shared product template • " + document.pages.size() + " design pages");
+        firePropertyChange("sublimationDocument", false, true);
+    }
+
+    void resetSublimation(){
+        resetFields();clearFileHistory();
+        document=new Publication();pageIndex=0;refreshPages();configureDesign();resetHistory();dirty=false;
+        shell.ribbon().select("Home");
+    }
+
+    void browseSublimation(){try{openTemplate();}catch(Exception ex){error(ex);}}
+
+    void browseSharedSublimation(){
+        if(!discard())return;
+        try{
+            if(sharedActive){
+                var selection=SmartDriveTemplatePicker.choose(this,"SUBLIMATION");
+                if(selection.enabled()){
+                    if(selection.file()!=null)openDocument(selection.file(),selection.identity());
+                    return;
+                }
+            }
+            if(shared==null)return;
+            if (sharedActive) {
+                var library = shared;
+                long generation = sharedGeneration;
+                run("Refreshing shared Sublimation templates…", () -> {
+                    library.refresh();
+                    return library;
+                }, refreshed -> {
+                    if (generation == sharedGeneration && refreshed == shared) chooseSharedSublimation();
+                });
+                return;
+            }
+            chooseSharedSublimation();
+        }catch(Exception ex){error(ex.getCause()==null?ex:ex.getCause());}
+    }
+
+    private void chooseSharedSublimation() {
+        try {
+            record Entry(Path path,String label){@Override public String toString(){return label;}}
+            var entries=shared.files().stream().map(path->new Entry(path,shared.label(path))).toArray(Entry[]::new);
+            if(entries.length==0){JOptionPane.showMessageDialog(this,"No shared Sublimation templates are available.\n"+shared.status,"Shared library",JOptionPane.INFORMATION_MESSAGE);return;}
+            var selection=(Entry)JOptionPane.showInputDialog(this,"Choose a shared Sublimation template.","Shared library",
+                    JOptionPane.PLAIN_MESSAGE,null,entries,entries[0]);
+            if(selection!=null)openDocument(selection.path());
+        }catch(Exception ex){error(ex.getCause()==null?ex:ex.getCause());}
+    }
 
 
 
     boolean chooseTemplate(){
 
+
         if(working){status.setText("Wait for the current operation to finish.");return false;}
+        if(sublimation()){sublimationPicker.run();return true;}
 
         try{
-            if(sharedActive&&!banners&&!vinylWorkspace){
+            if(designSpace)return chooseDesignSpaceJob();
+            if(sharedActive&&!banners&&!vinylWorkspace&&!invitations){
                 var selected=SmartDriveTemplatePicker.choose(this,billBooks?"BILL_BOOKS":labels?"LABELS":"BUSINESS_CARDS");
                 if(selected.enabled()){
                     if(selected.current())return true;
@@ -524,7 +1066,7 @@ final class BusinessCardsPanel extends JPanel {
                     openDocument(selected.file(),selected.identity());return true;
                 }
             }
-            var choice=PublicationTemplateLibrary.choose(this,labels,shared,banners,billBooks);if(choice==null)return false;
+            var choice=PublicationTemplateLibrary.choose(this,labels,shared,banners,billBooks,invitations);if(choice==null)return false;
 
             switch(choice.kind()){
 
@@ -609,6 +1151,15 @@ final class BusinessCardsPanel extends JPanel {
     private static String sizeDescription(Publication p){return String.format(Locale.ROOT,"%.3f × %.3f %s",Publication.fromMm(p.width,p.displayUnit),Publication.fromMm(p.height,p.displayUnit),p.displayUnit);}
 
     private void updateTemplateSize(){
+        if(sublimation()&&document.sublimationBleed!=null){
+            double bleed=document.sublimationBleed;
+            templateSize.setForeground(SublimationSheet.OUTLINE);
+            String guide = document.sublimationSurface == null && document.sublimationPlaqueShape != null
+                    ? "Estimated red outline" : "Red outline";
+            templateSize.setText(String.format(Locale.ROOT,"%s  %.3f × %.3f %s   |   %.1f mm bleed per edge", guide,
+                    Publication.fromMm(document.width-2*bleed,document.displayUnit),Publication.fromMm(document.height-2*bleed,document.displayUnit),document.displayUnit,bleed));
+            return;
+        }
         templateSize.setText(sizeDescription(document));updatingLayout=true;
         try{orientation.setSelectedIndex(document.width>document.height?1:0);layoutUnits.setSelectedItem(document.displayUnit);previousLayoutUnit=document.displayUnit;layoutWidth.setValue(Publication.fromMm(document.width,document.displayUnit));layoutHeight.setValue(Publication.fromMm(document.height,document.displayUnit));}
         finally{updatingLayout=false;}
@@ -621,24 +1172,32 @@ final class BusinessCardsPanel extends JPanel {
     private void installLayoutRibbon(StudioWorkspaceShell shell){
         for(JSpinner measurement:List.of(leftMargin,rightMargin,topMargin,bottomMargin,gap,verticalGap))measurement.setEditor(new JSpinner.NumberEditor(measurement,"0.###"));
         JPanel layout=new JPanel();layout.setOpaque(false);layout.add(StudioCommand.LAYERS.button(this::showLayers));
+        if(sublimation())layout.add(StudioRibbon.button("Adjust bleed…",this::adjustSublimationBleed));
+        else{
         layout.add(ribbonField("Orientation",orientation,120));orientation.addActionListener(e->{if(!updatingLayout)try{orientTemplate(orientation.getSelectedIndex()==0);}catch(Exception ex){error(ex);}});
         layout.add(ribbonField("Width",layoutWidth,86));layout.add(ribbonField("Height",layoutHeight,86));layout.add(ribbonField("Units",layoutUnits,70));layout.add(scaleLayout);
         layoutUnits.addActionListener(e->{if(updatingLayout)return;String unit=layoutUnits.getSelectedItem().toString();
             layoutWidth.setValue(Publication.fromMm(Publication.toMm(((Number)layoutWidth.getValue()).doubleValue(),previousLayoutUnit),unit));
             layoutHeight.setValue(Publication.fromMm(Publication.toMm(((Number)layoutHeight.getValue()).doubleValue(),previousLayoutUnit),unit));previousLayoutUnit=unit;});
         layout.add(StudioRibbon.button("Apply size",()->{try{layoutWidth.commitEdit();layoutHeight.commitEdit();String unit=layoutUnits.getSelectedItem().toString();double width=Publication.toMm(((Number)layoutWidth.getValue()).doubleValue(),unit),height=Publication.toMm(((Number)layoutHeight.getValue()).doubleValue(),unit);resizeTemplate(width,height,scaleLayout.isSelected());document.displayUnit=unit;updateTemplateSize();}catch(Exception ex){error(ex);}}));
+        }
+        shell.ribbon().add("Print Setup","Output",StudioRibbon.button("Check output",this::checkOutput));
         if(!banners){
-            layout.add(ribbonField("Paper",paper,105));layout.add(ribbonField("Paper W (in)",customWidth,105));layout.add(ribbonField("Paper H (in)",customHeight,105));layout.add(ribbonField("Page layout",pageMode,220));
+            JPanel stock=designSpace?new JPanel():layout;
+            stock.setOpaque(false);stock.add(ribbonField("Paper",paper,105));stock.add(ribbonField("Paper W (in)",customWidth,105));stock.add(ribbonField("Paper H (in)",customHeight,105));stock.add(ribbonField("Page layout",pageMode,220));
             JPanel print=new JPanel();print.setOpaque(false);
+            if(designSpace){print.add(ribbonField("Output",outputMode,165));print.add(stock);}
             print.add(ribbonField("Left (in)",leftMargin,86));print.add(ribbonField("Right (in)",rightMargin,86));print.add(ribbonField("Top (in)",topMargin,86));print.add(ribbonField("Bottom in",bottomMargin,86));
             print.add(ribbonField("Gap X (in)",gap,92));print.add(ribbonField("Gap Y (in)",verticalGap,92));print.add(ribbonField("Copies",copies,80));print.add(ribbonField("Sheet",sheet,80));print.add(rotate);print.add(marks);
             print.add(StudioRibbon.button("Preview",()->{try{previewPrintSetup();}catch(Exception ex){error(ex);}}));
             print.add(StudioRibbon.button("Copy print details",()->{try{java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new java.awt.datatransfer.StringSelection(PublicationPrintDiagnostics.latestReport()),null);status.setText("Print details copied • Paste them into the support chat.");}catch(Exception ex){error(ex);}}));
             print.add(StudioRibbon.button("Save template setup",()->{try{saveChanges();}catch(Exception ex){error(ex);}}));
+            if(sublimation())print.add(StudioRibbon.button("Heat settings…",this::showSublimationHeatSettings));
             shell.ribbon().inlineSettings("Print Setup",print);
         }else{
             JPanel print=new JPanel();print.setOpaque(false);print.add(new JLabel("Actual size · Set banner dimensions in Layout"));
             print.add(StudioRibbon.button("Print…",()->{try{printCards();}catch(Exception ex){error(ex);}}));
+            print.add(StudioRibbon.button("Divide and Print…",this::divideAndPrint));
             print.add(StudioRibbon.button("Export PDF",()->{try{exportPdf();}catch(Exception ex){error(ex);}}));
             print.add(StudioRibbon.button("Save template setup",()->{try{saveChanges();}catch(Exception ex){error(ex);}}));
             shell.ribbon().inlineSettings("Print Setup",print);
@@ -648,6 +1207,17 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     void orientTemplate(boolean portrait){commit();Publication next=document.copy();if(TemplateOrientation.turn(next,portrait)){document=next;changed();}}
+
+    private void showSublimationHeatSettings(){SublimationHeatSettings.show(this,document.sublimationHeatingPresets);}
+
+    private void adjustSublimationBleed(){
+        if(working||!hasSublimationTemplate())return;
+        var amount=new JSpinner(new SpinnerNumberModel(document.sublimationBleed.doubleValue(),.5,25.,.5));
+        var form=DeckersSwing.panel();form.add(new JLabel("Bleed per edge (mm)"));form.add(amount);
+        if(JOptionPane.showConfirmDialog(this,form,"Adjust bleed",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+        try{amount.commitEdit();commit();document=SublimationSheet.withBleed(document,((Number)amount.getValue()).doubleValue());changed();}
+        catch(Exception ex){error(ex);}
+    }
 
     void applyPictureRotation(double degrees){
         try{commit();if(selectedPicture()==null)return;int row=layerTable.getSelectedRow();var next=document.copy();var element=next.pages.get(pageIndex).objects.get(row);
@@ -661,9 +1231,9 @@ final class BusinessCardsPanel extends JPanel {
 
         commit();JComboBox<String> units=new JComboBox<>(new String[]{"MM","CM","IN","FT"});units.setSelectedItem(document.displayUnit);
 
-        JSpinner width=new JSpinner(new SpinnerNumberModel(Publication.fromMm(document.width,document.displayUnit),.001,banners?BannerDocuments.MAX_MM:2000.,.1));
+        JSpinner width=new JSpinner(new SpinnerNumberModel(Publication.fromMm(document.width,document.displayUnit),.001,banners||designSpace?BannerDocuments.MAX_MM:2000.,.1));
 
-        JSpinner height=new JSpinner(new SpinnerNumberModel(Publication.fromMm(document.height,document.displayUnit),.001,banners?BannerDocuments.MAX_MM:2000.,.1));
+        JSpinner height=new JSpinner(new SpinnerNumberModel(Publication.fromMm(document.height,document.displayUnit),.001,banners||designSpace?BannerDocuments.MAX_MM:2000.,.1));
 
         String[] previous={document.displayUnit};units.addActionListener(e->{String unit=units.getSelectedItem().toString();width.setValue(Publication.fromMm(Publication.toMm(((Number)width.getValue()).doubleValue(),previous[0]),unit));height.setValue(Publication.fromMm(Publication.toMm(((Number)height.getValue()).doubleValue(),previous[0]),unit));previous[0]=unit;});
 
@@ -695,18 +1265,22 @@ final class BusinessCardsPanel extends JPanel {
 
     private Publication.Element selectedText(){if(layerTable.getSelectedRowCount()!=1)return null;int row=layerTable.getSelectedRow();return row>=0&&row<currentPage().objects.size()&&currentPage().objects.get(row).type.equals("TEXT")?currentPage().objects.get(row):null;}
 
-    private void arrangeSelection(boolean distribute){
-        try{
-            commit();int[] selected=layerTable.getSelectedRows();
-            if(selected.length<(distribute?3:2))throw new IllegalArgumentException(distribute?"Select at least three objects to distribute.":"Select at least two objects to align.");
-            String[] labels=distribute?new String[]{"Horizontal gaps","Vertical gaps"}:new String[]{"Left","Centre","Right","Top","Middle","Bottom"};
-            String choice=(String)JOptionPane.showInputDialog(this,distribute?"Equal spacing between selected objects":"Align selected objects to their combined bounds",distribute?"Distribute":"Align",JOptionPane.PLAIN_MESSAGE,null,labels,labels[0]);
-            if(choice!=null)arrangeLayers(StudioArrange.Operation.values()[java.util.Arrays.asList(labels).indexOf(choice)+(distribute?6:0)]);
-        }catch(Exception ex){error(ex);}
+    private boolean canReorderSelection(){
+        var objects=currentPage().objects;
+        return objects.size()>1&&Arrays.stream(layerTable.getSelectedRows())
+                .anyMatch(row->row<objects.size()&&!objects.get(row).locked);
+    }
+
+    private int alignableSelectionSize(){
+        if(layerTable.getSelectedRowCount()==0)return 0;
+        var page=currentPage();
+        var targets=arrangementTargets(page);
+        return targets.stream().anyMatch(layer->TableGeometry.locked(page,layer))?0:targets.size();
     }
 
     private List<Publication.Element> arrangementTargets(Publication.Page page){
-        var groups=Arrays.stream(layerTable.getSelectedRows()).mapToObj(row->TableGeometry.members(page,page.objects.get(row)))
+        var groups=Arrays.stream(layerTable.getSelectedRows()).filter(row->row<page.objects.size())
+                .mapToObj(row->TableGeometry.members(page,page.objects.get(row)))
                 .sorted(Comparator.<List<Publication.Element>>comparingInt(List::size).reversed()).toList();
         Set<Publication.Element> covered=Collections.newSetFromMap(new IdentityHashMap<>());
         var targets=new ArrayList<Publication.Element>();
@@ -751,8 +1325,46 @@ final class BusinessCardsPanel extends JPanel {
     }
     private void applyPictureSize(ImageFormattingToolbar.Size size){
         commit();int row=layerTable.getSelectedRow();if(selectedPicture()==null)return;
+        if(currentPage().objects.get(row).locked)throw new IllegalStateException("Unlock this image before resizing it.");
         var copy=document.copy();var next=copy.pages.get(pageIndex).objects.get(row);next.width=size.width();next.height=size.height();copy.validate();
         var e=currentPage().objects.get(row);e.width=size.width();e.height=size.height();changed();layerTable.setRowSelectionInterval(row,row);
+    }
+    private void cropPicture() {
+        try {
+            if (working) throw new IllegalStateException("Wait for the current operation.");
+            commit();
+            if (selectedPicture() == null) return;
+            int row = layerTable.getSelectedRow();
+            var image = currentPage().objects.get(row);
+            if (image.locked) throw new IllegalStateException("Unlock this image before cropping it.");
+            if (image.photoPlaceholder) {
+                frameSelectedPhoto();
+                return;
+            }
+            var prior = new PictureCrop(image.cropX, image.cropY, image.cropWidth, image.cropHeight);
+            java.awt.image.BufferedImage source;
+            try (var bytes = document.openAsset(image.asset)) {
+                source = PublicationImport.decodeImage(bytes, 2048);
+            }
+            var crop = PictureCropDialog.choose(this, source, prior);
+            if (crop != null && !crop.equals(prior)) applyPictureCrop(crop);
+        } catch (Exception ex) { error(ex); }
+    }
+
+    void applyPictureCrop(PictureCrop crop) {
+        commit();
+        if (selectedPicture() == null || !crop.valid()) throw new IllegalArgumentException("Select a picture and a valid crop.");
+        int row = layerTable.getSelectedRow();
+        var next = document.copy();
+        var image = next.pages.get(pageIndex).objects.get(row);
+        if (image.locked || image.photoPlaceholder) throw new IllegalStateException("Select an unlocked artwork image to crop.");
+        var prior = new PictureCrop(image.cropX, image.cropY, image.cropWidth, image.cropHeight);
+        var bounds = crop.boundsAfterCrop(new Rectangle2D.Double(image.x, image.y, image.width, image.height), image.rotation, prior);
+        image.x = bounds.getX(); image.y = bounds.getY(); image.width = bounds.getWidth(); image.height = bounds.getHeight();
+        image.cropX = crop.x(); image.cropY = crop.y(); image.cropWidth = crop.width(); image.cropHeight = crop.height();
+        next.validate();
+        document = next;
+        changed(new int[]{row});
     }
     private void recolourPicture(){try{
         if(working)throw new IllegalStateException("Wait for the current operation.");commit();if(selectedPicture()==null)return;
@@ -762,9 +1374,9 @@ final class BusinessCardsPanel extends JPanel {
     }catch(Exception ex){error(ex);}}
     void applyPictureRecolour(java.awt.image.BufferedImage result)throws Exception{
         commit();if(selectedPicture()==null)throw new IllegalStateException("Select one picture to recolour.");int row=layerTable.getSelectedRow();var old=currentPage().objects.get(row);if(old.locked)throw new IllegalStateException("Unlock this picture before recolouring it.");
-        var next=document.copy();String asset=UUID.randomUUID().toString();byte[] encoded=ImageRecolour.png(result);if(banners)next.assetFiles.put(asset,PublicationLargeFiles.store(new java.io.ByteArrayInputStream(encoded),PublicationLargeFiles.cache()));else next.assets.put(asset,Base64.getEncoder().encodeToString(encoded));next.pages.get(pageIndex).objects.get(row).asset=asset;
+        var next=document.copy();String asset=UUID.randomUUID().toString();byte[] encoded=ImageRecolour.png(result);if(banners||designSpace)next.assetFiles.put(asset,PublicationLargeFiles.store(new java.io.ByteArrayInputStream(encoded),PublicationLargeFiles.cache()));else next.assets.put(asset,Base64.getEncoder().encodeToString(encoded));next.pages.get(pageIndex).objects.get(row).asset=asset;
         boolean used=java.util.stream.Stream.concat(java.util.stream.Stream.concat(next.pages.stream(),next.masters.stream()).flatMap(p->p.objects.stream()),next.styles.values().stream()).anyMatch(e->old.asset.equals(e.asset));if(!used){next.assets.remove(old.asset);next.assetFiles.remove(old.asset);}
-        next.validate();if(!banners)PublicationFiles.archive(next);document=next;changed();layerTable.setRowSelectionInterval(row,row);status.setText("Picture recoloured • Size, position and transparency preserved. Ctrl+Z to undo.");
+        next.validate();if(!banners&&!designSpace)PublicationFiles.archive(next);document=next;changed();layerTable.setRowSelectionInterval(row,row);status.setText("Picture recoloured • Size, position and transparency preserved. Ctrl+Z to undo.");
     }
 
     private void generateCode(boolean qr){
@@ -777,13 +1389,16 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     private void insertMergeField(){
-        if(records.getColumnCount()==0){error(new IllegalArgumentException("Add a field in Data first."));return;}
+        if(records.getColumnCount()==0){error(new IllegalArgumentException(designSpace?"Add a field in Merge first.":"Add a field in Data first."));return;}
         String[] names=new String[records.getColumnCount()];for(int i=0;i<names.length;i++)names[i]=records.getColumnName(i);
         String field=(String)JOptionPane.showInputDialog(this,"Choose an existing data field","Insert merge field",JOptionPane.PLAIN_MESSAGE,null,names,names[0]);
         if(field==null)return;
         commit();Publication.Element text=selectedText();
         if(text==null){text=new Publication.Element();text.text="";text.width=Math.min(78,document.width);text.height=Math.min(10,document.height);currentPage().objects.add(text);}
-        text.text+="{{"+field+"}}";changed();
+        String token="{{"+field+"}}";
+        if(designSpace&&!text.story.isBlank())document.stories.merge(text.story,token,String::concat);
+        else text.text+=token;
+        if(designSpace)changed(new int[]{currentPage().objects.indexOf(text)});else changed();
     }
 
     private Publication.Element selectedBarcode(){if(layerTable.getSelectedRowCount()!=1)return null;int row=layerTable.getSelectedRow();return row>=0&&row<currentPage().objects.size()&&Set.of("BARCODE","QR").contains(currentPage().objects.get(row).type)?currentPage().objects.get(row):null;}
@@ -803,7 +1418,15 @@ final class BusinessCardsPanel extends JPanel {
 
         commit();if(document.pages.size()>=500)throw new IllegalArgumentException("At most 500 template pages.");
 
-        Publication.Page page=new Publication.Page();page.name="Page "+(document.pages.size()+1);document.pages.add(page);pageIndex=document.pages.size()-1;
+        Publication.Page page=new Publication.Page();
+        if(sublimation()){
+            var names=new HashSet<String>();
+            for(var existing:document.pages)names.add(existing.name);
+            int number=document.pages.size()+1;
+            while(names.contains("Design "+number))number++;
+            page.name="Design "+number;
+        }else page.name="Page "+(document.pages.size()+1);
+        document.pages.add(page);pageIndex=document.pages.size()-1;
 
         refreshPages();configureDesign();if(billBooks)pageNumberField();changed();
 
@@ -813,7 +1436,7 @@ final class BusinessCardsPanel extends JPanel {
 
         commit();if(document.pages.size()==1)throw new IllegalArgumentException("Keep at least one page.");
 
-        if(JOptionPane.showConfirmDialog(this,"Delete the selected template page? Its table columns will remain.","Business Cards",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
+        if(JOptionPane.showConfirmDialog(this,sublimation()?"Delete the selected design page?":"Delete the selected template page? Its table columns will remain.",workspaceName(),JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
 
         document.pages.remove(pageIndex);pageIndex=Math.min(pageIndex,document.pages.size()-1);refreshPages();configureDesign();changed();
 
@@ -863,8 +1486,11 @@ final class BusinessCardsPanel extends JPanel {
         JComboBox<String> column=new JComboBox<>();for(int c=0;c<records.getColumnCount();c++)column.addItem(records.getColumnName(c));column.setEditable(true);column.setSelectedItem(suggested);
 
         String initial="1";int existing=-1;for(int c=0;c<records.getColumnCount();c++)if(records.getColumnName(c).equals(suggested))existing=c;
-        if(existing>=0&&records.getRowCount()>0){Object value=records.getValueAt(0,existing);if(value!=null&&!value.toString().isBlank())initial=value.toString();}
+        if(existing>=0&&records.getRowCount()>0){Object value=records.getValueAt(0,existing);if(value!=null)initial=BusinessCardSeries.startingNumber(value.toString());}
         JTextField start=new JTextField(initial),step=new JTextField("1");
+        JTextField prefix=new JTextField(14),suffix=new JTextField(14);
+        prefix.setToolTipText("Optional text before each number. Spaces are kept.");
+        suffix.setToolTipText("Optional text after each number. Include a separator if desired, such as -2027.");
 
         JSpinner count=new JSpinner(new SpinnerNumberModel(Math.max(1,records.getRowCount()),1,10000,1));
 
@@ -873,13 +1499,15 @@ final class BusinessCardsPanel extends JPanel {
         JCheckBox pad=new JCheckBox("Add leading zeros",true);
         JSpinner digits=new JSpinner(new SpinnerNumberModel(BusinessCardSeries.savedWidth(initial),0,40,1));
         digits.setToolTipText("0 = match largest number; 3 = 001; 4 = 0001. Longer numbers are never cut off.");
-        JLabel sample=new JLabel();
+        JTextField sample=new JTextField(24);sample.setEditable(false);
+        java.util.function.Supplier<BusinessCardSeries.Format> format=()->new BusinessCardSeries.Format(
+                pad.isSelected(),(int)digits.getValue(),prefix.getText(),suffix.getText());
         Runnable preview=()->{
             digits.setEnabled(pad.isSelected());
             try{
-                var run=pad.isSelected()?BusinessCardSeries.paddedValues(start.getText(),step.getText(),(int)count.getValue(),(int)digits.getValue()):BusinessCardSeries.values(start.getText(),step.getText(),(int)count.getValue(),0);
-                sample.setText(run.get(0)+"  …  "+run.get(run.size()-1));
-            }catch(IllegalArgumentException ex){sample.setText("Enter valid numbers to preview");}
+                sample.setText(format.get().preview(start.getText(),step.getText(),(int)count.getValue()));
+            }catch(IllegalArgumentException ex){sample.setText("Enter valid series settings to preview");}
+            sample.setCaretPosition(0);
         };
         javax.swing.event.DocumentListener updates=new javax.swing.event.DocumentListener(){
             public void insertUpdate(javax.swing.event.DocumentEvent e){preview.run();}
@@ -887,17 +1515,26 @@ final class BusinessCardsPanel extends JPanel {
             public void changedUpdate(javax.swing.event.DocumentEvent e){preview.run();}
         };
         start.getDocument().addDocumentListener(updates);step.getDocument().addDocumentListener(updates);
+        prefix.getDocument().addDocumentListener(updates);suffix.getDocument().addDocumentListener(updates);
         count.addChangeListener(e->preview.run());digits.addChangeListener(e->preview.run());pad.addActionListener(e->preview.run());preview.run();
 
         JPanel form=new JPanel(new GridLayout(0,2,8,8));
 
-        form.add(new JLabel("Column (existing or new)"));form.add(column);form.add(new JLabel("Starting number"));form.add(start);form.add(new JLabel("Step"));form.add(step);form.add(new JLabel("Number of values"));form.add(count);form.add(new JLabel("Start at table row"));form.add(firstRow);form.add(new JLabel("Number format"));form.add(pad);form.add(new JLabel("Minimum digits (0 = automatic)"));form.add(digits);form.add(new JLabel("Preview"));form.add(sample);
+        form.add(new JLabel("Column (existing or new)"));form.add(column);form.add(new JLabel("Starting number"));form.add(start);form.add(new JLabel("Step"));form.add(step);form.add(new JLabel("Number of values"));form.add(count);form.add(new JLabel("Start at table row"));form.add(firstRow);form.add(new JLabel("Number format"));form.add(pad);form.add(new JLabel("Minimum digits (0 = automatic)"));form.add(digits);
+        var prefixLabel=new JLabel("Prefix (optional)");prefixLabel.setLabelFor(prefix);
+        var suffixLabel=new JLabel("Suffix (optional)");suffixLabel.setLabelFor(suffix);
+        var previewLabel=new JLabel("Preview");previewLabel.setLabelFor(sample);
+        form.add(prefixLabel);form.add(prefix);form.add(suffixLabel);form.add(suffix);
+        form.add(previewLabel);form.add(sample);
 
         if(JOptionPane.showConfirmDialog(this,form,"Fill number series",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
 
         String key=column.getSelectedItem().toString().trim();int offset=(int)firstRow.getValue()-1;
 
-        List<String> values=pad.isSelected()?BusinessCardSeries.paddedValues(start.getText(),step.getText(),(int)count.getValue(),(int)digits.getValue()):BusinessCardSeries.values(start.getText(),step.getText(),(int)count.getValue(),0);
+        var seriesFormat=format.get();
+        if("quantity".equals(key)&&seriesFormat.hasAffixes())
+            throw new IllegalArgumentException("Quantity controls the number of copies. Use a different column for a prefix or suffix.");
+        List<String> values=seriesFormat.values(start.getText(),step.getText(),(int)count.getValue());
 
         if(offset+values.size()>10000)throw new IllegalArgumentException("The series exceeds 10000 table rows.");
 
@@ -915,7 +1552,19 @@ final class BusinessCardsPanel extends JPanel {
 
     }
 
-    private void syncCanvasSelection(){syncingLayerSelection=true;try{layerTable.clearSelection();for(int row:design.selectedIndices())if(row<layers.getRowCount())layerTable.addRowSelectionInterval(row,row);}finally{syncingLayerSelection=false;}}
+    private void syncCanvasSelection(){
+        var selection=layerTable.getSelectionModel();
+        boolean wasAdjusting=selection.getValueIsAdjusting();
+        syncingLayerSelection=true;
+        selection.setValueIsAdjusting(true);
+        try{
+            layerTable.clearSelection();
+            for(int row:design.selectedIndices())if(row<layers.getRowCount())layerTable.addRowSelectionInterval(row,row);
+        }finally{
+            selection.setValueIsAdjusting(wasAdjusting);
+            syncingLayerSelection=false;
+        }
+    }
 
     void toggleLayerVisibility(int index){
         commit();if(index<0||index>=currentPage().objects.size())return;
@@ -953,8 +1602,9 @@ final class BusinessCardsPanel extends JPanel {
     private void configureDesign(){
 
         design.configure(new TemplateWorkspace.Design(){
-            public double maximumSize(){return banners?BannerDocuments.MAX_MM:1000;}
-            public boolean constrainSizeToPage(){return !banners;}
+            public double maximumSize(){return banners||designSpace?BannerDocuments.MAX_MM:1000;}
+            public boolean constrainSizeToPage(int i){return !banners && !designSpace && !"IMAGE".equals(currentPage().objects.get(i).type);}
+            public double maximumSize(int i){return "IMAGE".equals(currentPage().objects.get(i).type)?BannerDocuments.MAX_MM:maximumSize();}
 
             public double width(){return document.width;}public double height(){return document.height;}public int size(){return currentPage().objects.size();}
 
@@ -979,8 +1629,9 @@ final class BusinessCardsPanel extends JPanel {
                 Graphics2D draw=(Graphics2D)g.create();
                 try{
                     draw.scale(scale,scale);
-                    canvasRenderer().page(draw,pageIndex,selectedRecord());
+                    canvasRenderer().pasteboard(draw,pageIndex,selectedRecord());
                     paintEmptyPhotoPlaceholders(draw,scale);
+                    if(sublimation()&&document.sublimationBleed!=null)SublimationSheet.paintGuides(draw,document,(float)(2/scale));
                 }finally{draw.dispose();}
             }
 
@@ -1064,7 +1715,16 @@ final class BusinessCardsPanel extends JPanel {
         p.print.maximize=true;p.print.rotate=rotate.isSelected();p.print.cropMarks=marks.isSelected();
 
         p.print.mixPages=pageMode.getSelectedIndex()==1;
+        if(designSpace){
+            p.designSpaceOutput=((DesignSpaceOutput.Mode)outputMode.getSelectedItem()).name();
+            p.print.duplex=p.print.booklet=p.print.cutAndStack=false;
+            p.print.skip=0;
+            p.print.bleed=p.print.offsetX=p.print.offsetY=p.print.backOffsetX=p.print.backOffsetY=0;
+            p.print.positionOrder="NATIVE";p.print.customPositionOrder="";
+            p.template=true;p.smartDrive=null;p.orderId=null;p.lineId=null;
+        }
         if(numberingControls!=null)numberingControls.apply(p.print);
+        if (sublimation()) p.sublimationResumePage = pageIndex;
 
         p.validate();return p;
 
@@ -1072,6 +1732,8 @@ final class BusinessCardsPanel extends JPanel {
 
     Publication printOutput(){
         Publication p=output();
+        if (p.sublimationSurface != null) p.mirrorTransfer = p.sublimationSurface.surface().mirror();
+        PublicationPrinting.centerSingleTransfer(p);
         if(!billBooks)return p;
         return switch(billBookOutput.getSelectedIndex()){
             case 1 -> BillBookNumbering.numbersOnly(p,billBookNumberFields.getText());
@@ -1111,6 +1773,7 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     private void previewSheet(){
+        if(designSpace)return;
 
         if(banners){status.setText(sizeDescription(document)+" • Ctrl+wheel zoom • scrollbars / middle-drag pan • Fit resets view • Print through your installed driver or export PDF.");return;}
         if(working){previewPending=true;return;}
@@ -1119,15 +1782,19 @@ final class BusinessCardsPanel extends JPanel {
 
             if(index>=count){sheet.setValue(count);index=count-1;}final int page=index;
 
-            run("Rendering sheet…",() -> renderer.raster(page,72),img -> {sheetImage.setImage(img);status.setText(SheetLayout.pack(p.width,p.height,p.print).capacity()+(labels?" labels / sheet • ":" cards / sheet • ")+count+" sheets • "+sizeDescription(p)+" • "+String.join("; ",renderer.warnings()));});
+            run("Rendering sheet…",() -> renderer.raster(page,72),img -> {sheetImage.setImage(img);status.setText(SheetLayout.pack(p.width,p.height,p.print).capacity()+(invitations?" invitations / sheet • ":labels?" labels / sheet • ":" cards / sheet • ")+count+" sheets • "+sizeDescription(p)+" • "+String.join("; ",renderer.warnings()));});
 
         }catch(Exception ex){sheetImage.setImage(null);status.setText(ex.getMessage());}
 
     }
 
+    private Path chooseDesignFile(){
+        return choose(false,designSpace?"Open design file (.sspub, .pub, .pptx, .pptm, .odg)":"Publisher / drawing template","sspub","pub","pptx","pptm","odg");
+    }
+
     private void openTemplate()throws Exception{
 
-        if(!discard())return;Path path=choose(false,"Publisher / drawing template","sspub","pub","pptx","pptm","odg");if(path==null)return;
+        if(!discard())return;Path path=sublimation()?choose(false,"Sublimation template","sspub"):chooseDesignFile();if(path==null)return;
 
         openTemplate(path);
 
@@ -1145,14 +1812,23 @@ final class BusinessCardsPanel extends JPanel {
 
         String[] openedHash={null};
 
-        Path converter=null;if(!path.toString().toLowerCase(Locale.ROOT).endsWith(".sspub")){converter=PublisherConverter.find();if(converter==null)converter=choose(false,"LibreOffice soffice executable","exe","com");if(converter==null)return;PublisherConverter.remember(converter);}final Path executable=converter;
+        boolean nativeTemplate=path.toString().toLowerCase(Locale.ROOT).endsWith(".sspub");
+        if(sublimation()&&!nativeTemplate)throw new java.io.IOException("Choose a saved Sublimation template (.sspub).");
+        Path converter=null;if(!nativeTemplate){converter=PublisherConverter.find();if(converter==null)converter=choose(false,"LibreOffice soffice executable","exe","com");if(converter==null)return;PublisherConverter.remember(converter);}final Path executable=converter;
 
-        run("Opening template…",() -> {if(Files.size(path)>(banners?PublicationLargeFiles.MAX_BYTES:PublicationFiles.MAX_BYTES))throw new java.io.IOException(banners?"Template exceeds 5 GiB.":"Template exceeds 48 MB.");String before=BadgeTemplateLibrary.fingerprint(path);Publication p=readTemplate(path,executable,labels,banners);if(!before.equals(BadgeTemplateLibrary.fingerprint(path)))throw new java.io.IOException("Template changed while opening; refresh and reopen it.");openedHash[0]=before;
+        run("Opening template…",() -> {if(Files.size(path)>(largeTemplate()?PublicationLargeFiles.MAX_BYTES:PublicationFiles.MAX_BYTES))throw new java.io.IOException(largeTemplate()?"Template exceeds 5 GiB.":"Template exceeds 48 MB.");String before=BadgeTemplateLibrary.fingerprint(path);Publication p=readTemplate(path,executable,labels,largeTemplate());if(!before.equals(BadgeTemplateLibrary.fingerprint(path)))throw new java.io.IOException("Template changed while opening; refresh and reopen it.");openedHash[0]=before;
 
+            if(sublimation()&&p.sublimationBleed==null)throw new java.io.IOException("Choose a saved Sublimation template.");
+            if(!sublimation()&&p.sublimationBleed!=null)throw new java.io.IOException("Open this template in the Sublimation workspace.");
+
+            if(designSpace){
+                if(!nativeTemplate)preserveConvertedArtwork(p);
+                return p;
+            }
             var fileIdentity=publishing.StudioDriveIdentity.fromFile(path);
             if(fileIdentity!=null)p.smartDrive=fileIdentity;
             else if(identity!=null)p.smartDrive=identity;
-            if(p.pages.stream().anyMatch(pg -> pg.reference))throw new java.io.IOException("Choose printable pages; remove reference pages in Publisher first.");return p;},p -> {currentSharedFile=shared!=null&&shared.contains(path)?path:null;currentSharedHash=currentSharedFile==null?"":openedHash[0];currentLocalFile=currentSharedFile==null&&path.toString().toLowerCase(Locale.ROOT).endsWith(".sspub")?path:null;currentLocalHash=currentLocalFile==null?"":openedHash[0];document=p;document.displayUnit="IN";pageIndex=0;refreshPages();restoreSheetSize(p.print);pageMode.setSelectedIndex(p.print.mixPages?1:0);loadRows(p.mergeColumns,p.mergeRows);excel=null;source.setText("Built-in table");configureDesign();resetHistory();changed();dirty=false;if(path.toString().toLowerCase(Locale.ROOT).endsWith(".pub"))JOptionPane.showMessageDialog(this,"Publisher objects and text fields were imported separately.\nReview fonts, colours, rotated text and every page against the original before printing.","Publisher import",JOptionPane.INFORMATION_MESSAGE);});
+            if(p.pages.stream().anyMatch(pg -> pg.reference))throw new java.io.IOException("Choose printable pages; remove reference pages in Publisher first.");return p;},p -> {if(designSpace){boolean job=p.designSpaceOutput!=null;applyDesignSpaceJob(p,null,job?path:null,job?openedHash[0]:"");return;}currentSharedFile=shared!=null&&shared.contains(path)?path:null;currentSharedHash=currentSharedFile==null?"":openedHash[0];currentLocalFile=currentSharedFile==null&&path.toString().toLowerCase(Locale.ROOT).endsWith(".sspub")?path:null;currentLocalHash=currentLocalFile==null?"":openedHash[0];document=p;if(!sublimation())document.displayUnit="IN";pageIndex=sublimation()?SublimationItemTemplates.resumePage(p):0;refreshPages();restoreSheetSize(p.print);pageMode.setSelectedIndex(p.print.mixPages?1:0);loadRows(p.mergeColumns,p.mergeRows);excel=null;source.setText("Built-in table");configureDesign();resetHistory();changed();dirty=false;if(sublimation())firePropertyChange("sublimationDocument",false,true);if(path.toString().toLowerCase(Locale.ROOT).endsWith(".pub"))JOptionPane.showMessageDialog(this,"Publisher objects and text fields were imported separately.\nReview fonts, colours, rotated text and every page against the original before printing.","Publisher import",JOptionPane.INFORMATION_MESSAGE);});
 
     }
 
@@ -1163,12 +1839,32 @@ final class BusinessCardsPanel extends JPanel {
             double[] size=BusinessCardPaper.size(candidate,1,1);
             if(Math.abs(size[0]-settings.width)<.01&&Math.abs(size[1]-settings.height)<.01){selected=candidate;break;}
         }
+        // Older sublimation templates inherited A4 from SheetLayout. Use the same
+        // stock for packing, preview and the printer dialog, leaving artwork intact.
+        if (sublimation() && "A4".equals(selected)) {
+            selected = "Letter";
+            customWidth.setValue(8.5);
+            customHeight.setValue(11.0);
+        }
         paper.setSelectedItem(selected);
         leftMargin.setValue(settings.left/25.4);rightMargin.setValue(settings.right/25.4);
         topMargin.setValue(settings.top/25.4);bottomMargin.setValue(settings.bottom/25.4);gap.setValue(settings.gapX/25.4);verticalGap.setValue(settings.gapY/25.4);
         copies.setValue(Math.max(1,settings.quantity));rotate.setSelected(settings.rotate);marks.setSelected(settings.cropMarks);
         pageMode.setSelectedIndex(settings.mixPages?1:0);
         if(numberingControls!=null)numberingControls.restore(settings);
+    }
+
+    private void checkOutput(){
+        try {
+            if (working) return;
+            if (cutProduction != null && cutProduction.enabled.isSelected()) { cutProduction.open(); return; }
+            Publication job = banners ? output() : printOutput();
+            if (banners) {
+                PrintCheck.review(this, null, () -> bannerReport(job, BannerImageResolution.belowTarget(job)));
+            } else {
+                showPrintPreview(job, false);
+            }
+        } catch (Exception ex) { error(ex); }
     }
 
     void previewPrintSetup(){
@@ -1178,10 +1874,17 @@ final class BusinessCardsPanel extends JPanel {
     private boolean showPrintPreview(Publication p){return showPrintPreview(p,true);}
 
     private boolean showPrintPreview(Publication p,boolean printing){
+        return showPrintPreview(p, printing, null, null);
+    }
 
-        int count=new PublicationRenderer(p).sheets();
+    private boolean showPrintPreview(Publication p, boolean printing, PublicationPrinting.LastTransfer last,
+                                     JCheckBox centerLast) {
 
-        JDialog dialog=new JDialog(SwingUtilities.getWindowAncestor(this),(billBooks?"Bill books":labels?"Labels":"Business cards")+" — "+(printing?"full sheet preview":"sheet preview"),Dialog.ModalityType.APPLICATION_MODAL);
+        DesignSpaceOutput designOutput=designSpace?new DesignSpaceOutput(p,2048):null;
+        int count=designSpace?designOutput.count():new PublicationRenderer(p).sheets();
+
+        String title=designSpace?DESIGN_SPACE:invitations||sublimation()?workspaceName():billBooks?"Bill books":labels?"Labels":"Business cards";
+        JDialog dialog=new JDialog(SwingUtilities.getWindowAncestor(this),title+" — "+(printing?"full sheet preview":"sheet preview"),Dialog.ModalityType.APPLICATION_MODAL);
 
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);dialog.setLayout(new BorderLayout(8,8));
 
@@ -1189,27 +1892,61 @@ final class BusinessCardsPanel extends JPanel {
 
         JLabel details=new JLabel(String.format(Locale.ROOT,"%.2f × %.2f inches • %d sheets • %s",p.print.width/25.4,p.print.height/25.4,count,p.print.duplex?"Front + back ("+(PublicationPrintOptions.sides(p)==javax.print.attribute.standard.Sides.TWO_SIDED_SHORT_EDGE?"short":"long")+" edge)":p.print.mixPages?"Mixed pages • single-sided":"Separate pages • single-sided"));
 
+        if(designSpace)details.setText(PrintCheck.size(designOutput.width(),designOutput.height())+" • "+count+" output pages");
         JPanel top=DeckersSwing.panel();top.setLayout(new FlowLayout(FlowLayout.LEFT));top.add(details);top.add(new JLabel("Sheet"));
+        if (sublimation()) details.setText(details.getText() + (p.mirrorTransfer ? " • Mirrored transfer" : " • Right-reading transfer"));
 
         JSpinner number=new JSpinner(new SpinnerNumberModel(Math.max(1,Math.min(count,(int)sheet.getValue())),1,count,1));top.add(number);dialog.add(top,BorderLayout.NORTH);
 
         JPanel actions=DeckersSwing.panel();actions.setLayout(new FlowLayout(FlowLayout.RIGHT));JLabel note=new JLabel("Rendering…");actions.add(note);
 
-        JButton cancel=new JButton(printing?"Cancel":"Close"),print=new JButton("Continue to printer…");DeckersSwing.styleUtilityButton(cancel,DeckersPalette.PURPLE);DeckersSwing.styleUtilityButton(print,DeckersPalette.PURPLE);actions.add(cancel);if(printing)actions.add(print);dialog.add(actions,BorderLayout.SOUTH);
+        JButton cancel=new JButton(printing?"Cancel":"Close"),print=new JButton("Continue to printer…");DeckersSwing.styleUtilityButton(cancel,DeckersPalette.PURPLE);DeckersSwing.styleUtilityButton(print,DeckersPalette.PURPLE);actions.add(cancel);if(printing)actions.add(print);
 
         boolean[] accepted={false};int[] generation={0};
+        boolean[] ready={false}, hasPreview={false};
+        JTextArea findings = new JTextArea("Checking output…", 6, 48);
+        findings.setEditable(false);findings.setLineWrap(true);findings.setWrapStyleWord(true);
+        findings.getAccessibleContext().setAccessibleName("Print Check results");
+        var reviewPanel = DeckersSwing.panel();reviewPanel.setLayout(new BorderLayout());
+        if (last != null) reviewPanel.add(centerLast, BorderLayout.NORTH);
+        var checkResults = new JScrollPane(findings);
+        checkResults.setBorder(BorderFactory.createTitledBorder("Print Check"));
+        reviewPanel.add(checkResults,BorderLayout.CENTER);reviewPanel.add(actions,BorderLayout.SOUTH);
+        dialog.add(reviewPanel,BorderLayout.SOUTH);
+        var check = new SwingWorker<PrintCheck.Report,Void>() {
+            @Override protected PrintCheck.Report doInBackground() throws Exception { return designSpace?designOutput.check():PrintCheck.publication(p); }
+            @Override protected void done() {
+                if (!dialog.isDisplayable()) return;
+                try {
+                    var report = get();
+                    findings.setText(PrintCheck.summary(report));findings.setCaretPosition(0);
+                    ready[0]=true;print.setEnabled(hasPreview[0]);
+                } catch (Exception ex) {
+                    Throwable cause=ex.getCause()==null?ex:ex.getCause();
+                    findings.setText("Output blocked\n\n"+cause.getMessage());
+                }
+            }
+        };
 
-        Runnable render=()->{int current=++generation[0],index=(int)number.getValue()-1;print.setEnabled(false);fullSheet.setImage(null);note.setText("Rendering sheet "+(index+1)+"…");
+        Runnable render=()->{int current=++generation[0],index=(int)number.getValue()-1;hasPreview[0]=false;print.setEnabled(false);fullSheet.setImage(null);note.setText("Rendering sheet "+(index+1)+"…");
+            boolean centered = last != null && index == last.index() && centerLast.isSelected();
 
             new SwingWorker<java.awt.image.BufferedImage,Void>(){
 
-                protected java.awt.image.BufferedImage doInBackground(){return new PublicationRenderer(p).raster(index,96);}
+                protected java.awt.image.BufferedImage doInBackground(){
+                    if (centered) return new PublicationRenderer(last.centered()).raster(0,96);
+                    return designSpace?new DesignSpaceOutput(p,2048).preview(index):new PublicationRenderer(p).raster(index,96);
+                }
 
-                protected void done(){if(current!=generation[0]||!dialog.isDisplayable())return;try{fullSheet.setImage(get());note.setText("Sheet "+(index+1)+" of "+count);print.setEnabled(true);}catch(Exception ex){Throwable cause=ex.getCause()==null?ex:ex.getCause();note.setText("Unable to render: "+cause.getMessage());note.setToolTipText(cause.getMessage());}}
+                protected void done(){if(current!=generation[0]||!dialog.isDisplayable())return;try{fullSheet.setImage(get());note.setText("Sheet "+(index+1)+" of "+count);hasPreview[0]=true;print.setEnabled(ready[0]);}catch(Exception ex){Throwable cause=ex.getCause()==null?ex:ex.getCause();note.setText("Unable to render: "+cause.getMessage());note.setToolTipText(cause.getMessage());}}
 
             }.execute();};
 
         number.addChangeListener(e->render.run());cancel.addActionListener(e->dialog.dispose());print.addActionListener(e->{accepted[0]=true;dialog.dispose();});
+        if (last != null) centerLast.addActionListener(e -> {
+            if ((int) number.getValue() == count) render.run();
+            else number.setValue(count);
+        });
 
         Rectangle usable=GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         Window owner=SwingUtilities.getWindowAncestor(this);
@@ -1218,40 +1955,46 @@ final class BusinessCardsPanel extends JPanel {
         dialog.setSize(width,height);dialog.setMinimumSize(new Dimension(Math.min(560,width),Math.min(440,height)));
         StudioVisuals.styleTree(dialog.getContentPane());dialog.getRootPane().registerKeyboardAction(e->dialog.dispose(),KeyStroke.getKeyStroke("ESCAPE"),JComponent.WHEN_IN_FOCUSED_WINDOW);
         dialog.setLocationRelativeTo(this);dialog.setLocation(Math.max(usable.x,Math.min(dialog.getX(),usable.x+usable.width-width)),Math.max(usable.y,Math.min(dialog.getY(),usable.y+usable.height-height)));
-        dialog.addNotify();render.run();dialog.setVisible(true);generation[0]++;return accepted[0];
+        dialog.addNotify();check.execute();render.run();dialog.setVisible(true);check.cancel(true);generation[0]++;return accepted[0];
 
     }
 
     private void installFileView(StudioWorkspaceShell shell){
         fileView=shell.installFile(new StudioFileView.Actions(){
-            public StudioFileView.Info info(){return new StudioFileView.Info(billBooks?"Bill Books":banners?"Banners":labels?"Labels":"Business Cards",currentLocalFile==null?document.title:currentLocalFile.getFileName().toString().replaceFirst("(?i)\\.sspub$",""),".sspub",currentSharedFile!=null?"Shared template library":currentLocalFile!=null?currentLocalFile.getParent().toString():"Unsaved draft",sizeDescription(document),document.pages.size(),dirty,working||productionBusy(),shared!=null&&sharedActive&&shared.online,currentSharedFile!=null||currentLocalFile!=null,currentLocalFile);}
+            public StudioFileView.Info info(){return new StudioFileView.Info(designSpace||invitations||sublimation()?workspaceName():billBooks?"Bill Books":banners?StudioWorkspaceChooser.LARGE_FORMAT_PRINTING:labels?"Labels":"Business Cards",currentLocalFile==null?document.title:currentLocalFile.getFileName().toString().replaceFirst("(?i)\\.sspub$",""),".sspub",currentJob!=null?"Shared jobs · "+currentJob.storeName():currentSharedFile!=null?"Shared template library":currentLocalFile!=null?currentLocalFile.getParent().toString():"Unsaved draft",sizeDescription(document),document.pages.size(),dirty,working||productionBusy(),sharedSaveAvailable(),currentJob!=null||currentSharedFile!=null||currentLocalFile!=null,currentLocalFile);}
             public void create(){Publication before=document;boolean changed=dirty;dirty=false;newCard();if(document==before)dirty=changed;shell.ribbon().select("Home");}
-            public void open(Path path)throws Exception{Publication before=document;boolean changed=dirty;dirty=false;try{if(path==null)chooseTemplate();else openTemplate(path);}finally{if(document==before)dirty=changed;}shell.ribbon().select("Home");}
+            public void open(Path path)throws Exception{Publication before=document;boolean changed=dirty;dirty=false;try{if(path!=null)openTemplate(path);else if(sublimation()||designSpace)openTemplate();else chooseTemplate();}finally{if(document==before)dirty=changed;}shell.ribbon().select("Home");}
             public void save()throws Exception{saveChanges();}
             public void saveAs(String name,Path folder,boolean store)throws Exception{saveAsFile(name,folder,store);}
             public void rename(String name)throws Exception{renameFile(name);}
             public void importArtwork()throws Exception{artwork();}
-            public String[] exportFormats(){return new String[]{"PDF document (.pdf)","Portable template (.sspub)"};}
+            public String[] exportFormats(){return new String[]{"PDF document (.pdf)",designSpace?"Portable job (.sspub)":"Portable template (.sspub)"};}
             public void export(String format)throws Exception{if(format.startsWith("PDF"))exportPdf();else saveTemplate();}
             public void print()throws Exception{printCards();}
             public void printSetup(){shell.ribbon().select("Print Setup");}
-            public void close(){dirty=false;resetFields();document=new Publication();pageIndex=0;refreshPages();configureDesign();resetHistory();firePropertyChange("closeWorkspace",false,true);}
+            public void close(){dirty=false;if(designSpace)resetDesignSpace();else if(invitations)resetInvitations();else{resetFields();document=new Publication();pageIndex=0;refreshPages();configureDesign();resetHistory();}firePropertyChange("closeWorkspace",false,true);}
         });
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke("control shift S"),"saveAsFile");getActionMap().put("saveAsFile",new AbstractAction(){public void actionPerformed(java.awt.event.ActionEvent e){shell.ribbon().select("File");fileView.show("save-as");}});
     }
     void saveAsFile(String name,Path folder,boolean store)throws Exception{
         if(working)throw new IllegalStateException("Wait for the current operation.");Publication next=output();next.title=StudioFileNames.clean(name,".sspub");next.smartDrive=null;
+        if(store&&designSpace){saveDesignSpaceJob(next,null);return;}
+        if(store&&sublimation()&&sharedActive&&shared!=null&&shared.smartDrive){saveSublimationToSmartDrive(next);return;}
         if(store){if(shared==null||!sharedActive||!shared.online)throw new java.io.IOException("Reconnect to save shared templates.");shared.requireUniqueName(next.title,null);var active=shared;long generation=sharedGeneration;run("Saving new shared copy…",()->active.save(next,null,"",()->sharedActive&&generation==sharedGeneration),saved->{currentSharedFile=saved.file();currentSharedHash=saved.sha256();currentLocalFile=null;document.title=next.title;savedState(next);status.setText("Saved new shared copy.");});}
         else{Path target=StudioFileNames.target(folder,name,".sspub");if(currentLocalFile!=null&&target.equals(currentLocalFile.toAbsolutePath().normalize()))throw new java.io.IOException("Choose a different name for the new copy.");String expected=StudioDocumentSave.observe(target);if(Files.exists(target)&&JOptionPane.showConfirmDialog(this,"Replace "+target.getFileName()+"?","Save As",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;saveLocal(next,target,expected);}
     }
     void renameFile(String name)throws Exception{
         if(working)throw new IllegalStateException("Wait for the current operation.");String clean=StudioFileNames.clean(name,".sspub");
+        if(currentJob!=null){Publication next=output();next.title=clean;saveDesignSpaceJob(next,currentJob);return;}
+        if (serverItemOpen()) throw new java.io.IOException("Product designs use the product name. Use Save As to make a named copy.");
         if(currentSharedFile!=null){shared.requireUniqueName(clean,currentSharedFile);Publication next=PublicationFiles.read(Files.readAllBytes(currentSharedFile));next.title=clean;saveShared(next);return;}
         Path source=currentLocalFile;String expected=currentLocalHash;
+        if (sublimation() && SublimationItemTemplates.manages(source))
+            throw new java.io.IOException("Item templates use a fixed file name. Use Save As to export a copy.");
         if(source==null)throw new java.io.IOException("Save this draft with Save As before renaming it.");
         run("Renaming template…",()->{
-            Publication saved=banners?PublicationLargeFiles.read(source,PublicationLargeFiles.cache()):PublicationFiles.read(Files.readAllBytes(source));saved.title=clean;
-            Path target=StudioFileNames.renameWithContent(source,clean,".sspub",expected,path->writeTemplate(path,saved,null,banners));
+            Publication saved=largeTemplate()?PublicationLargeFiles.read(source,PublicationLargeFiles.cache()):PublicationFiles.read(Files.readAllBytes(source));saved.title=clean;
+            Path target=StudioFileNames.renameWithContent(source,clean,".sspub",expected,path->writeTemplate(path,saved,null,largeTemplate()));
             return new LocalRename(target,BadgeTemplateLibrary.fingerprint(target),saved);
         },result->{currentLocalFile=result.file();currentLocalHash=result.hash();document.title=clean;recordHistory();savedState(result.saved());status.setText("Renamed template: "+clean);});
     }
@@ -1259,22 +2002,58 @@ final class BusinessCardsPanel extends JPanel {
     private record LocalRename(Path file,String hash,Publication saved){}
     void saveChanges()throws Exception{
         if(working)throw new IllegalStateException("Wait for the current operation.");
+        if(designSpace&&(currentJob!=null||currentLocalFile==null)){
+            if(currentJob!=null)saveDesignSpaceJob(output(),currentJob);
+            else if(sharedActive)saveToLibrary();else saveTemplate();
+            return;
+        }
+        if(serverItemOpen()){saveServerItem(output(), () -> {});return;}
         if(currentSharedFile!=null){saveShared(output());return;}
-        if(currentLocalFile==null){saveToLibrary();return;}
+        if(currentLocalFile==null){if(sublimation()&&!sharedActive)saveTemplate();else saveToLibrary();return;}
         Publication p=output();Path target=currentLocalFile;String expected=currentLocalHash;
         saveLocal(p,target,expected);
     }
 
     private void savedState(Publication snapshot){
-        try{dirty=!sameDesign(output(),snapshot);}catch(Exception ex){dirty=true;}
+        try {
+            Publication current = output();
+            if (sublimation()) current.sublimationResumePage = snapshot.sublimationResumePage;
+            dirty = !sameDesign(current, snapshot);
+        } catch (Exception ex) { dirty = true; }
+    }
+
+    private record SmartDriveSave(Path path,String hash,Publication snapshot){}
+
+    private void saveSublimationToSmartDrive(Publication draft){
+        run("Saving Sublimation template to SmartDrive…",()->{
+            var destination=SmartDriveTemplatePicker.sublimationDestination(LanApiClient.studioDriveCatalog("SUBLIMATION"));
+            Path target=StudioFileNames.target(destination.folder(),draft.title,".sspub");
+            Files.createDirectories(target.getParent());
+            Publication next=draft.copy();
+            next.smartDrive=new publishing.StudioDriveIdentity(UUID.randomUUID().toString(),destination.store(),"SUBLIMATION");
+            return new SmartDriveSave(target,writeTemplate(target,next,"",true),next);
+        },saved->{
+            currentLocalFile=saved.path();currentLocalHash=saved.hash();currentSharedFile=null;currentSharedHash="";
+            document.title=saved.snapshot().title;document.smartDrive=saved.snapshot().smartDrive;
+            savedState(saved.snapshot());status.setText("Saved to SmartDrive: "+saved.path().getFileName());
+        });
+    }
+
+    private boolean sharedSaveAvailable(){
+        if(designSpace)return shared!=null&&sharedActive;
+        return shared!=null&&sharedActive&&(shared.online||(sublimation()&&shared.smartDrive));
     }
 
     private void saveLocal(Publication p,Path target,String expected)throws Exception{
         String revision=expected==null?StudioDocumentSave.observe(target):expected;
         if(currentLocalFile==null||!target.toAbsolutePath().normalize().equals(currentLocalFile.toAbsolutePath().normalize()))
-            p.smartDrive=banners||vinylWorkspace?null:publishing.StudioDriveIdentity.forNewFile(target,billBooks?"BILL_BOOKS":labels?"LABELS":"BUSINESS_CARDS");
+            p.smartDrive=designSpace||invitations||sublimation()||banners||vinylWorkspace?null:publishing.StudioDriveIdentity.forNewFile(target,billBooks?"BILL_BOOKS":labels?"LABELS":"BUSINESS_CARDS");
         Publication snapshot=p.copy();p.template=true;
-        run("Saving template…",()->writeTemplate(target,p,revision,banners),hash->{currentLocalFile=target;currentLocalHash=hash;currentSharedFile=null;currentSharedHash="";document.title=p.title;document.smartDrive=p.smartDrive;savedState(snapshot);status.setText("Saved: "+target.getFileName()+" • Fields and records saved with this template.");});
+        run("Saving template…",()->{
+            if(invitations&&PublicationTemplateLibrary.invitationsFolder().equals(target.getParent()))
+                Files.createDirectories(target.getParent());
+            return writeTemplate(target,p,revision,largeTemplate());
+        },hash->{currentJob=null;currentLocalFile=target;currentLocalHash=hash;currentSharedFile=null;currentSharedHash="";document.title=p.title;document.smartDrive=p.smartDrive;savedState(snapshot);status.setText("Saved: "+target.getFileName()+(sublimation()?" • "+p.pages.size()+" design pages":" • Fields and records saved with this template."));});
     }
 
     static String writeTemplate(Path target,Publication p,String expected)throws Exception{
@@ -1293,11 +2072,31 @@ final class BusinessCardsPanel extends JPanel {
         run("Saving template on the store server…",()->active.save(p,current,expected,()->sharedActive&&generation==sharedGeneration),saved->{currentSharedFile=saved.file();currentSharedHash=saved.sha256();currentLocalFile=null;currentLocalHash="";document.title=p.title;snapshot.title=p.title;savedState(snapshot);sharedLibraryStatus.setText(active.status);status.setText("Saved on server. Other computers refresh automatically; OneDrive backup is queued.");});
     }
 
+    private void savePortableDesignSpaceJob(Publication job)throws Exception{
+        Path file=choose(true,"Save portable job (.sspub)","sspub");
+        if(file==null)return;
+        if(currentJob==null)saveLocal(job,file,null);
+        else{
+            String revision=StudioDocumentSave.observe(file);
+            run("Saving portable job…",()->writeTemplate(file,job,revision,true),
+                    ignored->status.setText("Saved portable copy "+file.getFileName()));
+        }
+    }
+
     private void saveTemplate()throws Exception{
+        if(designSpace){
+            savePortableDesignSpaceJob(output());
+            return;
+        }
         Publication p=output();JFileChooser chooser=new JFileChooser();chooser.setDialogTitle("Publisher template");
         Path driveRoot=shared!=null&&shared.smartDrive?SmartDriveTemplatePicker.suggestedRoot():null;
         if(driveRoot!=null)chooser.setCurrentDirectory(driveRoot.toFile());
         chooser.setFileFilter(new FileNameExtensionFilter("Publisher template","sspub"));
+        if(sublimation()){
+            chooser.setDialogTitle("Save sublimation template");
+            chooser.setFileFilter(new FileNameExtensionFilter("Sublimation template","sspub"));
+            chooser.setSelectedFile(new java.io.File(p.title+".sspub"));
+        }
         if(chooser.showSaveDialog(this)!=JFileChooser.APPROVE_OPTION)return;
         Path path=chooser.getSelectedFile().toPath();if(!path.toString().toLowerCase(Locale.ROOT).endsWith(".sspub"))path=Path.of(path+".sspub");
         String expected=StudioDocumentSave.observe(path);
@@ -1306,6 +2105,23 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     private void saveToLibrary()throws Exception{
+        if(designSpace){
+            if(!sharedSaveAvailable())throw new java.io.IOException("Connect and sign in to save a shared job, or save a portable job file.");
+            String name=JOptionPane.showInputDialog(this,"Name for the new shared job",document.title);
+            if(name!=null)saveAsFile(name,null,true);
+            return;
+        }
+        if (sublimation() && (currentSharedFile != null || (SublimationItemTemplates.manages(currentLocalFile) && document.smartDrive != null))) {
+            saveChanges();
+            return;
+        }
+        if(sublimation()){
+            if(working)throw new IllegalStateException("Wait for the current operation.");
+            if(!sharedSaveAvailable())throw new java.io.IOException("Connect to the shared library before saving a shared Sublimation template.");
+            String name=JOptionPane.showInputDialog(this,"Name for the shared template",document.title);
+            if(name!=null)saveAsFile(name,null,true);
+            return;
+        }
         if(shared!=null&&shared.smartDrive){saveTemplate();return;}
 
         Publication p=output();String name=JOptionPane.showInputDialog(this,"Template name",p.title);if(name==null)return;name=name.strip();if(name.isBlank()||name.length()>120||name.matches(".*[<>:\"/\\\\|?*].*"))throw new IllegalArgumentException("Use a template name without path characters.");
@@ -1318,7 +2134,7 @@ final class BusinessCardsPanel extends JPanel {
 
         }
 
-        Path target=(billBooks?BillBookDocuments.folder():banners?BannerDocuments.folder():PublicationTemplateLibrary.folder(labels)).resolve(name+".sspub");String expected=StudioDocumentSave.observe(target);if(Files.exists(target)&&JOptionPane.showConfirmDialog(this,"Replace the existing library template?","Save template",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
+        Path target=(invitations?PublicationTemplateLibrary.invitationsFolder():billBooks?BillBookDocuments.folder():banners?BannerDocuments.folder():PublicationTemplateLibrary.folder(labels)).resolve(name+".sspub");String expected=StudioDocumentSave.observe(target);if(Files.exists(target)&&JOptionPane.showConfirmDialog(this,"Replace the existing library template?","Save template",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
 
         document.title=name;p.title=name;saveLocal(p,target,expected);
 
@@ -1326,8 +2142,35 @@ final class BusinessCardsPanel extends JPanel {
 
     private void artwork()throws Exception{
         int source=StudioPhotoPicker.source(this);
-        if(source==0){Path path=choose(false,"Image","png","jpg","jpeg");if(path!=null)loadImageLayer(()->banners?StudioImageFile.loadArtwork(path):StudioImageFile.load(path));}
-        else if(source==1){var photo=StudioPhotoPicker.queued(this);if(photo!=null){var bytes=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(photo.image(),"png",bytes);insertImageLayer(new StudioImageFile.Loaded(bytes.toByteArray(),photo.image(),photo.name()));}}
+        if(source==0){Path path=choose(false,"Image","png","jpg","jpeg");if(path!=null)loadImageLayer(()->banners||designSpace?StudioImageFile.loadArtwork(path):StudioImageFile.load(path));}
+        else if(source==1){
+            var photos=StudioPhotoPicker.queued(this,true);
+            if(photos.isEmpty())return;
+            if(working)throw new IllegalStateException("Wait for the current operation.");
+            commit();
+            Publication target=document;
+            Publication original=target.copy();
+            Publication next=original.copy();
+            int targetPage=pageIndex;
+            int first=next.pages.get(targetPage).objects.size();
+            boolean encoded=largeTemplate();
+            run("Adding photos…",()->{
+                var images=photos.stream().map(photo->new StudioImageFile.Loaded(photo.bytes(),photo.image(),photo.name())).toList();
+                placeImageLayers(next,targetPage,images,encoded);
+                return next;
+            },result->{
+                commit();
+                if(document!=target||pageIndex!=targetPage||design.gestureActive()||!sameDesign(original,document)){
+                    status.setText("The design changed while adding photos. Select the photos again to insert them.");
+                    return;
+                }
+                applyImageLayers(result,first);
+                if(banners&&photos.size()==1){
+                    var image=photos.get(0).image();
+                    showInsertedResolution(first,image.getWidth(),image.getHeight());
+                }else status.setText(photos.size()==1?"Photo inserted.":photos.size()+" photos inserted.");
+            });
+        }
     }
 
     private void insertPhotoPlaceholder(){
@@ -1430,7 +2273,7 @@ final class BusinessCardsPanel extends JPanel {
         }else throw new IllegalArgumentException("Copy layers, text, or an image first.");
         changed();layerTable.setRowSelectionInterval(first,currentPage().objects.size()-1);design.requestFocusInWindow();
     }catch(Exception ex){error(ex);}}
-    private void pasteImageLayer(){try{if(working)throw new IllegalStateException("Wait for the current operation.");loadImageLayer(CanvasImageInsert.clipboard(banners));}catch(Exception ex){error(ex);}}
+    private void pasteImageLayer(){try{if(working)throw new IllegalStateException("Wait for the current operation.");loadImageLayer(CanvasImageInsert.clipboard(banners||designSpace));}catch(Exception ex){error(ex);}}
 
     private void loadImageLayer(java.util.concurrent.Callable<StudioImageFile.Loaded> loader){
 
@@ -1441,18 +2284,42 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     void insertImageLayer(StudioImageFile.Loaded image)throws Exception{
+        commit();
+        Publication next=document.copy();
+        int first=next.pages.get(pageIndex).objects.size();
+        placeImageLayers(next,pageIndex,List.of(image),largeTemplate());
+        applyImageLayers(next,first);
+        if(banners)showInsertedResolution(first,image.sourceWidth(),image.sourceHeight());
+    }
 
-        commit();Publication next=document.copy();double[] size=CanvasImageInsert.fit(image.sourceWidth(),image.sourceHeight(),next.width,next.height);
+    private void showInsertedResolution(int row,int width,int height){
+        var placed=currentPage().objects.get(row);
+        double ppi=Math.min(width*25.4/placed.width,height*25.4/placed.height);
+        status.setText(String.format(java.util.Locale.ROOT,"Image inserted • %d × %d px • %.1f PPI at placed size",width,height,ppi));
+    }
 
-        if(banners)PublicationImport.addEncodedImage(next,next.pages.get(pageIndex),image.bytes(),(next.width-size[0])/2,(next.height-size[1])/2,size[0],size[1]);else PublicationImport.addImage(next,next.pages.get(pageIndex),image.image(),(next.width-size[0])/2,(next.height-size[1])/2,size[0],size[1]);next.validate();document=next;changed();
-
-        int row=currentPage().objects.size()-1;layerTable.setRowSelectionInterval(row,row);design.requestFocusInWindow();
-        if (banners) {
-            double ppi = Math.min(image.sourceWidth() * 25.4 / size[0], image.sourceHeight() * 25.4 / size[1]);
-            status.setText(String.format(java.util.Locale.ROOT, "Image inserted • %d × %d px • %.1f PPI at placed size",
-                    image.sourceWidth(), image.sourceHeight(), ppi));
+    static void placeImageLayers(Publication next,int pageIndex,List<StudioImageFile.Loaded> images,boolean encoded)throws java.io.IOException{
+        if(images.isEmpty())return;
+        var page=next.pages.get(pageIndex);
+        int columns=(int)Math.ceil(Math.sqrt(images.size()));
+        int rows=(images.size()+columns-1)/columns;
+        double cellWidth=next.width/columns,cellHeight=next.height/rows;
+        for(int index=0;index<images.size();index++){
+            var image=images.get(index);
+            var size=CanvasImageInsert.fit(image.sourceWidth(),image.sourceHeight(),cellWidth,cellHeight);
+            double x=(index%columns)*cellWidth+(cellWidth-size[0])/2;
+            double y=(index/columns)*cellHeight+(cellHeight-size[1])/2;
+            if(encoded&&image.bytes()!=null)PublicationImport.addEncodedImage(next,page,image.bytes(),x,y,size[0],size[1]);
+            else PublicationImport.addImage(next,page,image.image(),x,y,size[0],size[1]);
         }
+        next.validate();
+    }
 
+    private void applyImageLayers(Publication next,int first){
+        document=next;
+        int[] inserted=java.util.stream.IntStream.range(first,currentPage().objects.size()).toArray();
+        changed(inserted);
+        design.requestFocusInWindow();
     }
 
     void receiveArtwork(StudioImageFile.Loaded image)throws Exception{
@@ -1505,17 +2372,22 @@ final class BusinessCardsPanel extends JPanel {
 
 
     void clearFileHistory(){if(fileView!=null)fileView.clearRecent();}
-    void resetFields(){closeProduction();sessionGeneration++;currentLocalFile=null;currentLocalHash="";currentSharedFile=null;currentSharedHash="";records.setDataVector(new Object[0][0],new String[0]);excel=null;worksheet=null;source.setText("Built-in table");source.setToolTipText(null);document.mergeRows.clear();document.mergeColumns.clear();sheetImage.setImage(null);design.repaint();}
+    void resetFields(){closeProduction();sessionGeneration++;serverItem=null;currentLocalFile=null;currentLocalHash="";currentSharedFile=null;currentSharedHash="";records.setDataVector(new Object[0][0],new String[0]);excel=null;worksheet=null;source.setText("Built-in table");source.setToolTipText(null);document.mergeRows.clear();document.mergeColumns.clear();sheetImage.setImage(null);design.repaint();}
 
-    boolean discard(){return !productionBusy() && !working && (!dirty || JOptionPane.showConfirmDialog(this,"Discard unsaved "+(billBooks?"bill-book":banners?"banner":labels?"label":"business-card")+" changes and merge records?",billBooks?"Bill Books":banners?"Banners":labels?"Labels":"Business Cards",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION);}
+    boolean discard(){return !productionBusy() && !working && (!dirty || JOptionPane.showConfirmDialog(this,designSpace?"Discard unsaved job changes and merge records?":sublimation()?"Discard unsaved sublimation design changes?":"Discard unsaved "+(invitations?"invitation":billBooks?"bill-book":banners?"banner":labels?"label":"business-card")+" changes and merge records?",workspaceName(),JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION);}
 
     void printCards(){
+        if(designSpace){printDesignSpace();return;}
         if(cutProduction!=null&&cutProduction.enabled.isSelected()){cutProduction.open();return;}
         if(banners){printBanner();return;}
 
-        try{if(working)throw new IllegalStateException("Wait for the current operation.");Publication p=PublicationPrintOptions.choose(this,printOutput(),pageIndex);if(p==null)return;PublicationPreflight.requireMergeData(p);PublicationRenderer renderer=new PublicationRenderer(p);int count=renderer.sheets();
-
-            if(!showPrintPreview(p))return;
+        try{if(working)throw new IllegalStateException("Wait for the current operation.");Publication source=printOutput();
+            Publication p=sublimation() && (serverItemOpen() || SublimationItemTemplates.manages(currentLocalFile))
+                    ? PublicationPrintOptions.chooseCurrentPageFirst(this,source,pageIndex) : PublicationPrintOptions.choose(this,source,pageIndex);
+            if(p==null)return;
+            var last = PublicationPrinting.lastTransfer(p);
+            var centerLast = new JCheckBox("Center the single transfer on the last sheet");
+            if(!showPrintPreview(p, true, last, centerLast))return;
 
             PrinterJob job=PrinterJob.getPrinterJob();job.setJobName(p.title);PageFormat format=job.defaultPage();Paper stock=new Paper();double scale=72/25.4;
 
@@ -1537,15 +2409,103 @@ final class BusinessCardsPanel extends JPanel {
             PublicationPrinting.selectedPrinterQuality(job.getPrintService(),settings);
             PageFormat actual=job.getPageFormat(settings);
 
-            PublicationPrinting.requireFits(p,actual);
+            var media=PublicationPrinting.mediaCheck(p,actual);
+            if(!media.warnings().isEmpty()&&!PrintCheck.review(this,"Continue to printer…",()->media))return;
 
             var diagnostics=PublicationPrintDiagnostics.start(p,job.getPrintService(),settings,actual);
-            job.setPrintable(diagnostics.wrap(PublicationPrinting.printable(p)),actual);
+            job.setPrintable(diagnostics.wrap(PublicationPrinting.printable(p, centerLast.isSelected() ? last : null)),actual);
 
-            run(billBooks?"Sending bill books to printer…":"Sending business cards to printer…",() -> {try{job.print(settings);diagnostics.note("Job submitted");return true;}catch(Exception ex){diagnostics.note("Print failed: "+ex.getClass().getSimpleName());throw ex;}},ignored -> {status.setText("Print job sent • Diagnostics: "+diagnostics.path());status.setToolTipText(diagnostics.path().toString());});
+            afterSavingSublimationItem(() -> run(invitations?"Sending invitations to printer…":billBooks?"Sending bill books to printer…":sublimation()?"Sending sublimation design to printer…":"Sending business cards to printer…",() -> {try{job.print(settings);diagnostics.note("Job submitted");return true;}catch(Exception ex){diagnostics.note("Print failed: "+ex.getClass().getSimpleName());throw ex;}},ignored -> {status.setText("Print job sent • Diagnostics: "+diagnostics.path());status.setToolTipText(diagnostics.path().toString());}));
 
         }catch(Exception ex){error(ex);}
 
+    }
+
+    private void saveServerItem(Publication snapshot, Runnable afterSave) {
+        var library = shared;
+        var item = serverItem;
+        Path target = currentSharedFile;
+        String expected = currentSharedHash;
+        long generation = sharedGeneration;
+        run("Saving product designs to the shared library…", () -> {
+            if (library == null || !library.contains(target))
+                throw new java.io.IOException("Reconnect to the original store before saving.");
+            return library.saveSublimationItem(snapshot, item, expected,
+                    () -> sharedActive && generation == sharedGeneration);
+        }, saved -> {
+            currentSharedFile = saved.file();
+            currentSharedHash = saved.sha256();
+            savedState(snapshot);
+            status.setText("Saved to the shared Sublimation library • " + snapshot.pages.size() + " design pages");
+            afterSave.run();
+        });
+    }
+
+    private void afterSavingSublimationItem(Runnable outputJob) {
+        if (serverItemOpen()) {
+            saveServerItem(output(), outputJob);
+            return;
+        }
+        Path target = currentLocalFile;
+        if (!sublimation() || !SublimationItemTemplates.manages(target)) {
+            outputJob.run();
+            return;
+        }
+        Publication snapshot = output();
+        String expected = currentLocalHash;
+        run("Saving item template…", () -> writeTemplate(target, snapshot, expected, true), revision -> {
+            currentLocalHash = revision;
+            savedState(snapshot);
+            outputJob.run();
+        });
+    }
+
+    private void divideAndPrint() {
+        if (working) return;
+        try {
+            Publication design = output();
+            var choice = TiledPosterDialog.edit(this, design, pageIndex);
+            if (choice == null) return;
+            var pages = choice.options().pages();
+            run("Checking tiled artwork…", () -> BannerImageResolution.belowTarget(design, pages::contains),
+                    pictures -> outputTiles(design, choice, pictures));
+        } catch (Exception ex) {
+            error(ex);
+        }
+    }
+
+    private void outputTiles(Publication design, TiledPosterDialog.Selection choice,
+                             List<BannerImageResolution.Picture> pictures) {
+        status.setText("Tiled output cancelled.");
+        var pages = choice.options().pages();
+        String next = choice.pdf() ? "Continue to save…" : "Continue to printer setup…";
+        if (!PrintCheck.review(this, next, () -> bannerReport(design, pictures, pages.get(0), pages.get(pages.size() - 1))))
+            return;
+        var resolution = chooseBannerResolution(pictures);
+        if (resolution == BannerResolutionChoice.CANCEL) return;
+        try {
+            Path pdf = choice.pdf() ? choose(true, "Save tiled PDF", "pdf") : null;
+            if (choice.pdf() && pdf == null) return;
+            var job = choice.pdf() ? null : TiledPosterPrinting.setup(this, design, choice);
+            if (!choice.pdf() && (job == null || !TiledPosterDialog.confirmPrint(
+                    this, design, job.layout(), job.printer().getPrintService().getName()))) return;
+            var layout = job == null ? choice.estimate() : job.layout();
+            run(job == null ? "Writing tiled PDF…" : "Sending tiled sheets to printer…", () -> {
+                Publication artwork = resolution == BannerResolutionChoice.RESAMPLE
+                        ? BannerImageResolution.resample(design, pictures) : design;
+                try {
+                    if (job == null) TiledPosters.writePdf(artwork, layout, pdf);
+                    else job.submit(artwork);
+                    return layout.count;
+                } finally {
+                    BannerImageResolution.cleanup(design, artwork);
+                }
+            }, count -> status.setText(job == null
+                    ? "Saved " + pdf.getFileName() + " • " + count + " sheets • Print at Actual size / 100%."
+                    : "Sent " + count + " sheets to the printer at actual size."));
+        } catch (Exception ex) {
+            error(ex);
+        }
     }
 
     private void printBanner(){
@@ -1560,6 +2520,7 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     private void printCheckedBanner(Publication p, List<BannerImageResolution.Picture> pictures) {
+        if (!PrintCheck.review(this, "Continue to print setup…", () -> bannerReport(p, pictures))) return;
         BannerResolutionChoice choice = chooseBannerResolution(pictures);
         if (choice == BannerResolutionChoice.CANCEL) {
             status.setText("Banner print cancelled.");
@@ -1579,7 +2540,8 @@ final class BusinessCardsPanel extends JPanel {
             // can reset roll/custom media to the driver's default sheet size.
             PageFormat actual=BannerPrinting.selectedFormat(p,job,settings);
             BannerPrinting.requireSize(p,actual);
-            if(JOptionPane.showConfirmDialog(this,"Print "+sizeDescription(p)+" at actual size on "+job.getPrintService().getName()+"?\nConfirm roll/media settings in the driver. Artwork outside the printer margins will be clipped.","Print banner",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+            var media=BannerPrinting.mediaCheck(p,actual).withDetails("Printer "+job.getPrintService().getName());
+            if(!PrintCheck.review(this,"Continue to printer…",()->media))return;
             run(choice == BannerResolutionChoice.RESAMPLE ? "Resampling banner and sending to printer…" : "Sending banner to printer…", () -> {
                 Publication printSource = choice == BannerResolutionChoice.RESAMPLE
                         ? BannerImageResolution.resample(p, pictures) : p;
@@ -1597,13 +2559,47 @@ final class BusinessCardsPanel extends JPanel {
     private void separateRiso(){try{if(working)throw new IllegalStateException("Wait for the current operation.");Publication p=PublicationPrintOptions.chooseRiso(this,printOutput(),pageIndex);if(p!=null){p.print.duplex=false;RisoSeparationDialog.open(this,p);}}catch(Exception ex){error(ex);}}
     private void organiseRiso(int mainPage,String subPage){try{if(working)throw new IllegalStateException("Wait for the current operation.");var result=RisoSubPagesDialog.edit(this,output(),mainPage,subPage);if(result!=null){document=result.document();pageIndex=result.page();refreshPages();configureDesign();changed();status.setText("Linked Riso sub-pages updated • Save the template to keep these assignments.");if(result.saveRequested())saveChanges();}else pagePreviews.select(pageIndex);}catch(Exception ex){error(ex);}}
 
-    private void exportPdf()throws Exception{if(cutProduction!=null&&cutProduction.enabled.isSelected()){cutProduction.open();return;}if(banners){exportBannerPdf();return;}Publication p=printOutput();PublicationPreflight.requireMergeData(p);int count=new PublicationRenderer(p).sheets();Path path=choose(true,billBooks?"Bill book sheets":labels?"Label sheets":"Business card sheets","pdf");if(path!=null)run("Exporting PDF…",() -> {PublicationPdf.write(p,path,0,count-1);return path;},saved -> status.setText("Saved "+saved.getFileName()+" • Print at actual size / 100%."));}
+    private void exportPdf()throws Exception{if(designSpace){exportDesignSpace();return;}if(sublimation()){exportSublimationPdf();return;}if(cutProduction!=null&&cutProduction.enabled.isSelected()){cutProduction.open();return;}if(banners){exportBannerPdf();return;}if(working)return;Publication p=printOutput();if(!PrintCheck.review(this,"Continue to export…",()->PrintCheck.publication(p)))return;int count=new PublicationRenderer(p).sheets();Path path=choose(true,invitations?"Invitation sheets":billBooks?"Bill book sheets":labels?"Label sheets":"Business card sheets","pdf");if(path!=null)run("Exporting PDF…",() -> {PublicationPdf.write(p,path,0,count-1);return path;},saved -> status.setText("Saved "+saved.getFileName()+" • Print at actual size / 100%."));}
+
+    private void exportSublimationPdf(){
+        if(working)return;
+        Publication p=output();
+        Map<String,String> fields=selectedRecord();
+        JCheckBox allPages=new JCheckBox("Export all design pages",p.pages.size()>1 && !serverItemOpen() && !SublimationItemTemplates.manages(currentLocalFile));
+        allPages.setEnabled(p.pages.size()>1);
+        JCheckBox guide=new JCheckBox("Include red outline in PDF");
+        JCheckBox mirror=new JCheckBox("Mirror transfer", p.sublimationSurface != null && p.sublimationSurface.surface().mirror());
+        JPanel options=DeckersSwing.panel();options.setLayout(new GridLayout(0,1));options.add(allPages);options.add(guide);options.add(mirror);
+        if(JOptionPane.showConfirmDialog(this,options,"Export actual-size PDF",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+        int first=allPages.isSelected()?0:pageIndex,last=allPages.isSelected()?p.pages.size()-1:pageIndex;
+        p.mirrorTransfer = mirror.isSelected();
+        if (!PrintCheck.review(this,"Continue to export…",()->PrintCheck.publication(p,first,last,fields,true))) return;
+        Path path=choose(true,"Sublimation artwork","pdf");if(path==null)return;
+        boolean includeGuide=guide.isSelected();
+        afterSavingSublimationItem(() -> run("Exporting actual-size PDF…",()->{BannerDocuments.pdf(p,path,first,last,includeGuide,fields);return path;},
+                saved->status.setText("Exported "+saved.getFileName()+" • Print at actual size / 100%.")));
+    }
 
     private void exportBannerPdf() {
         if (working) return;
         Publication banner = output();
         run("Checking banner image resolution…", () -> BannerImageResolution.belowTarget(banner),
                 pictures -> exportCheckedBanner(banner, pictures));
+    }
+
+    static PrintCheck.Report bannerReport(Publication banner, List<BannerImageResolution.Picture> pictures) throws InterruptedException {
+        return bannerReport(banner, pictures, 0, banner.pages.size() - 1);
+    }
+
+    private static PrintCheck.Report bannerReport(Publication banner, List<BannerImageResolution.Picture> pictures,
+                                                   int first, int last) throws InterruptedException {
+        if(!banner.mergeRows.isEmpty())throw new IllegalArgumentException("Clear merge records before producing a banner.");
+        var base = PrintCheck.publication(banner, first, last, null, true);
+        var warnings = new ArrayList<>(base.warnings());
+        for (var picture : pictures) warnings.add(String.format(Locale.ROOT,
+                "Page %d, layer %d: %.0f PPI. Use a higher-resolution source to reach 300 PPI.",
+                picture.page()+1, picture.layer()+1, picture.ppi()));
+        return new PrintCheck.Report(base.details(), warnings);
     }
 
     private enum BannerResolutionChoice { SOURCE, RESAMPLE, CANCEL }
@@ -1637,6 +2633,7 @@ final class BusinessCardsPanel extends JPanel {
     }
 
     private void exportCheckedBanner(Publication banner, List<BannerImageResolution.Picture> pictures) {
+        if (!PrintCheck.review(this, "Continue to export…", () -> bannerReport(banner, pictures))) return;
         BannerResolutionChoice choice = chooseBannerResolution(pictures);
         if (choice == BannerResolutionChoice.CANCEL) {
             status.setText("Banner export cancelled.");
@@ -1667,9 +2664,30 @@ final class BusinessCardsPanel extends JPanel {
 
     private JButton addButton(JPanel panel,String text,Action action){JButton button=new JButton(text);DeckersSwing.styleUtilityButton(button,DeckersPalette.PURPLE);button.addActionListener(e -> {try{if(working)throw new IllegalStateException("Wait for the current operation.");action.call();}catch(Exception ex){error(ex);}});panel.add(button);return button;}
 
-    private <T> void run(String message,java.util.concurrent.Callable<T> task,java.util.function.Consumer<T> done){if(working)return;working=true;int generation=sessionGeneration;status.setText(message);new SwingWorker<T,Void>(){protected T doInBackground()throws Exception{return task.call();}protected void done(){working=false;if(generation!=sessionGeneration)return;try{done.accept(get());}catch(Exception ex){error(ex.getCause()==null?ex:ex.getCause());}finally{if(previewPending){previewPending=false;refresh.restart();}}}}.execute();}
+    private <T> void run(String message,java.util.concurrent.Callable<T> task,java.util.function.Consumer<T> done){
+        run(message,task,done,this::error);
+    }
 
-    private void error(Throwable ex){status.setText(ex.getMessage());JOptionPane.showMessageDialog(this,ex.getMessage(),billBooks?"Bill Books":banners?"Banners":labels?"Labels":"Business Cards",JOptionPane.ERROR_MESSAGE);}
+    private <T> void run(String message,java.util.concurrent.Callable<T> task,
+                         java.util.function.Consumer<T> done,java.util.function.Consumer<Throwable> failed){
+        if(working)return;
+        working=true;
+        int generation=sessionGeneration;
+        status.setText(message);
+        new SwingWorker<T,Void>(){
+            protected T doInBackground()throws Exception{return task.call();}
+            protected void done(){
+                working=false;
+                if(generation!=sessionGeneration)return;
+                try{done.accept(get());}
+                catch(java.util.concurrent.ExecutionException ex){failed.accept(ex.getCause());}
+                catch(Exception ex){failed.accept(ex);}
+                finally{if(previewPending){previewPending=false;refresh.restart();}}
+            }
+        }.execute();
+    }
+
+    private void error(Throwable ex){status.setText(ex.getMessage());JOptionPane.showMessageDialog(this,ex.getMessage(),workspaceName(),JOptionPane.ERROR_MESSAGE);}
 
     private final class LayerModel extends AbstractTableModel{
 

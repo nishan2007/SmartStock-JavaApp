@@ -8,6 +8,8 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.print.Printable;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -42,6 +44,19 @@ class LetterDocumentViewTest {
         });
     }
 
+    @Test void aDocumentWithLetterheadEnablesPrintingAfterImagesLoad() throws Exception {
+        CountDownLatch ready = new CountDownLatch(1);
+        SwingUtilities.invokeAndWait(() -> {
+            LetterDocumentView view = new LetterDocumentView();
+            view.addPropertyChangeListener("documentReady", event -> {
+                if (Boolean.TRUE.equals(event.getNewValue()) && view.isDocumentReady()) ready.countDown();
+            });
+            view.setDocument("<html><body><div class='page'><img src='missing-test-logo.png'>Invoice</div></body></html>");
+            assertFalse(view.isDocumentReady());
+        });
+        assertTrue(ready.await(5, TimeUnit.SECONDS), "The preview must notify its print controls when ready");
+    }
+
     @Test void documentSearchTreatsUserInputAsLiteralTextAndKeepsModelIdentity() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             var model = Quotations.readOnlyModel("ID", "Document", "Customer");
@@ -72,6 +87,12 @@ class LetterDocumentViewTest {
             table.setRowSelectionInterval(1, 1);
             assertEquals(7L, SalesDocumentWorkspace.selectedModelId(table));
             table.clearSelection(); assertNull(SalesDocumentWorkspace.selectedModelId(table));
+            assertTrue(SalesDocumentWorkspace.restoreSelection(table, 9L));
+            assertEquals(9L, SalesDocumentWorkspace.selectedModelId(table));
+            var sorter = (javax.swing.table.TableRowSorter<?>) table.getRowSorter();
+            sorter.setRowFilter(RowFilter.regexFilter("Harbour", 2));
+            assertFalse(SalesDocumentWorkspace.restoreSelection(table, 9L));
+            assertTrue(SalesDocumentWorkspace.restoreSelection(table, 7L));
         });
     }
 

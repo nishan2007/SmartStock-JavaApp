@@ -20,7 +20,7 @@ final class CustomOrderHoldTransfer {
     static JsonObject request(String action,String id){var b=new JsonObject();b.addProperty("action",action);if(id!=null)b.addProperty("id",id);return b;}
     static JsonObject call(String action,String id)throws Exception{return LanApiClient.customOrderHold(request(action,id),null);}
     static Prepared prepare(String id,String name,CustomOrderHeldDraft draft,Map<String,Path> paths)throws Exception{
-        if(paths.size()>100||draft.lines().size()>5000)throw new IOException("A held cart may contain up to 5,000 items and 100 attachments.");
+        if(paths.size()>100)throw new IOException("A held cart may contain up to 100 attachments.");
         var attachments=new ArrayList<CustomOrderHeldDraft.Attachment>();
         long total=0;
         for(var entry:paths.entrySet()){
@@ -28,7 +28,7 @@ final class CustomOrderHoldTransfer {
             total+=size;if(total>536870912)throw new IOException("A held cart may contain up to 512 MB of attachments.");
             attachments.add(new CustomOrderHeldDraft.Attachment(entry.getKey(),path.getFileName().toString(),size,hash(path)));
         }
-        var safeLines=draft.lines().stream().map(line->new CustomOrderHeldDraft.Line(withoutApprovals(line.request()),line.item(),line.variant(),line.files(),line.setId(),line.personalization())).toList();
+        var safeLines=draft.lines().stream().map(line->new CustomOrderHeldDraft.Line(withoutApprovals(line.request()),line.item(),line.variant(),line.files(),line.setId(),line.personalization(),line.identity())).toList();
         var complete=new CustomOrderHeldDraft(draft.customer(),draft.pricePending(),draft.dueEnabled(),draft.dueDate(),draft.notes(),draft.paymentMethod(),draft.paymentReference(),draft.deposit(),draft.depositOverrideReason(),safeLines,attachments);
         if(JSON.toJson(complete).getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1_500_000)throw new IOException("This cart contains too much design detail to hold. Split it into smaller carts.");
         return new Prepared(id,name,complete,Map.copyOf(paths));

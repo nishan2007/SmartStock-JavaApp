@@ -36,6 +36,46 @@ class StudioPhotoQueueTest {
         JsonObject raw=request("GET",id);raw.addProperty("original",true);assertArrayEquals(original,Base64.getDecoder().decode(queue.execute(1,raw).get("bytesBase64").getAsString()));
         queue.execute(1,request("PRINTED",id));time.advance(Duration.ofHours(24));queue.cleanup();assertFalse(Files.exists(root.resolve("store-1/"+id+".photo")));assertFalse(Files.exists(root.resolve("store-1/"+id+".cutout.png")));
     }
+    @Test void oversizedCutoutKeepsItsFullResolutionAndTransparency()throws Exception{
+        var queue = new StudioPhotoQueue(root, new Time());
+        String token = queue.issue(1, 7).get("token").getAsString();
+        String id = UUID.randomUUID().toString();
+        byte[] original = photo();
+        queue.upload(1, token, id, "Person", original);
+
+        var image = new BufferedImage(1536, 2048, BufferedImage.TYPE_INT_ARGB);
+        var random = new Random(17);
+        for (int y = 128; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                image.setRGB(x, y, 0xff000000 | random.nextInt(1 << 24));
+            }
+        }
+        var encoded = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", encoded));
+        byte[] oversized = encoded.toByteArray();
+        assertThrows(IllegalArgumentException.class, () -> StudioBackgroundService.validate(oversized));
+
+        assertTrue(queue.prepareNext(input -> oversized));
+        var getFullSize = request("GET", id);
+        getFullSize.addProperty("fullSizeCutout", true);
+        var prepared = queue.execute(1, getFullSize);
+        assertTrue(prepared.get("usingCutout").getAsBoolean());
+        byte[] bytes = Base64.getDecoder().decode(prepared.get("bytesBase64").getAsString());
+        assertArrayEquals(oversized, bytes);
+        StudioBackgroundService.validateQueuedCutout(bytes);
+        var cutout = ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+        assertEquals(image.getWidth(), cutout.getWidth());
+        assertEquals(image.getHeight(), cutout.getHeight());
+        assertEquals(0, cutout.getRGB(0, 0) >>> 24);
+        assertEquals(255, cutout.getRGB(cutout.getWidth() / 2, cutout.getHeight() / 2) >>> 24);
+        var legacy = queue.execute(1, request("GET", id));
+        assertFalse(legacy.get("usingCutout").getAsBoolean());
+        assertArrayEquals(original, Base64.getDecoder().decode(legacy.get("bytesBase64").getAsString()));
+        getFullSize.addProperty("original", true);
+        var raw = queue.execute(1, getFullSize);
+        assertFalse(raw.get("usingCutout").getAsBoolean());
+        assertArrayEquals(original, Base64.getDecoder().decode(raw.get("bytesBase64").getAsString()));
+    }
     @Test void deletionDuringInferenceCannotResurrectAPhotoAndBusyWorkRetries()throws Exception{
         Time time=new Time();var queue=new StudioPhotoQueue(root,time);String token=queue.issue(1,7).get("token").getAsString(),id=UUID.randomUUID().toString();queue.upload(1,token,id,"Person",photo());
         queue.prepareNext(input->{throw new StudioBackgroundService.BusyException();});assertEquals("pending",queue.execute(1,request("STATUS",id)).get("backgroundState").getAsString());

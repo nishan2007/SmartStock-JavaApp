@@ -5,6 +5,13 @@ import java.util.*;
 
 /** Groups display-identical lines without changing their stored identities. */
 final class CustomOrderQuantityGroups {
+    static List<List<JsonObject>> activeGroups(JsonObject data) {
+        // Removed pieces remain on the order for history, with the same status as a full return.
+        return group(data).stream()
+                .filter(group -> !"FULL".equals(CustomOrderDetailsPanel.text(group.get(0),"return_status")))
+                .toList();
+    }
+
     static List<List<JsonObject>> group(JsonObject data) {
         Map<JsonObject,List<JsonObject>> groups=new LinkedHashMap<>();
         for(JsonElement entry:data.getAsJsonArray("lines")) {

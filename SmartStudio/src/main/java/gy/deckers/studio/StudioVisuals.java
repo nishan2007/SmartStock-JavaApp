@@ -23,7 +23,7 @@ final class StudioVisuals {
         return button.getClientProperty(StudioCommand.class) instanceof StudioCommand command
                 ? new Glyph(command.glyph,size) : icon(button.getText(),size);
     }
-    static Icon workspaceIcon(String name,int size){return new Glyph(switch(name){case "Photo Queue"->0xf302;case "Badge Cards"->0xf2c2;case "Business Cards"->0xf2bb;case "Labels"->0xf02c;case "Vinyl Cut"->0xf0c4;case "Banners"->0xf024;case "Bill Books"->0xf543;case "Passport Pictures"->0xf5ab;case "Image Studio"->0xf0d0;case "PDF Editor"->0xf1c1;default->0xf009;},size);}
+    static Icon workspaceIcon(String name,int size){return new Glyph(switch(name){case BusinessCardsPanel.DESIGN_SPACE->0xf247;case "Photo Queue"->0xf302;case "Badge Cards"->0xf2c2;case "Business Cards"->0xf2bb;case "Invitations"->0xf0e0;case GreetingCardsPanel.NAME->0xf004;case "Labels"->0xf02c;case "Vinyl Cut"->0xf0c4;case StudioWorkspaceChooser.LARGE_FORMAT_PRINTING->0xf024;case "Bill Books"->0xf543;case "Passport Pictures"->0xf5ab;case "Image Studio"->0xf0d0;case StudioImageGenPanel.NAME->0xf53f;case DocumentsPanel.NAME->0xf1c2;case "PDF Editor"->0xf1c1;case SublimationPanel.NAME->0xf5c7;default->0xf009;},size);}
     static Icon layerIcon(String label,int size){
         int code=switch(label){case "TEXT"->0xf031;case "template"->0xf07b;case "IMAGE"->0xf03e;case "visible"->0xf06e;case "hidden"->0xf070;case "delete"->0xf2ed;default->0xf0c8;};
         Font face=label.equals("TEXT")?new Font("Georgia",Font.PLAIN,size):OUTLINE;
@@ -62,6 +62,8 @@ final class StudioVisuals {
         if(s.contains("table"))return 0xf0ce;
         if(s.contains("ocr"))return 0xf002;
         if(s.contains("phone"))return 0xf3cd;
+        if(s.equals("lock aspect ratio"))return 0xf023;
+        if(s.equals("unlock aspect ratio"))return 0xf09c;
         if(s.contains("refresh"))return 0xf021;
         if(s.contains("crop")||s.contains("frame"))return 0xf125;
         if(s.contains("signature"))return 0xf5b7;

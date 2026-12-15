@@ -43,14 +43,21 @@ class LanHttpsTransportTest {
         SSLContext trusted = SSLContext.getInstance("TLS");
         trusted.init(null, tm.getTrustManagers(), null);
         var server = LanHttpsTransport.create(new InetSocketAddress("127.0.0.1", 0), tls);
-        server.createContext("/v1/health", exchange -> {
+        var constructor = LanApiServer.class.getDeclaredConstructor(com.sun.net.httpserver.HttpsServer.class,
+                LanTlsIdentity.class, LanDiscoveryService.class);
+        constructor.setAccessible(true);
+        var installRoutes = LanApiServer.class.getDeclaredMethod("installRoutes");
+        installRoutes.setAccessible(true);
+        // The transport-only health check must work without initialized store services.
+        installRoutes.invoke(constructor.newInstance(server, null, null));
+        server.createContext("/test/echo", exchange -> {
             assertInstanceOf(HttpsExchange.class, exchange);
             assertTrue(exchange.getRemoteAddress().getAddress().isLoopbackAddress());
             byte[] reply = exchange.getRequestURI().getPath().getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, reply.length);
             try (var output = exchange.getResponseBody()) { output.write(reply); }
         });
-        server.createContext("/v1/mutation", exchange -> {
+        server.createContext("/test/mutation", exchange -> {
             byte[] body = exchange.getRequestBody().readAllBytes();
             if (!"POST".equals(exchange.getRequestMethod()) || !"Bearer fixture".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                 exchange.sendResponseHeaders(401, -1);
@@ -67,13 +74,17 @@ class LanHttpsTransportTest {
         try {
             assertEquals("org.eclipse.jetty.http.spi.JettyHttpServer", server.getClass().getName());
             var client = HttpClient.newBuilder().sslContext(trusted).connectTimeout(Duration.ofSeconds(3)).build();
-            URI endpoint = URI.create("https://localhost:" + port + "/v1/health");
+            URI baseUri = URI.create("https://localhost:" + port);
+            URI endpoint = baseUri.resolve("/test/echo");
             // More idle TLS peers than the old listener's entire 16-worker pool.
             // Accepting TCP must not allow these peers to starve valid register handshakes.
             for (int i = 0; i < 24; i++) stalled.add(new java.net.Socket("127.0.0.1", port));
             var untrusted = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-            assertThrows(javax.net.ssl.SSLHandshakeException.class, () -> untrusted.send(
-                    HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding()));
+            assertThrows(javax.net.ssl.SSLHandshakeException.class, () -> LanApiClient.probeTransport(untrusted, baseUri));
+            var probe = HttpRequest.newBuilder(baseUri.resolve("/v1/health"))
+                    .timeout(Duration.ofSeconds(5)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+            assertEquals(200, client.send(probe, HttpResponse.BodyHandlers.discarding()).statusCode());
+            LanApiClient.probeTransport(client, baseUri);
             var pending = new java.util.ArrayList<CompletableFuture<HttpResponse<String>>>();
             for (int i = 0; i < 32; i++) {
                 pending.add(client.sendAsync(HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(5)).build(),
@@ -81,9 +92,9 @@ class LanHttpsTransportTest {
             }
             for (var response : pending) {
                 assertEquals(200, response.get(8, TimeUnit.SECONDS).statusCode());
-                assertEquals("/v1/health", response.get().body());
+                assertEquals("/test/echo", response.get().body());
             }
-            URI mutation = endpoint.resolve("/v1/mutation");
+            URI mutation = baseUri.resolve("/test/mutation");
             assertEquals(401, client.send(HttpRequest.newBuilder(mutation).timeout(Duration.ofSeconds(5))
                     .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
             String json = "{\"item\":\"fixture\"}";

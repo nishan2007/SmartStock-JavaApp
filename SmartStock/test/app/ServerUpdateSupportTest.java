@@ -180,6 +180,11 @@ class ServerUpdateSupportTest {
         String mock = """
             $ErrorActionPreference='Stop'
             $script:Task=$null;$script:MockRegistrationCount=0;$script:MockUpdateCount=0
+            $script:MockDatabase=[pscustomobject]@{Status='Stopped'}
+            function Get-Service {[CmdletBinding()]param([Parameter(Position=0)]$Name)
+              if($Name -ne 'postgresql*'){throw 'Unexpected service lookup'};$script:MockDatabase}
+            function Start-Service {[CmdletBinding()]param($InputObject)
+              if($InputObject -ne $script:MockDatabase){throw 'Unexpected service'};$InputObject.Status='Running'}
             function New-ScheduledTaskAction {param($Execute,$Argument,$WorkingDirectory) [pscustomobject]@{Execute=$Execute;Arguments=$Argument;WorkingDirectory=$WorkingDirectory}}
             function Get-ScheduledTask {[CmdletBinding()]param($TaskName) $script:Task}
             function New-ScheduledTaskSettingsSet {param([switch]$StartWhenAvailable,$RestartCount,$RestartInterval,$ExecutionTimeLimit,$MultipleInstances) [pscustomobject]@{RestartCount=$RestartCount}}
@@ -191,7 +196,8 @@ class ServerUpdateSupportTest {
             function Enable-ScheduledTask {param($TaskName) $script:Task}
             """;
         String shortcut = app.getParent().resolve("SmartStockServer.lnk").toString().replace("'", "''");
-        String checks = "\nif($script:MockRegistrationCount -ne 1 -or $script:MockUpdateCount -ne 1){throw 'Wrong repair branch'};"
+        String checks = "\nif($script:MockDatabase.Status -ne 'Running'){throw 'Database was not started'};"
+                + "if($script:MockRegistrationCount -ne 1 -or $script:MockUpdateCount -ne 1){throw 'Wrong repair branch'};"
                 + "$shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut('" + shortcut + "');"
                 + "if($shortcut.Arguments -notlike '*run-smartstock-sync-service.cmd*' -or $shortcut.Arguments -like '*1.0.228*'){throw 'Stale shortcut'};";
         String stale = "$stale=(New-Object -ComObject WScript.Shell).CreateShortcut('" + shortcut + "');"

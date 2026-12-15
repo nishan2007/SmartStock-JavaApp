@@ -44,6 +44,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.UUID;
@@ -58,6 +59,10 @@ import ui.helpers.UiTaskRunner;
 /** Credential-free desktop client for the named SmartStock LAN and remote-gateway operations. */
 public final class LanApiClient {
     private static final Gson GSON = LanJson.create();
+    private static final Set<String> REMOTE_OVERRIDE_MUTATIONS = Set.of(
+            "/v1/sales/refund", "/v1/custom-orders/create", "/v1/custom-orders/workflow/update",
+            "/v1/custom-orders/media/update", "/v1/custom-orders/cross-store", "/v1/quotations/update",
+            "/v1/inventory/receive", "/v1/time-clock/punch", "/v1/sales-tasks/update");
     private static final String API_SESSION_SECRET = EnvironmentProfile.active().secretKey("lan-api-employee-session");
     private static final String API_TOKEN_EXPIRES_SECRET = EnvironmentProfile.active().secretKey("lan-api-device-token-expires");
     private static final String API_HOST_SECRET = EnvironmentProfile.active().secretKey("lan-api-server-host");
@@ -78,7 +83,7 @@ public final class LanApiClient {
     private LanApiClient() {
     }
 
-    /** Installs the register-shell response to a genuine LAN transport outage. */
+    /** Installs the remote-admin shell response to a confirmed gateway outage. */
     public static void setConnectionLossHandler(Runnable handler) {
         connectionLossHandler = handler == null ? () -> { } : handler;
     }
@@ -86,17 +91,19 @@ public final class LanApiClient {
     public static URI baseUri() {
         URI existing = cachedBaseUri;
         if (existing != null) return existing;
-        DatabaseConfig config = DatabaseConfig.load();
-        String savedHost = SecureCredentialStore.read(API_HOST_SECRET);
-        String host = System.getProperty("smartstock.lan.api.host",
-                savedHost == null ? config.serverHost() : savedHost);
         int savedPort = parsePort(SecureCredentialStore.read(API_PORT_SECRET), LanApiServer.DEFAULT_PORT);
         int port = Integer.getInteger("smartstock.lan.api.port", savedPort);
-        host = resolvableServerHost(host);
+        String host = resolvableServerHost(configuredServerHost());
         URI resolved = URI.create("https://" + host + ":" + port);
         cachedBaseUri = resolved;
         SessionDataCache.setEndpoint(resolved.toString());
         return resolved;
+    }
+
+    private static String configuredServerHost() {
+        String savedHost = SecureCredentialStore.read(API_HOST_SECRET);
+        return System.getProperty("smartstock.lan.api.host",
+                savedHost == null ? DatabaseConfig.load().serverHost() : savedHost);
     }
 
     private static String resolvableServerHost(String host) {
@@ -358,6 +365,11 @@ public final class LanApiClient {
         });
     }
 
+    public static boolean isDeviceAutoLaunchEnabled() throws Exception {
+        JsonObject result = post("/v1/devices/auto-launch", new JsonObject(), true, false);
+        return result.has("enabled") && result.get("enabled").getAsBoolean();
+    }
+
     private static void addDeviceMetadata(JsonObject request, DeviceInfo device) {
         request.addProperty("deviceName",device.getDeviceName());
         request.addProperty("hostname",device.getHostname());
@@ -590,8 +602,13 @@ public final class LanApiClient {
     }
 
     public static HeldCartCreated createHeldCart(HeldCartCreateRequest request, String idempotencyKey) throws Exception {
+        return createHeldCart(request, idempotencyKey, null, null);
+    }
+
+    public static HeldCartCreated createHeldCart(HeldCartCreateRequest request, String idempotencyKey,
+                                                  UUID overrideId, String draft) throws Exception {
         requireIdempotencyKey(idempotencyKey, "Held-cart idempotency key is required.");
-        return GSON.fromJson(post("/v1/held-carts/create", GSON.toJsonTree(request).getAsJsonObject(),
+        return GSON.fromJson(post("/v1/held-carts/create", overrideBody(request, overrideId, draft),
                 true, true, Map.of("Idempotency-Key", idempotencyKey)), HeldCartCreated.class);
     }
 
@@ -1052,6 +1069,9 @@ public final class LanApiClient {
         CustomerAccountRecord[] rows=GSON.fromJson(data.getAsJsonArray("accounts"),CustomerAccountRecord[].class);
         return rows==null?List.of():List.of(rows);
     }
+    public static JsonObject customerFiles(JsonObject request)throws Exception {
+        return post("/v1/customer-accounts/files",request,true,true);
+    }
     public static CustomerAccountRecord loadCustomerAccountDetails(int customerId)throws Exception{
         JsonObject request=new JsonObject();request.addProperty("customerId",customerId);
         return GSON.fromJson(post("/v1/customer-accounts/details",request,true,true),CustomerAccountRecord.class);
@@ -1064,6 +1084,14 @@ public final class LanApiClient {
         JsonObject request=new JsonObject();request.addProperty("customerId",customerId);request.addProperty("expiresOn",expiresOn.toString());request.addProperty("renewal",renewal);
         return GSON.fromJson(post("/v1/customer-accounts/card-issue",request,true,true),CustomerCardDates.class);
     }
+    public static boolean setCustomerCreditHold(int customerId, boolean held, String key) throws Exception {
+        JsonObject request = new JsonObject();
+        request.addProperty("customerId", customerId);
+        request.addProperty("creditOnHold", held);
+        return post("/v1/customer-accounts/credit-hold", request, true, true,
+                Map.of("Idempotency-Key", key)).get("creditOnHold").getAsBoolean();
+    }
+
     public static SavedCustomerAccount saveCustomerAccount(CustomerAccountSaveRequest request,String key)throws Exception{
         requireIdempotencyKey(key,"Customer account idempotency key is required.");
         return GSON.fromJson(post("/v1/customer-accounts/save",GSON.toJsonTree(request).getAsJsonObject(),true,true,
@@ -1179,6 +1207,22 @@ public final class LanApiClient {
         post("/v1/security/mobile-devices/update",b,true,true,Map.of("Idempotency-Key",key));
     }
     public static List<ManagedDevice> loadManagedDevices()throws Exception{JsonObject d=post("/v1/security/devices/list",new JsonObject(),true,true);ManagedDevice[]a=GSON.fromJson(d.getAsJsonArray("devices"),ManagedDevice[].class);return a==null?List.of():List.of(a);}
+    public static LanSupportClient.State loadLanSupportState() throws Exception {
+        JsonObject data=post("/v1/security/devices/list",new JsonObject(),true,true);
+        return GSON.fromJson(data,LanSupportClient.State.class);
+    }
+    static JsonObject syncLanSupport(String machineId) throws Exception {
+        JsonObject body=new JsonObject();
+        body.addProperty("machineId",machineId);
+        return post("/v1/devices/lan-support",body,true,false);
+    }
+    public static void updateLanSupport(JsonObject body) throws Exception {
+        post("/v1/security/devices/update",body,true,true,Map.of("Idempotency-Key",UUID.randomUUID().toString()));
+    }
+    static String lanSupportFingerprint() throws Exception {
+        return SecureCredentialStore.read(DeviceCredentialService.LAN_API_FINGERPRINT_SECRET);
+    }
+    static int lanSupportPort() throws Exception { return baseUri().getPort(); }
     public static RegisterTransfer prepareRegisterTransfer(int destinationLocationId,String reason,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("destinationLocationId",destinationLocationId);r.addProperty("reason",reason);JsonObject d=post("/v1/devices/transfers/prepare",r,true,true,Map.of("Idempotency-Key",key));RegisterTransfer transfer=GSON.fromJson(d,RegisterTransfer.class);enterTransferPending(transfer);return transfer;}
     public static RegisterTransfer inspectRegisterTransfer()throws Exception{return GSON.fromJson(post("/v1/devices/transfers/inspect",new JsonObject(),true,true),RegisterTransfer.class);}
     public static List<LocationRecord> loadRegisterTransferDestinations()throws Exception{JsonObject d=post("/v1/devices/transfers/destinations",new JsonObject(),true,true);LocationRecord[]a=GSON.fromJson(d.getAsJsonArray("locations"),LocationRecord[].class);return a==null?List.of():List.of(a);}
@@ -1214,6 +1258,9 @@ public final class LanApiClient {
     public static StoreKeys.Dashboard loadStoreKeys(int locationId)throws Exception {
         JsonObject b=new JsonObject();b.addProperty("locationId",locationId);
         return GSON.fromJson(post("/v1/store-keys/list",b,true,true),StoreKeys.Dashboard.class);
+    }
+    public static StoreKeys.Stores loadStoreKeyLocations() throws Exception {
+        return GSON.fromJson(post("/v1/store-keys/stores", new JsonObject(), true, true), StoreKeys.Stores.class);
     }
     public static java.util.UUID resolveStoreKey(int locationId,String token)throws Exception {
         JsonObject b=new JsonObject();b.addProperty("locationId",locationId);b.addProperty("cardToken",token);
@@ -1251,6 +1298,12 @@ public final class LanApiClient {
     public static int saveMaintenanceWorkflow(String action,Object value,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("action",action);r.add("SAVE_LOG".equals(action)?"log":"ticket",GSON.toJsonTree(value));return post("/v1/maintenance/workflow/update",r,true,true,Map.of("Idempotency-Key",key)).get("id").getAsInt();}
     public static void closeMaintenanceTicket(int id,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("action","CLOSE_TICKET");r.addProperty("id",id);post("/v1/maintenance/workflow/update",r,true,true,Map.of("Idempotency-Key",key));}
     public static List<CustomOrderDataService.CustomItemOption> loadCustomOrderItems()throws Exception{JsonObject d=customOrderQuery("ITEMS",new JsonObject());CustomOrderDataService.CustomItemOption[]a=GSON.fromJson(d.getAsJsonArray("items"),CustomOrderDataService.CustomItemOption[].class);return a==null?List.of():List.of(a);}
+    public static List<CustomOrderQuickPicks.Option> loadCustomOrderQuickPicks() throws Exception {
+        JsonObject response = customOrderQuery("QUICK_PICKS",new JsonObject());
+        var options = GSON.fromJson(response.get("quickPicks"),CustomOrderQuickPicks.Option[].class);
+        return options == null ? List.of() : List.of(options);
+    }
+
     public static CustomOrderDataService.CatalogSnapshot loadCustomOrderCatalogSnapshot()throws Exception{JsonObject d=customOrderQuery("BOOTSTRAP",new JsonObject());return GSON.fromJson(d.get("catalog"),CustomOrderDataService.CatalogSnapshot.class);}
     public static List<CustomOrderDataService.VariantOption> loadCustomOrderVariants(long itemId)throws Exception{JsonObject r=new JsonObject();r.addProperty("customItemId",itemId);JsonObject d=customOrderQuery("VARIANTS",r);CustomOrderDataService.VariantOption[]a=GSON.fromJson(d.getAsJsonArray("variants"),CustomOrderDataService.VariantOption[].class);return a==null?List.of():List.of(a);}
     public static List<CustomOrderDataService.PrintMaterialOption> loadCustomOrderPrintMaterials()throws Exception{JsonObject d=customOrderQuery("PRINT_MATERIALS",new JsonObject());CustomOrderDataService.PrintMaterialOption[]a=GSON.fromJson(d.getAsJsonArray("materials"),CustomOrderDataService.PrintMaterialOption[].class);return a==null?List.of():List.of(a);}
@@ -1273,7 +1326,23 @@ public final class LanApiClient {
     }
     public static String saveCustomOrder(CustomOrderDataService.OrderSaveRequest request,String key,boolean oneTimeCustomer,
                                          String creditApprovalToken,String creditApprovalReason)throws Exception {
-        JsonObject body=GSON.toJsonTree(request).getAsJsonObject();
+        return saveCustomOrder(request,key,oneTimeCustomer,creditApprovalToken,creditApprovalReason,null,null);
+    }
+    public static String saveCustomOrder(CustomOrderDataService.OrderSaveRequest request,String key,boolean oneTimeCustomer,
+                                         String creditApprovalToken,String creditApprovalReason,
+                                         StoreExpenseAccount expenseAccount,ChargeAuthorization expenseAuthorization)throws Exception {
+        return saveCustomOrder(request,key,oneTimeCustomer,creditApprovalToken,creditApprovalReason,
+                expenseAccount,expenseAuthorization,null,null);
+    }
+    public static String saveCustomOrder(CustomOrderDataService.OrderSaveRequest request,String key,boolean oneTimeCustomer,
+                                         String creditApprovalToken,String creditApprovalReason,
+                                         StoreExpenseAccount expenseAccount,ChargeAuthorization expenseAuthorization,
+                                         UUID overrideId,String overrideDraft)throws Exception {
+        JsonObject body=overrideBody(request,overrideId,overrideDraft);
+        if (expenseAccount != null) {
+            body.addProperty("expenseStoreId", expenseAccount.storeId());
+            body.add("expenseAuthorization", GSON.toJsonTree(expenseAuthorization));
+        }
         if (oneTimeCustomer) body.addProperty("oneTimeCustomer",true);
         if (creditApprovalToken != null) {
             body.addProperty("creditApprovalToken",creditApprovalToken);
@@ -1354,6 +1423,9 @@ public final class LanApiClient {
     }
     public static JsonObject overseasOrders(JsonObject request)throws Exception {
         return post("/v1/overseas-orders/workflow",request,true,true);
+    }
+    public static JsonObject crossStoreOrder(JsonObject request)throws Exception {
+        return post("/v1/custom-orders/cross-store",request,true,true);
     }
     public static JsonObject customOrderWorkflowRead(String action,Long orderId,String search)throws Exception{JsonObject r=new JsonObject();r.addProperty("action",action);if(orderId!=null)r.addProperty("orderId",orderId);if(search!=null)r.addProperty("search",search);return post("/v1/custom-orders/workflow/read",r,true,true);}
     public static JsonObject customOrderWorkflowMutation(JsonObject request,String key)throws Exception{return post("/v1/custom-orders/workflow/update",request,true,true,Map.of("Idempotency-Key",key));}
@@ -1438,10 +1510,43 @@ public final class LanApiClient {
         return new EmployeeScheduleService.PeriodSnapshot(assignments, holidays);
     }
     public static void updateSchedule(String action,ScheduleMutation mutation,String key)throws Exception{JsonObject r=GSON.toJsonTree(mutation).getAsJsonObject();r.addProperty("action",action);post("/v1/schedule/update",r,true,true,Map.of("Idempotency-Key",key));}
-    public static void addScheduleEmployees(int locationId,java.time.LocalDate date,List<EmployeeScheduleService.Employee>employees,UUID shiftId,java.time.LocalTime lunch,String key)throws Exception{JsonObject r=range(locationId,date,date);r.add("employees",GSON.toJsonTree(employees));r.addProperty("shiftId",shiftId.toString());r.addProperty("lunchStart",lunch.toString());r.addProperty("action","ADD_EMPLOYEES");post("/v1/schedule/update",r,true,true,Map.of("Idempotency-Key",key));}
+    static void assignScheduleToStore(int locationId, int destinationId, int userId, java.time.LocalDate date, String key)
+            throws Exception {
+        JsonObject body = GSON.toJsonTree(Map.of("action", "ASSIGN_TO_STORE", "locationId", locationId,
+                "destinationLocationId", destinationId, "userId", userId, "date", date.toString())).getAsJsonObject();
+        post("/v1/schedule/update", body,
+                true, true, Map.of("Idempotency-Key", key));
+    }
+    public static void addScheduleEmployees(int locationId,java.time.LocalDate date,List<EmployeeScheduleService.Employee>employees,UUID shiftId,java.time.LocalTime lunch,String key)throws Exception{addScheduleEmployees(locationId,date,employees,shiftId,lunch,null,key);}
+    public static void addScheduleEmployees(int locationId, java.time.LocalDate date, List<EmployeeScheduleService.Employee> employees,
+            UUID shiftId, java.time.LocalTime lunch, Integer lunchDurationMinutes, String key) throws Exception {
+        JsonObject request = range(locationId,date,date);
+        request.add("employees", GSON.toJsonTree(employees));
+        request.addProperty("shiftId", shiftId.toString());
+        request.addProperty("lunchStart", lunch.toString());
+        if (lunchDurationMinutes != null) request.addProperty("lunchDurationMinutes", lunchDurationMinutes);
+        request.addProperty("action", "ADD_EMPLOYEES");
+        post("/v1/schedule/update", request, true, true, Map.of("Idempotency-Key", key));
+    }
     public static EmployeeScheduleService.Shift saveScheduleShift(int locationId,UUID id,String name,java.time.LocalTime start,java.time.LocalTime end,boolean active,int displayOrder,boolean propagate,String key)throws Exception{JsonObject r=location(locationId);if(id!=null)r.addProperty("shiftId",id.toString());r.addProperty("name",name);r.addProperty("startTime",start.toString());r.addProperty("endTime",end.toString());r.addProperty("active",active);r.addProperty("displayOrder",displayOrder);r.addProperty("propagate",propagate);r.addProperty("action","SAVE_SHIFT");return GSON.fromJson(post("/v1/schedule/update",r,true,true,Map.of("Idempotency-Key",key)).get("shift"),EmployeeScheduleService.Shift.class);}
     public static int clearSchedule(int locationId,java.time.LocalDate start,java.time.LocalDate end,String key)throws Exception{JsonObject r=range(locationId,start,end);r.addProperty("action","CLEAR");return post("/v1/schedule/update",r,true,true,Map.of("Idempotency-Key",key)).get("removed").getAsInt();}
-    public static EmployeeAutoScheduleService.AutoScheduleProposal generateAutoSchedule(int locationId,java.time.LocalDate start,java.time.LocalDate end,java.util.Set<Integer>employees)throws Exception{JsonObject r=range(locationId,start,end);if(employees!=null)r.add("employeeIds",GSON.toJsonTree(employees));return GSON.fromJson(post("/v1/schedule/auto-generate",r,true,true).get("proposal"),EmployeeAutoScheduleService.AutoScheduleProposal.class);}
+    public static EmployeeAutoScheduleService.AutoScheduleProposal generateAutoSchedule(int locationId,java.time.LocalDate start,java.time.LocalDate end,java.util.Set<Integer>employees)throws Exception{return generateAutoSchedule(locationId,start,end,employees,java.util.Map.of());}
+    public static EmployeeAutoScheduleService.AutoScheduleProposal generateAutoSchedule(int locationId,
+            java.time.LocalDate start, java.time.LocalDate end, java.util.Set<Integer> employees,
+            java.util.Map<java.time.LocalDate, java.time.LocalTime> firstLunchStarts) throws Exception {
+        return generateAutoSchedule(locationId, start, end, employees, firstLunchStarts, Map.of());
+    }
+    public static EmployeeAutoScheduleService.AutoScheduleProposal generateAutoSchedule(int locationId,
+            java.time.LocalDate start, java.time.LocalDate end, java.util.Set<Integer> employees,
+            java.util.Map<java.time.LocalDate, java.time.LocalTime> firstLunchStarts,
+            java.util.Map<java.time.LocalDate, Integer> minimumWorkingByDate) throws Exception {
+        JsonObject request = range(locationId, start, end);
+        if (employees != null) request.add("employeeIds", GSON.toJsonTree(employees));
+        if (!firstLunchStarts.isEmpty()) request.add("firstLunchStarts", GSON.toJsonTree(firstLunchStarts));
+        if (!minimumWorkingByDate.isEmpty()) request.add("minimumWorkingByDate", GSON.toJsonTree(minimumWorkingByDate));
+        return GSON.fromJson(post("/v1/schedule/auto-generate", request, true, true).get("proposal"),
+                EmployeeAutoScheduleService.AutoScheduleProposal.class);
+    }
     public static int applyAutoSchedule(EmployeeAutoScheduleService.AutoScheduleProposal proposal,String key)throws Exception{JsonObject r=new JsonObject();r.add("proposal",GSON.toJsonTree(proposal));return post("/v1/schedule/auto-apply",r,true,true,Map.of("Idempotency-Key",key)).get("applied").getAsInt();}
     public static RoleAdminState loadRoleAdminState()throws Exception{return GSON.fromJson(post("/v1/security/roles/state",new JsonObject(),true,true),RoleAdminState.class);}
     public static RolePermissionSelection loadRolePermissionSelection(int roleId)throws Exception{JsonObject r=new JsonObject();r.addProperty("roleId",roleId);return GSON.fromJson(post("/v1/security/roles/selected",r,true,true),RolePermissionSelection.class);}
@@ -1462,8 +1567,10 @@ public final class LanApiClient {
     public static JsonObject salesTasksRead(JsonObject request)throws Exception {
         return post("/v1/sales-tasks/read",request,true,true);
     }
-    public static OrdersWorkQueueService.Snapshot loadDisplayWorkQueue()throws Exception {
-        return GSON.fromJson(post("/v1/display/work-queue",new JsonObject(),true,false).get("queue"),OrdersWorkQueueService.Snapshot.class);
+    public record DisplayWorkQueueSnapshot(OrdersWorkQueueService.Snapshot queue, DisplayPowerSchedule displaySchedule) { }
+
+    public static DisplayWorkQueueSnapshot loadDisplayWorkQueue() throws Exception {
+        return GSON.fromJson(post("/v1/display/work-queue", new JsonObject(), true, false), DisplayWorkQueueSnapshot.class);
     }
     public static OrdersWorkQueueService.Snapshot loadOrdersWorkQueue()throws Exception {
         return GSON.fromJson(post("/v1/orders/work-queue",new JsonObject(),true,true).get("queue"),OrdersWorkQueueService.Snapshot.class);
@@ -1473,10 +1580,47 @@ public final class LanApiClient {
         return post("/v1/sales-tasks/update",request,true,true,Map.of("Idempotency-Key",key));
     }
     public static CheckoutResult checkout(CheckoutRequest checkout, String idempotencyKey) throws Exception {
+        return checkout(checkout, idempotencyKey, null, null);
+    }
+
+    public static CheckoutResult checkout(CheckoutRequest checkout, String idempotencyKey,
+                                          UUID overrideId, String draft) throws Exception {
         requireIdempotencyKey(idempotencyKey, "Checkout idempotency key is required.");
-        JsonObject data = post("/v1/sales/checkout", GSON.toJsonTree(checkout).getAsJsonObject(),
+        JsonObject data = post("/v1/sales/checkout", overrideBody(checkout, overrideId, draft),
                 true, true, Map.of("Idempotency-Key", idempotencyKey));
         return GSON.fromJson(data, CheckoutResult.class);
+    }
+
+    public record TransactionOverride(UUID id, String issuerName, String reason, List<String> permissions,
+                                      String activeUntil) { }
+
+    public static TransactionOverride attachOverrideCode(String code, String workflow, String target) throws Exception {
+        return attachOverrideCode(code, workflow, target, null);
+    }
+
+    public static TransactionOverride attachOverrideCode(String code, String workflow, String target,
+                                                          String permission) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("code", code);
+        body.addProperty("workflow", workflow);
+        body.addProperty("target", target);
+        if (permission != null) body.addProperty("permission", permission);
+        return GSON.fromJson(post("/v1/overrides/attach", body, true, true), TransactionOverride.class);
+    }
+
+    public static void endOverrideCode(UUID id) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("id", id.toString());
+        post("/v1/overrides/end", body, true, true);
+    }
+
+    private static JsonObject overrideBody(Object request, UUID overrideId, String draft) {
+        JsonObject body = GSON.toJsonTree(request).getAsJsonObject();
+        if (overrideId != null) {
+            body.addProperty("remoteOverrideId", overrideId.toString());
+            if (draft != null) body.addProperty("overrideDraftId", draft);
+        }
+        return body;
     }
 
     public static List<SaleSearchResult> searchSalesForReturn(String query) throws Exception {
@@ -1531,7 +1675,15 @@ public final class LanApiClient {
     public static LoyaltyPolicy.Settings loadLoyaltySettings()throws Exception {JsonObject r=new JsonObject();r.addProperty("action","SETTINGS");return GSON.fromJson(loyaltyRead(r).get("settings"),LoyaltyPolicy.Settings.class);}
     public static LoyaltyPolicy.Settings saveLoyaltySettings(LoyaltyPolicy.Settings settings,String key)throws Exception {JsonObject r=new JsonObject();r.addProperty("action","SETTINGS");r.add("settings",GSON.toJsonTree(settings));return GSON.fromJson(loyaltyUpdate(r,key).get("settings"),LoyaltyPolicy.Settings.class);}
     public static JsonObject loyaltyBalance(int customer)throws Exception {JsonObject r=new JsonObject();r.addProperty("action","BALANCE");r.addProperty("customerId",customer);return loyaltyRead(r);}
-    public static JsonObject loyaltySalePreview(CheckoutRequest checkout)throws Exception {JsonObject r=new JsonObject();r.addProperty("action","SALE_PREVIEW");r.add("checkout",GSON.toJsonTree(checkout));return loyaltyRead(r);}
+    public static JsonObject loyaltySalePreview(CheckoutRequest checkout)throws Exception {
+        return loyaltySalePreview(checkout, null, null);
+    }
+    public static JsonObject loyaltySalePreview(CheckoutRequest checkout, UUID overrideId, String draft)throws Exception {
+        JsonObject request=new JsonObject();
+        request.addProperty("action","SALE_PREVIEW");
+        request.add("checkout",overrideBody(checkout,overrideId,draft));
+        return loyaltyRead(request);
+    }
 
     public static ReceiptData loadSaleReceipt(int saleId, BigDecimal cashCollected,
                                               BigDecimal changeDue) throws Exception {
@@ -1702,6 +1854,46 @@ public final class LanApiClient {
     }
 
     public static JsonObject studioTemplates(JsonObject request)throws Exception{return post("/v1/studio/templates",request,true,true);}
+    public static List<SublimationTemplate> studioSublimationTemplates()throws Exception {
+        return studioSublimationCatalog().templates();
+    }
+    public static SublimationCatalog studioSublimationCatalog() throws Exception {
+        return GSON.fromJson(post("/v1/studio/sublimation-catalog",new JsonObject(),true,true), SublimationCatalog.class);
+    }
+    public record SublimationCatalog(List<SublimationTemplate> templates, boolean setupSupported, boolean canEditSetup,
+                                     int locationId, boolean modelSupported) {
+        public SublimationCatalog(List<SublimationTemplate> templates, boolean setupSupported, boolean canEditSetup,
+                                  int locationId) {
+            this(templates, setupSupported, canEditSetup, locationId, false);
+        }
+    }
+    public record SublimationSetup(long revision, List<publishing.SublimationSurface> surfaces, Map<String,String> photos,
+                                   publishing.SublimationModel model) {
+        public SublimationSetup(long revision, List<publishing.SublimationSurface> surfaces, Map<String,String> photos) {
+            this(revision, surfaces, photos, null);
+        }
+    }
+    public static SublimationSetup studioSublimationSetup(int location, SublimationTemplate template, SublimationSetup update) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("locationId", location);
+        body.addProperty("itemId", template.itemId());
+        if (template.variantId() != null) body.addProperty("variantId", template.variantId());
+        if (update != null) body.add("setup", GSON.toJsonTree(update));
+        return GSON.fromJson(post(StudioSublimationCatalog.SETUP_PATH,body,true,true).get("setup"), SublimationSetup.class);
+    }
+    public record SublimationTemplate(long itemId, Long variantId, String product, String variant, String color,
+                                      BigDecimal width, BigDecimal height, String unit, HeatingSettings[] heatingPresets,
+                                      String productSize) {
+        public SublimationTemplate(long itemId, Long variantId, String product, String variant, String color,
+                                   BigDecimal width, BigDecimal height, String unit, HeatingSettings[] heatingPresets) {
+            this(itemId,variantId,product,variant,color,width,height,unit,heatingPresets,null);
+        }
+
+        public SublimationTemplate(long itemId, Long variantId, String product, String variant, String color,
+                                   BigDecimal width, BigDecimal height, String unit) {
+            this(itemId,variantId,product,variant,color,width,height,unit,null);
+        }
+    }
     public static JsonObject studioDriveCatalog(String kind)throws Exception{
         JsonObject request=new JsonObject();request.addProperty("kind",kind);
         try{return post("/v1/studio/drive-catalog",request,true,true);}
@@ -1717,6 +1909,10 @@ public final class LanApiClient {
     public static JsonObject studioPhoneCapture(JsonObject request)throws Exception{return post("/v1/studio/phone-capture",request,true,true);}
     public static JsonObject sharedLabelPrinter(JsonObject request, boolean employee) throws Exception {
         return post("/v1/printers/labels", request, true, employee);
+    }
+
+    public static JsonObject studioImageGeneration(JsonObject request) throws Exception {
+        return post(StudioImageGeneration.PATH, request, true, true);
     }
 
     public static JsonObject studioPhotoQueue(JsonObject request)throws Exception{return post("/v1/studio/photo-queue",request,true,true);}
@@ -1824,6 +2020,7 @@ public final class LanApiClient {
     }
 
     static Duration postTimeout(String path, boolean imageUpload) {
+        if ("/v1/web/mutation".equals(path)) return Duration.ofSeconds(90);
         if (StudioPdfOcrService.PATH.equals(path)) return Duration.ofMinutes(4);
         if (StudioPdfOcrService.STATUS_PATH.equals(path)) return Duration.ofSeconds(25);
         if ("/v1/studio/remove-background".equals(path)) return Duration.ofMinutes(30);
@@ -1838,6 +2035,38 @@ public final class LanApiClient {
         return post(path, body, deviceAuth, employeeAuth, Map.of());
     }
 
+    private static JsonObject remoteOverridePayload(String path, JsonObject body) {
+        if (!REMOTE_OVERRIDE_MUTATIONS.contains(path)) return body;
+        JsonObject copy = body.deepCopy();
+        collectRemoteOverrides(copy, copy);
+        return copy;
+    }
+
+    private static void collectRemoteOverrides(com.google.gson.JsonElement element, JsonObject request) {
+        if (element.isJsonArray()) {
+            for (var value : element.getAsJsonArray()) collectRemoteOverrides(value, request);
+        } else if (element.isJsonObject()) {
+            var fields = new ArrayList<>(element.getAsJsonObject().entrySet());
+            for (var field : fields) {
+                var value = field.getValue();
+                if (field.getKey().toLowerCase(java.util.Locale.ROOT).endsWith("approvaltoken")
+                        && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                        && value.getAsString().startsWith("REMOTE_OVERRIDE:")) {
+                    String[] binding = value.getAsString().split(":", 3);
+                    if (binding.length != 3 || (request.has("remoteOverrideId")
+                            && !request.get("remoteOverrideId").getAsString().equals(binding[1]))) {
+                        throw new IllegalArgumentException("Use one override code for this transaction.");
+                    }
+                    request.addProperty("remoteOverrideId", binding[1]);
+                    request.addProperty("overrideDraftId", binding[2]);
+                    element.getAsJsonObject().addProperty(field.getKey(), "REMOTE_OVERRIDE");
+                } else {
+                    collectRemoteOverrides(value, request);
+                }
+            }
+        }
+    }
+
     private static JsonObject post(String path, JsonObject body, boolean deviceAuth, boolean employeeAuth,
                                    Map<String, String> extraHeaders) throws Exception {
         RemoteAdminPolicy.requireClientOperationAllowed(path);
@@ -1845,11 +2074,13 @@ public final class LanApiClient {
         long started = System.nanoTime();
         boolean imageUpload = "/v1/products/ad-draft".equals(path) || "/v1/products/image-coverage-assign".equals(path) || "/v1/cloud/storage/upload".equals(path) || "/v1/products/studio-import".equals(path)
                 || "/v1/products/studio-source".equals(path) || "/v1/studio/remove-background".equals(path);
-        HttpRequest.Builder builder = HttpRequest.newBuilder(baseUri().resolve(path))
+        URI endpoint = baseUri();
+        JsonObject payload = remoteOverridePayload(path, body);
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint.resolve(path))
                 .timeout(postTimeout(path, imageUpload))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8));
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload), StandardCharsets.UTF_8));
         extraHeaders.forEach(builder::header);
         if (deviceAuth) {
             String token = deviceToken();
@@ -1861,8 +2092,9 @@ public final class LanApiClient {
             if (session == null) throw new LanApiException("SESSION_REQUIRED", "Employee login is required.", false);
             builder.header("Authorization", "Bearer " + session);
         }
+        HttpClient client = pinnedClient();
         try {
-            HttpResponse<String> response = pinnedClient().send(builder.build(),
+            HttpResponse<String> response = client.send(builder.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             CONNECTION_LOSS_REPORTED.set(false);
             JsonObject data = responseData(response);
@@ -1874,25 +2106,29 @@ public final class LanApiClient {
         } catch (Exception ex) {
             PerformanceDiagnostics.record("lan", path, started, false, -1);
             if (isConnectionFailure(ex)) {
-                ConnectionProbe probe = confirmServerReachable();
+                ConnectionProbe probe = confirmServerReachable(
+                        attempt -> probeServerReachable(endpoint, client, attempt));
                 PerformanceDiagnostics.recordLanConnectionFailure(path, started, ex, probe.failureType());
                 if (imageUpload) {
                     throw new LanApiException("IMAGE_UPLOAD_UNAVAILABLE",
                             "The image upload did not finish. Check the server connection and try the photo again.", true);
                 }
-                if (!probe.reachable()) reportConnectionLoss();
-                throw new LanApiException("SERVER_UNREACHABLE",
-                        probe.reachable() ? "The server is reachable, but this request was interrupted. Try again."
-                                : "Connection to the SmartStock server was lost. Return to the welcome screen and wait for it to reconnect.",
-                        true);
+                throw transportFailure(DatabaseConfig.load().mode(), probe, LanApiClient::reportConnectionLoss);
             }
             throw ex;
         }
     }
 
-    /** A separate pinned request confirms an outage without replaying a possible mutation. */
-    private static ConnectionProbe confirmServerReachable() {
-        return confirmServerReachable(LanApiClient::probeServerReachable);
+    static LanApiException transportFailure(data.DatabaseMode mode, ConnectionProbe probe, Runnable onGatewayLoss) {
+        // Store registers keep open carts and drafts. The server still authorizes every request.
+        if (!probe.reachable() && mode == data.DatabaseMode.REMOTE_ADMIN
+                && !Thread.currentThread().isInterrupted()) {
+            onGatewayLoss.run();
+        }
+        String message = probe.reachable()
+                ? "The SmartStock server is reachable again. This request was interrupted."
+                : "The SmartStock server is temporarily unreachable. Check the connection and try again when it returns.";
+        return new LanApiException("SERVER_UNREACHABLE", message, true);
     }
 
     @FunctionalInterface
@@ -1916,22 +2152,49 @@ public final class LanApiClient {
         return new ConnectionProbe(false, failure.getClass().getSimpleName());
     }
 
-    private static void probeServerReachable(int attempt) throws Exception {
-        // Each check uses a new pinned connection. The second check also tries
-        // the certificate-covered computer name even if stale .local DNS resolves.
-        resetTransport(true, false);
-        URI endpoint = baseUri();
-        if (attempt > 0 && endpoint.getHost().toLowerCase(Locale.ROOT).endsWith(".local")) {
-            String alias = endpoint.getHost().substring(0, endpoint.getHost().length() - 6);
-            if (!alias.isBlank()) endpoint = URI.create("https://" + alias + ":" + endpoint.getPort());
+    private static void probeServerReachable(URI failedEndpoint, HttpClient failedClient, int attempt)
+            throws Exception {
+        HttpClient client;
+        synchronized (TRANSPORT_LOCK) {
+            if (!failedEndpoint.equals(cachedBaseUri)) {
+                throw new IllegalStateException("The SmartStock endpoint changed.");
+            }
+            // Rotate the failed pool once even when several background calls fail together.
+            if (cachedPinnedClient == failedClient) cachedPinnedClient = null;
+            client = pinnedClient();
         }
-        HttpRequest request = HttpRequest.newBuilder(endpoint.resolve("/v1/health"))
-                .timeout(Duration.ofSeconds(5)).GET().build();
-        pinnedClient().send(request, HttpResponse.BodyHandlers.discarding());
-        cachedBaseUri = endpoint;
-        SessionDataCache.setEndpoint(endpoint.toString());
+        URI endpoint = attempt == 0 ? failedEndpoint : alternateProbeEndpoint(failedEndpoint, configuredServerHost());
+        probeTransport(client, endpoint);
+        synchronized (TRANSPORT_LOCK) {
+            if (cachedPinnedClient == client && failedEndpoint.equals(cachedBaseUri)) {
+                cachedBaseUri = endpoint;
+                SessionDataCache.setEndpoint(endpoint.toString());
+            }
+        }
     }
 
+    static URI alternateProbeEndpoint(URI endpoint, String configuredHost) throws java.net.URISyntaxException {
+        // Try the paired .local name and its certificate-covered Windows alias in either direction.
+        String host = endpoint.getHost();
+        if (host.toLowerCase(Locale.ROOT).endsWith(".local")) {
+            String alias = host.substring(0, host.length() - 6);
+            if (!alias.isBlank()) return new URI("https", null, alias, endpoint.getPort(), null, null, null);
+        }
+        if (configuredHost != null && configuredHost.trim().equalsIgnoreCase(host + ".local")) {
+            return new URI("https", null, configuredHost.trim(), endpoint.getPort(), null, null, null);
+        }
+        return endpoint;
+    }
+
+    /** Checks HTTPS reachability without replaying a write or waiting for database readiness. */
+    static void probeTransport(HttpClient client, URI endpoint) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(endpoint.resolve("/v1/health"))
+                .timeout(Duration.ofSeconds(5))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                .build();
+        // An HTTP response also proves reachability on servers predating HEAD support.
+        client.send(request, HttpResponse.BodyHandlers.discarding());
+    }
 
     record ConnectionProbe(boolean reachable, String failureType) { }
 
@@ -1947,9 +2210,7 @@ public final class LanApiClient {
     }
 
     private static void reportConnectionLoss() {
-        data.DatabaseMode mode = DatabaseConfig.load().mode();
-        if ((mode != data.DatabaseMode.CLIENT && mode != data.DatabaseMode.REMOTE_ADMIN)
-                || !CONNECTION_LOSS_REPORTED.compareAndSet(false, true)) {
+        if (!CONNECTION_LOSS_REPORTED.compareAndSet(false, true)) {
             return;
         }
         try {
@@ -1995,7 +2256,7 @@ public final class LanApiClient {
             InventoryCatalogCache.refreshAfterMutation().exceptionally(failure -> null);
             return;
         }
-        boolean mutation = (path.startsWith("/v1/store-keys/") && !path.endsWith("/list") && !path.endsWith("/history") && !path.endsWith("/resolve")) || path.endsWith("/update") || path.endsWith("/save")
+        boolean mutation = (path.startsWith("/v1/store-keys/") && !path.endsWith("/stores") && !path.endsWith("/list") && !path.endsWith("/history") && !path.endsWith("/resolve")) || path.endsWith("/update") || path.endsWith("/save")
                 || path.endsWith("/create") || path.endsWith("/receive")
                 || path.endsWith("/assign") || path.endsWith("/unassign")
                 || path.endsWith("/open") || path.endsWith("/close")
@@ -2276,7 +2537,18 @@ public final class LanApiClient {
                                   BigDecimal creditLimit, BigDecimal currentBalance,
                                   BigDecimal availableCredit, boolean business,
                                   String customerTypeName, String phone,boolean requireChargeAuthorization,
-                                  boolean salesDiscountEnabled,BigDecimal salesDiscountPercent) { }
+                                  boolean salesDiscountEnabled,BigDecimal salesDiscountPercent,
+                                  String additionalPhone1, String additionalPhone2) {
+        public CustomerAccount(int customerId, String accountNumber, String customerName,
+                               BigDecimal creditLimit, BigDecimal currentBalance, BigDecimal availableCredit,
+                               boolean business, String customerTypeName, String phone,
+                               boolean requireChargeAuthorization, boolean salesDiscountEnabled,
+                               BigDecimal salesDiscountPercent) {
+            this(customerId, accountNumber, customerName, creditLimit, currentBalance, availableCredit,
+                    business, customerTypeName, phone, requireChargeAuthorization, salesDiscountEnabled,
+                    salesDiscountPercent, null, null);
+        }
+    }
     public record CashDrawerStatus(Long cashDrawerId, String drawerName, Long sessionId,
                                    boolean assigned, boolean activeSession) { }
     public record SalesSettings(boolean vatEnabled, boolean departmentVat, BigDecimal fixedVatRate,
@@ -2335,7 +2607,7 @@ public final class LanApiClient {
     public record NamedId(int id,String name) { }
     public record LookupItem(String itemType,int itemId,String name,String description,String code,int quantityOnHand,
                              String itemTypeName,String brandName,BigDecimal price,String color,String flavor,String imageUrl,
-                             String size) { }
+                             String size,String barcode,String labelName) { }
     public record ReceivingBarcodeRequest(String itemType,int itemId,String barcode) { }
     public record ReceivingBarcodeResult(String itemType,int itemId,String barcode,String destination) { }
     public record InventoryRequest(String search,String stockFilter,String department,String productType,String itemType,String brand,
@@ -2457,7 +2729,7 @@ public final class LanApiClient {
                                         boolean whatsappOptIn,String whatsappConsentPhone,boolean requireChargeAuthorization,
                                         boolean salesDiscountEnabled,BigDecimal salesDiscountPercent,
                                         boolean invoiceDiscountEnabled,BigDecimal invoiceDiscountPercent,
-                                        boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt,BigDecimal minutesDue,BigDecimal accountCreditAvailable,String additionalPhone1,String additionalPhone2,String phoneLabel,String additionalPhone1Label,String additionalPhone2Label) { }
+                                        boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,boolean customOrderDepositExempt,BigDecimal minutesDue,BigDecimal accountCreditAvailable,String additionalPhone1,String additionalPhone2,String phoneLabel,String additionalPhone1Label,String additionalPhone2Label,boolean creditOnHold) { }
     public record CustomerAccountSaveRequest(Integer customerId,String accountNumber,String name,Integer customerTypeId,
                                              String phone,String email,BigDecimal creditLimit,
                                              boolean active,String accountNotes,Integer customerSince,String customerPhotoUrl,boolean whatsappOptIn,
@@ -2544,9 +2816,9 @@ public final class LanApiClient {
     public record DeviceAdminUpdate(String action,String deviceId,boolean approved,
                                     boolean persistentLoginAllowed,boolean autoLogoutEnabled,
                                     int autoLogoutMinutes,boolean allowSales,boolean allowOrders,
-                                    String notes,String deviceName,String receiptCode,Boolean allowStudio) {
+                                    String notes,String deviceName,String receiptCode,Boolean allowStudio,Boolean autoLaunchEnabled) {
         public DeviceAdminUpdate(String action,String deviceId,boolean approved,boolean persistentLoginAllowed,boolean autoLogoutEnabled,int autoLogoutMinutes,boolean allowSales,boolean allowOrders,String notes,String deviceName,String receiptCode) {
-            this(action,deviceId,approved,persistentLoginAllowed,autoLogoutEnabled,autoLogoutMinutes,allowSales,allowOrders,notes,deviceName,receiptCode,null);
+            this(action,deviceId,approved,persistentLoginAllowed,autoLogoutEnabled,autoLogoutMinutes,allowSales,allowOrders,notes,deviceName,receiptCode,null,null);
         }
     }
     public record SchedulerBrowserDevice(String deviceId,String deviceName,String employeeName,String username,
@@ -2576,7 +2848,11 @@ public final class LanApiClient {
     public record GmailAuthorizationStart(String state,String authorizationUrl,String expiresAt) { }
     public record GmailTestResult(String senderEmail,String recipientEmail,String messageId,String category) { }
     public record TimeClockPunchState(boolean requiresOverride,boolean requesterCanOverride) { }
-    public record ScheduleMutation(Integer locationId,java.time.LocalDate date,Integer userId,UUID shiftId,java.time.LocalTime lunchStart,java.time.LocalDate endDate,String name,List<UUID>shiftIds,Boolean active) { }
+    public record ScheduleMutation(Integer locationId,java.time.LocalDate date,Integer userId,UUID shiftId,java.time.LocalTime lunchStart,java.time.LocalDate endDate,String name,List<UUID>shiftIds,Boolean active,Integer lunchDurationMinutes) {
+        public ScheduleMutation(Integer locationId,java.time.LocalDate date,Integer userId,UUID shiftId,java.time.LocalTime lunchStart,java.time.LocalDate endDate,String name,List<UUID>shiftIds,Boolean active) {
+            this(locationId,date,userId,shiftId,lunchStart,endDate,name,shiftIds,active,null);
+        }
+    }
     private record ScheduleDay(java.time.LocalDate date,List<EmployeeScheduleService.Assignment>assignments) { }
     public record PermissionRecord(String key,String label,String group,String subgroup,String description) { }
     public record RoleRecord(int roleId,String name,String description) { public RoleRecord(int roleId,String name){this(roleId,name,"");} }

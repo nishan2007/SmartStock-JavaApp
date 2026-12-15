@@ -3,11 +3,13 @@ package ui.screens;
 import ui.design.DeckersPalette;
 
 import ui.components.WrappingToolbarLayout;
+import ui.helpers.LetterPrintDialog;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.print.PageFormat;
+import java.awt.print.Printable;
 import java.awt.print.PrinterException;
 import java.awt.print.PrinterJob;
 import java.util.List;
@@ -21,8 +23,9 @@ public final class LetterDocumentView extends JPanel {
     private final JButton previous = new JButton("Previous"), next = new JButton("Next");
     private final Sheet sheet = new Sheet();
     private final JScrollPane scroll = new JScrollPane(sheet);
-    private List<String> pages = List.of();
-    private QuotationInvoiceDocumentPreview.HtmlPagePrintable printable;
+    private int pageCount;
+    private Printable printable;
+    private PageFormat format = QuotationInvoiceDocumentPreview.letterPageFormat();
     private BufferedImage pageImage;
     private int pageIndex;
     private String message = "Select a document to preview";
@@ -52,57 +55,80 @@ public final class LetterDocumentView extends JPanel {
         firePropertyChange("documentReady", true, false);
         if (imageLoader != null) imageLoader.cancel(true);
         long request = ++generation;
-        pages = QuotationInvoiceDocumentPreview.extractSalesDocumentPages(html);
+        List<String> pages = QuotationInvoiceDocumentPreview.extractSalesDocumentPages(html);
+        pageCount = pages.size();
+        format = QuotationInvoiceDocumentPreview.letterPageFormat();
         var prepared = new QuotationInvoiceDocumentPreview.HtmlPagePrintable(pages);
         if (html == null || !html.toLowerCase(java.util.Locale.ROOT).contains("<img")) {
-            printable = prepared; showPage(0); firePropertyChange("documentReady", false, true); return;
+            showReadyDocument(prepared);
+            return;
         }
-        printable = null; pageImage = null; message = "Loading letterhead…";
+        printable = null; pageImage = null; pageIndex = 0; message = "Loading letterhead…";
         updateNavigation(); sheet.repaint();
         imageLoader = new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() { prepared.prepareImages(); return null; }
             @Override protected void done() {
                 if (request != generation || isCancelled()) return;
-                try { get(); printable = prepared; showPage(0); firePropertyChange("documentReady", false, true); }
+                try { get(); showReadyDocument(prepared); }
                 catch (Exception ex) { showMessage("Could not prepare document images. Reload the preview."); }
             }
         };
         imageLoader.execute();
     }
 
+    void setDocument(Printable document, PageFormat pageFormat, int pages) {
+        showMessage("Loading document…");
+        pageCount = pages;
+        format = pageFormat;
+        showReadyDocument(document);
+    }
+
+    private void showReadyDocument(Printable prepared) {
+        printable = prepared;
+        showPage(0);
+        if (printable != null) firePropertyChange("documentReady", false, true);
+    }
+
     public void showMessage(String text) {
         firePropertyChange("documentReady", true, false);
         generation++;
         if (imageLoader != null) imageLoader.cancel(true);
-        pages = List.of(); printable = null; pageImage = null;
+        pageCount = 0; printable = null; pageImage = null;
         message = text; pageIndex = 0; updateNavigation(); sheet.revalidate(); sheet.repaint();
     }
 
     private void showPage(int index) {
-        if (printable == null || index < 0 || index >= pages.size()) return;
+        if (printable == null || index < 0 || index >= pageCount) return;
         pageIndex = index;
         pageImage = new BufferedImage(LETTER_WIDTH * 2, LETTER_HEIGHT * 2, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = pageImage.createGraphics();
         try {
             g.setColor(Color.WHITE); g.fillRect(0, 0, pageImage.getWidth(), pageImage.getHeight());
             g.scale(2, 2);
-            printable.print(g, QuotationInvoiceDocumentPreview.letterPageFormat(), pageIndex);
+            if (printable.print(g, format, pageIndex) != Printable.PAGE_EXISTS) {
+                showMessage("Could not render the document. Reload the preview.");
+                return;
+            }
+        } catch (PrinterException error) {
+            showMessage("Could not render the document. Reload the preview.");
+            return;
         } finally { g.dispose(); }
         updateNavigation(); sheet.revalidate(); sheet.repaint();
         SwingUtilities.invokeLater(() -> scroll.getViewport().setViewPosition(new Point()));
     }
 
     private void updateNavigation() {
-        previous.setEnabled(printable != null && pageIndex > 0); next.setEnabled(printable != null && pageIndex + 1 < pages.size());
-        pageLabel.setText(pages.isEmpty() ? "No document" : "Page " + (pageIndex + 1) + " of " + pages.size());
+        previous.setEnabled(printable != null && pageIndex > 0); next.setEnabled(printable != null && pageIndex + 1 < pageCount);
+        pageLabel.setText(pageCount == 0 ? "No document" : "Page " + (pageIndex + 1) + " of " + pageCount);
     }
 
     public void printDocument(Component owner, String title) {
         if (printable == null) return;
         try {
             PrinterJob job = PrinterJob.getPrinterJob();
-            job.setJobName(title); job.setPrintable(printable, QuotationInvoiceDocumentPreview.letterPageFormat());
-            if (job.printDialog()) job.print();
+            job.setJobName(title);
+            job.setPrintable(printable, format);
+            LetterPrintDialog.print(owner, job, format);
         } catch (PrinterException ex) {
             JOptionPane.showMessageDialog(owner, ex.getMessage(), "Print document", JOptionPane.ERROR_MESSAGE);
         }

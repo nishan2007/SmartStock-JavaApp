@@ -25,7 +25,7 @@ final class CustomOrderSizeSets {
                              List<CustomOrderSizeSetEditor.SizeQuantity> sizes, boolean pending, boolean round) {
         if ((shared.customerItem() == null && !CustomOrderSizeSetEditor.supportsSizes(item)) || sizes.isEmpty())
             throw new IllegalArgumentException("Select a per-item priced catalogue item and its sizes.");
-        Set<Long> seen = new HashSet<>(); int total = 0;
+        Set<Long> seen = new HashSet<>();
         String colour = sizes.get(0).variant().effectiveColor();
         List<Unit> result = new ArrayList<>();
         for (var size : sizes) {
@@ -33,8 +33,6 @@ final class CustomOrderSizeSets {
             if (variant.variantId() == null || !seen.add(variant.variantId())) throw new IllegalArgumentException("Select each size only once.");
             if (variant.effectiveSize() == null || variant.effectiveSize().isBlank() || !Objects.equals(colour, variant.effectiveColor()))
                 throw new IllegalArgumentException("All sizes in a set must have the same colour.");
-            total = Math.addExact(total, size.quantity());
-            if (total > 5000) throw new IllegalArgumentException("A shirt set may contain up to 5,000 shirts.");
             BigDecimal configured = variant.fixedPrice() == null ? item.fixedPrice() : variant.fixedPrice();
             if (!pending && (configured == null || configured.signum() < 0)) throw new IllegalArgumentException("This size has no valid catalogue price.");
             BigDecimal base = pending ? BigDecimal.ZERO : configured;

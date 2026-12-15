@@ -19,6 +19,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class CustomOrdersWorkflowRegressionTest {
     @Test
+    void increasingOnePieceKeepsItsIdOnlyOnceAndLeavesOtherItemsAlone() {
+        var request = new com.google.gson.Gson().fromJson("""
+                {"itemName":"Mug","pricingType":"FIXED","unitPrice":100,"printAddons":[]}
+                """, services.CustomOrderDataService.OrderLineRequest.class);
+        var first = new CustomOrders.CartLine(request);
+        var second = new CustomOrders.CartLine(request);
+        var edited = new CustomOrders.CartLine(request);
+        var extra = new CustomOrders.CartLine(request);
+        var ids = new java.util.IdentityHashMap<CustomOrders.CartLine,Long>();
+        ids.put(first,10L);
+        ids.put(second,11L);
+        var result = CustomOrders.replaceAmendmentPieces(List.of(first,second),List.of(edited,extra),0,false,ids);
+        assertEquals(List.of(edited,extra,second),result);
+        assertEquals(10L,ids.get(edited));
+        assertFalse(ids.containsKey(extra));
+        assertEquals(11L,ids.get(second));
+    }
+
+    @Test
+    void savedOrderAllowsSingleLineQuantityButSizeSetsUseTheirBreakdown() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new CustomOrdersNewOrderTabPanel(new NoOpHandler());
+            panel.configureAmendment("Edit", new JLabel(), () -> {}, () -> {}, () -> {});
+            panel.setEditingLine(true);
+            assertTrue(panel.lineQuantityField.isEnabled());
+            assertEquals("1", panel.lineQuantityField.getText());
+            panel.setEditingSet();
+            assertFalse(panel.lineQuantityField.isEnabled());
+        });
+    }
+
+    @Test
     void laterPaymentAcceptsFormattedAmountsAndRejectsEmptyOrNonpositiveAmounts() {
         assertEquals(new BigDecimal("15000.50"),CustomOrders.parseOrderPaymentAmount(" 15,000.50 "));
         for(String value:new String[]{"", "bad", "0", "-1"})
@@ -32,10 +64,61 @@ final class CustomOrdersWorkflowRegressionTest {
             assertEquals("Update Line", panel.addLineButton.getText());
             assertTrue(panel.cancelLineEditButton.isVisible());
             assertFalse(panel.lineQuantityField.isEnabled());
+            panel.setEditingSet();
+            assertEquals("Update Set", panel.addLineButton.getText());
             panel.setEditingLine(false);
             assertEquals("Add Line", panel.addLineButton.getText());
             assertFalse(panel.cancelLineEditButton.isVisible());
             assertTrue(panel.lineQuantityField.isEnabled());
+        });
+    }
+    @Test
+    void inventoryBatchUsesItsOwnActionsAndLocksSingleItemSelectors() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel = new CustomOrdersNewOrderTabPanel(new NoOpHandler());
+            panel.setInventoryBatch(true);
+            assertEquals("Add Items", panel.addLineButton.getText());
+            assertEquals("Edit Inventory Selection...", panel.inventoryItemButton.getText());
+            assertEquals("Cancel Items", panel.cancelLineEditButton.getText());
+            assertTrue(panel.cancelLineEditButton.isVisible());
+            assertFalse(panel.orderItemBox.isEnabled());
+            assertFalse(panel.lineQuantityField.isEnabled());
+
+            panel.setInventoryBatch(false);
+            panel.setEditingLine(false);
+            assertEquals("Add Line", panel.addLineButton.getText());
+            assertTrue(panel.orderItemBox.isEnabled());
+            assertTrue(panel.lineQuantityField.isEnabled());
+        });
+    }
+
+    @Test
+    void setActionsAreAvailableFromTheCartSummary() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            boolean[] selected = {false};
+            List<String> actions = new ArrayList<>();
+            var panel = new CustomOrdersNewOrderTabPanel(new NoOpHandler() {
+                @Override public boolean cartSetSelected() { return selected[0]; }
+                @Override public void editOrderSet() { actions.add("edit set"); }
+                @Override public void removeOrderSet() { actions.add("remove set"); }
+            });
+            List<AbstractButton> buttons = new ArrayList<>();
+            collectButtons(panel, buttons);
+            var edit = buttons.stream().filter(b -> "Edit Set".equals(b.getText())).findFirst().orElseThrow();
+            var remove = buttons.stream().filter(b -> "Remove Set".equals(b.getText())).findFirst().orElseThrow();
+            assertTrue(edit.isVisible());
+            assertFalse(edit.isEnabled());
+            assertFalse(remove.isEnabled());
+            panel.quantitySummaryModel.addElement("3 × Shirt set / Small × 1, Medium × 2");
+            selected[0] = true;
+            panel.quantitySummaryList.setSelectedIndex(0);
+            edit.doClick();
+            remove.doClick();
+            assertEquals(List.of("edit set", "remove set"), actions);
+            selected[0] = false;
+            panel.quantitySummaryList.clearSelection();
+            assertFalse(edit.isEnabled());
+            assertFalse(remove.isEnabled());
         });
     }
     @Test
@@ -121,7 +204,7 @@ final class CustomOrdersWorkflowRegressionTest {
             List<AbstractButton> buttons = new ArrayList<>();
             collectButtons(panel, buttons);
 
-            for (String label : List.of("Lookup", "Add Placement", "Delete Line", "Clear Order", "Back", "Next")) {
+            for (String label : List.of("Lookup", "Add Placement", "Delete Line", "Clear Order", "Back", "Review order")) {
                 AbstractButton button = buttons.stream().filter(candidate -> label.equals(candidate.getText()))
                         .findFirst().orElseThrow(() -> new AssertionError("Missing button: " + label));
                 assertTrue(button.getUI() instanceof BasicButtonUI, label + " must paint its configured background");
@@ -137,6 +220,195 @@ final class CustomOrdersWorkflowRegressionTest {
                 new JTextField("100.00"), "upfront payment", true));
         assertThrows(IllegalArgumentException.class, () -> CustomOrders.wholeDollar(
                 new JTextField("100.50"), "upfront payment", true));
+    }
+
+    @Test void confirmationKeepsCustomerDueDateAndPaymentTogether() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var panel=new CustomOrdersNewOrderTabPanel(new NoOpHandler(){
+                @Override public void fillPayment(boolean full){assertFalse(full);}
+            });
+            panel.customerInfoPanel.restoreDraft(new CustomerInfoPanel.Draft(
+                    new services.CustomOrderDataService.CustomerOption(4,"Maya Singh","+5927058194","C-1042","maya@example.com",false,false,null,false),
+                    "Maya Singh","+5927058194","C-1042","maya@example.com",false));
+            var shirts=new ArrayList<CustomOrders.CartLine>();
+            var shirt=new services.CustomOrderDataService.CustomItemOption(1L,"T-shirt","Large","Red",null,"T-SHIRT","FIXED",
+                    new BigDecimal("1000"),false,null,null,null,null,null);
+            new OrderItemPicker.Choice(shirt,null,12,shirt.fixedPrice()).append(shirts);
+            panel.cartContents(shirts,false,new BigDecimal("12000"));
+            var buttons=new ArrayList<AbstractButton>();
+            collectButtons(panel,buttons);
+            java.util.function.Consumer<String> click=label->buttons.stream().filter(b->label.equals(b.getText()))
+                    .findFirst().orElseThrow().doClick();
+            click.accept("Review order");
+            panel.reviewLineCountLabel.setText("Order review · 12 pieces");
+            panel.reviewOrderTotalLabel.setText("Order Total: $12,000");
+            panel.reviewMinimumDepositLabel.setText("Minimum Deposit Required: $6,000");
+            panel.reviewLineModel.addElement(new CustomOrdersNewOrderTabPanel.ReviewRow("T-shirt / Small / Red × 2","G$2,000","Custom · G$1,000 base\nPrint add-ons: DTF / Front / TEAM RED"));
+            panel.reviewLineModel.addElement(new CustomOrdersNewOrderTabPanel.ReviewRow("T-shirt / Large / Red × 3","G$3,000","Custom · G$1,000 base\nPrint add-ons: DTF / Front / TEAM RED"));
+            panel.reviewLineModel.addElement(new CustomOrdersNewOrderTabPanel.ReviewRow("T-shirt / Medium / Blue × 4","G$4,000","Custom · G$1,000 base\nPrint add-ons: DTF / Front / TEAM BLUE"));
+            panel.reviewLineModel.addElement(new CustomOrdersNewOrderTabPanel.ReviewRow("T-shirt / Large / Blue × 3","G$3,000","Custom · G$1,000 base\nPrint add-ons: DTF / Front / TEAM BLUE"));
+            if(Boolean.getBoolean("smartstock.preview.orders"))for(int w:new int[]{1320,1000,760}){
+                panel.setSize(w,650);
+                for(int i=0;i<4;i++)layoutTree(panel);
+                var image=new java.awt.image.BufferedImage(w,650,java.awt.image.BufferedImage.TYPE_INT_RGB);
+                var g=image.createGraphics();panel.printAll(g);g.dispose();
+                try {javax.imageio.ImageIO.write(image,"png",new java.io.File("target/review-"+w+".png"));}
+                catch(java.io.IOException ex){throw new AssertionError(ex);}
+            }
+            click.accept("Continue to confirmation");
+            click.accept("In 7 days");
+            assertTrue(panel.dueDateEnabledBox.isSelected());
+            assertEquals(java.time.LocalDate.now(ui.helpers.StoreTimeZoneHelper.getStoreZone()).plusDays(7),panel.dueDateField.getSelectedDate());
+            panel.cashPaymentButton.doClick();
+            panel.paymentOptions(false,false,true,true);
+            panel.upfrontPaymentField.setText("6000");
+            panel.paymentTotalLabel.setText("Order total   G$12,000");
+            panel.balanceDueLabel.setText("Balance due   G$6,000");
+            panel.paymentMinimumDepositLabel.setText("Minimum deposit   G$6,000");
+            panel.orderNotesArea.setText("Collect after 2 pm");
+            for (int w:new int[]{1320,1900,1000,760}) {
+                int height=w==1900?935:650;
+                panel.setSize(w,height);
+                for(int i=0;i<5;i++) layoutTree(panel);
+                var workspace=(OrderWorkspaceLayout)SwingUtilities.getAncestorOfClass(OrderWorkspaceLayout.class,panel.balanceDueLabel);
+                if(w==1900){
+                    assertEquals(workspace.getParent().getHeight(),workspace.getHeight());
+                    assertEquals(workspace.getHeight(),workspace.getComponent(0).getHeight());
+                    assertEquals(workspace.getHeight(),workspace.getComponent(1).getHeight());
+                    assertTrue(panel.orderNotesArea.getHeight()>300);
+                    var list=find((Container)workspace.getComponent(1),JList.class);
+                    assertEquals(panel.reviewLineModel,list.getModel());
+                    assertTrue(list.getHeight()>200);
+                    var balance=SwingUtilities.convertRectangle(panel.balanceDueLabel.getParent(),panel.balanceDueLabel.getBounds(),workspace);
+                    assertTrue(workspace.getHeight()-balance.getMaxY()<30);
+                }
+                if(w==760)assertTrue(workspace.getComponent(1).getY()>=workspace.getComponent(0).getHeight());
+                assertTrue(panel.upfrontPaymentField.getWidth()>100);
+                assertTrue(panel.customerInfoPanel.getWidth()>200);
+                assertTrue(panel.paymentTotalLabel.getWidth()>200);
+                assertTrue(panel.balanceDueLabel.getWidth()>200);
+                assertTrue(panel.dueDateField.getWidth()>=90);
+                if (Boolean.getBoolean("smartstock.preview.orders")) {
+                    var image=new java.awt.image.BufferedImage(w,height,java.awt.image.BufferedImage.TYPE_INT_RGB);
+                    var g=image.createGraphics();
+                    panel.printAll(g);
+                    g.dispose();
+                    try {javax.imageio.ImageIO.write(image,"png",new java.io.File("target/confirm-"+w+".png"));}
+                    catch(java.io.IOException e){throw new AssertionError(e);}
+                }
+            }
+            click.accept("Back");
+            click.accept("Continue to confirmation");
+            assertEquals("6000",panel.upfrontPaymentField.getText());
+            assertEquals("Collect after 2 pm",panel.orderNotesArea.getText());
+            assertEquals(4,panel.customerInfoPanel.getSelectedCustomer().customerId());
+        });
+    }
+
+    private static void layoutTree(Container parent) {
+        parent.doLayout();
+        for (Component child:parent.getComponents()) if(child instanceof Container c && c.isVisible())layoutTree(c);
+    }
+
+    @Test void headerQueuesRepeatedScansAndShowsQuickPicksOnCart() throws Exception {
+        var added=new java.util.concurrent.CountDownLatch(2);
+        var calls=new ArrayList<String>();
+        SwingUtilities.invokeAndWait(()->{
+            var panel=new CustomOrdersNewOrderTabPanel(new NoOpHandler(){
+                @Override public void quickPicks(){calls.add("Quick Picks");}
+                @Override public OrderCartScan.Result lookupScan(String code){
+                    var item=new services.CustomOrderDataService.CustomItemOption(1L,"Cap","M","Red",code,"CAP","FIXED",
+                            BigDecimal.TEN,false,null,null,null,null,null);
+                    return new OrderCartScan.Result(List.of(new OrderCartScan.Match(item,null,null)),false);
+                }
+                @Override public void addScan(OrderCartScan.Match result){
+                    calls.add(result.item().sku());
+                    added.countDown();
+                }
+            });
+            var scan=find(panel,OrderCartScan.class);
+            var buttons=new ArrayList<AbstractButton>();
+            collectButtons(scan.getParent().getParent(),buttons);
+            buttons.stream().filter(b->"Quick Picks".equals(b.getText())).findFirst().orElseThrow().doClick();
+            for(int i=0;i<2;i++){
+                scan.field.setText("001234");
+                scan.field.postActionEvent();
+                assertEquals("",scan.field.getText());
+            }
+            assertTrue(panel.scanPending());
+        });
+        assertTrue(added.await(5,java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(List.of("Quick Picks","001234","001234"),calls);
+    }
+
+    @Test void orderBuilderStartsExpandedToSizesAndSelectionSurvivesCollapse() throws Exception {
+        SwingUtilities.invokeAndWait(()->{
+            var panel=new CustomOrdersNewOrderTabPanel(new NoOpHandler());
+            var lines=new ArrayList<CustomOrders.CartLine>();
+            int id=0;
+            for(String color:List.of("Red","Blue")){
+                var item=new services.CustomOrderDataService.CustomItemOption((long)++id,"T-shirt",null,color,null,"T-SHIRT","FIXED",
+                        new BigDecimal("1000"),true,null,null,null,null,null);
+                for(String size:List.of(color.equals("Red")?"Small":"Medium","Large")){
+                    var variant=new services.CustomOrderDataService.VariantOption((long)++id,size,size,color,size,color,null,new BigDecimal("1000"));
+                    new OrderItemPicker.Choice(item,variant,size.equals("Large")?3:size.equals("Small")?2:4,variant.fixedPrice()).append(lines);
+                }
+            }
+            panel.cartContents(lines,false,new BigDecimal("12000"));
+            var table=find(panel,OrderPieceTable.class);
+            assertNotNull(table);
+            assertEquals(6,table.table.getRowCount());
+            assertEquals(12,table.checked().size());
+            var quick=find(table,javax.swing.JComboBox.class);
+            quick.setSelectedItem("All Red, Large");
+            assertEquals(3,table.checked().size());
+            assertTrue(table.checked().stream().allMatch(line->"Large".equals(line.request().itemSize())&&
+                    "Red".equals(line.request().itemColor())));
+            table.choose(List.of());
+            table.table.setRowSelectionInterval(0,0);
+            table.table.getActionMap().get("SPACE").actionPerformed(null);
+            assertEquals(5,table.checked().size());
+            table.table.setRowSelectionInterval(2,2);
+            table.table.getActionMap().get("ENTER").actionPerformed(null);
+            assertEquals(9,table.table.getRowCount());
+            table.table.setRowSelectionInterval(4,4);
+            table.table.getActionMap().get("SPACE").actionPerformed(null);
+            assertEquals(4,table.checked().size());
+            table.table.setRowSelectionInterval(2,2);
+            table.table.getActionMap().get("ENTER").actionPerformed(null);
+            assertEquals(4,table.checked().size());
+            table.choose(lines);
+            find(panel,OrderPrintPanel.class).catalog(List.of(),List.of("Front","Back"),true);
+            for(int w:new int[]{1320,1900,1000,760}){
+                int height=w==1900?935:650;
+                panel.setSize(w,height);
+                for(int i=0;i<4;i++)layoutTree(panel);
+                assertTrue(table.table.getWidth()>380);
+                var workspace=(OrderWorkspaceLayout)SwingUtilities.getAncestorOfClass(OrderWorkspaceLayout.class,table);
+                if(w==1900){
+                    assertEquals(workspace.getParent().getHeight(),workspace.getHeight());
+                    assertEquals(workspace.getHeight(),workspace.getComponent(0).getHeight());
+                    assertEquals(workspace.getHeight(),workspace.getComponent(1).getHeight());
+                    assertTrue(table.table.getParent().getHeight()>550);
+                    assertTrue(find(find(panel,OrderPrintPanel.class),JTextArea.class).getHeight()>100);
+                }
+                if(w==760)assertTrue(workspace.getComponent(1).getY()>=workspace.getComponent(0).getHeight());
+                if(Boolean.getBoolean("smartstock.preview.orders")){
+                    var image=new java.awt.image.BufferedImage(w,height,java.awt.image.BufferedImage.TYPE_INT_RGB);
+                    var g=image.createGraphics();panel.printAll(g);g.dispose();
+                    try {javax.imageio.ImageIO.write(image,"png",new java.io.File("target/order-"+w+".png"));}
+                    catch(java.io.IOException ex){throw new AssertionError(ex);}
+                }
+            }
+        });
+    }
+    private static <T> T find(Container p,Class<T> type){
+        if(type.isInstance(p))return type.cast(p);
+        for(Component c:p.getComponents())if(c instanceof Container container){
+            T found=find(container,type);
+            if(found!=null)return found;
+        }
+        return null;
     }
 
     private static void collectButtons(Container container, List<AbstractButton> buttons) {

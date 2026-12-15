@@ -5,6 +5,8 @@ import ui.design.DeckersPalette;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.util.Base64;
@@ -72,6 +74,8 @@ final class ProductAdReviewPanel extends JPanel {
         refresh.addActionListener(e->reload(list.getSelectedValue(),list.getSelectedIndex()));
         filter.addActionListener(e->reload(null,0));
         approve.addActionListener(e->decide(true));reject.addActionListener(e->decide(false));
+        bindReviewShortcut(KeyEvent.VK_ENTER,"approve-ad",approve,"Ctrl+Enter");
+        bindReviewShortcut(KeyEvent.VK_DELETE,"reject-ad",reject,"Ctrl+Delete");
         edit.addActionListener(e->{
             var item=list.getSelectedValue();if(item==null)return;
             new ProductAdDialog(SwingUtilities.getWindowAncestor(this),
@@ -79,6 +83,20 @@ final class ProductAdReviewPanel extends JPanel {
                     ()->{changed.run();reload(item,list.getSelectedIndex());},item.kind()).setVisible(true);
         });
         reload(null,0);
+    }
+    private void bindReviewShortcut(int keyCode,String name,JButton button,String hint) {
+        KeyStroke key=KeyStroke.getKeyStroke(keyCode,KeyEvent.CTRL_DOWN_MASK);
+        Action action=new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                if(button.isEnabled())button.doClick(0);
+            }
+        };
+        getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(key,name);
+        getActionMap().put(name,action);
+        // The text area's binding takes precedence over the panel's when it has focus.
+        rejectionReason.getInputMap(WHEN_FOCUSED).put(key,name);
+        rejectionReason.getActionMap().put(name,action);
+        button.setToolTipText(hint);
     }
     boolean isWorking(){return working;}
     private String decision(){return switch(filter.getSelectedIndex()){case 1->"rejected";case 2->"approved";default->"pending";};}

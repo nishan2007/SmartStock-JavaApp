@@ -46,7 +46,7 @@ class CustomOrderInventoryServiceTest {
     @Test void rejectsOutOfStockWithoutRecordingMovement() {
         List<String> sql=new ArrayList<>();
         assertThrows(SQLException.class,()->CustomOrderInventoryService.consume(database(0,false,sql),1,2,7,1,1,"Staff","device","Register"));
-        assertEquals(1,sql.size());assertTrue(sql.get(0).contains("quantity_on_hand>=1"));
+        assertEquals(1,sql.size());assertTrue(sql.get(0).contains("quantity_on_hand>=?"));
     }
     @Test void earlierPartialRefundCannotRestockSameItemTwice() throws Exception {
         List<String> sql=new ArrayList<>();

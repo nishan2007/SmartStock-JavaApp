@@ -12,6 +12,51 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class StorefrontConfigTest {
+    @Test void managedSettingsRequireTheRegisteredInstanceAndCompanyWebsite(){
+        String instance=java.util.UUID.randomUUID().toString();
+        var saved=managedFixture(instance);
+        var config=StorefrontConfig.managedSettings(saved,instance,true);
+        assertEquals(instance,config.instanceId());
+        assertTrue(config.browseOnly());
+        assertEquals(32,config.sessionKey().length);
+        assertThrows(IllegalArgumentException.class,()->StorefrontConfig.managedSettings(saved,java.util.UUID.randomUUID().toString(),true));
+        saved.addProperty("origin","https://example.test");
+        assertThrows(IllegalArgumentException.class,()->StorefrontConfig.managedSettings(saved,instance,true));
+    }
+    @Test void managedEnrollmentProtectsCredentialsOnWindows(@TempDir Path directory)throws Exception{
+        Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("windows"));
+        String java=Path.of(System.getProperty("java.home"),"bin","java.exe").toString();
+        String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        Process process=new ProcessBuilder(java,"-Duser.home="+directory,"-Dsmartstock.environment=development",
+            "-cp",classpath,CredentialProbe.class.getName()).redirectErrorStream(true)
+            .redirectOutput(directory.resolve("credential-probe.log").toFile()).start();
+        try{
+            assertTrue(process.waitFor(30,TimeUnit.SECONDS));
+            assertEquals(0,process.exitValue());
+        }finally{if(process.isAlive())process.destroyForcibly();}
+        Path protectedFile=directory.resolve(".smartstock/credentials/smartstock-development-managed-storefront-registration.dpapi");
+        assertTrue(Files.isRegularFile(protectedFile));
+        assertFalse(Files.readString(protectedFile).contains("a".repeat(64)));
+    }
+    private static JsonObject managedFixture(String instance){
+        var saved=new JsonObject();
+        saved.addProperty("origin","https://www.deckers.gy");
+        saved.addProperty("instanceId",instance);
+        saved.addProperty("edgeKey","a".repeat(64));
+        saved.addProperty("sessionKey",Base64.getEncoder().encodeToString(new byte[32]));
+        return saved;
+    }
+    public static class CredentialProbe {
+        public static void main(String[] args)throws Exception{
+            String instance=java.util.UUID.randomUUID().toString();
+            var saved=managedFixture(instance);
+            StorefrontConfig.saveManaged(saved,instance);
+            String credential=StorefrontConfig.managedCredential();
+            utils.SecureCredentialStore.invalidate(credential);
+            if(!saved.toString().equals(utils.SecureCredentialStore.read(credential)))
+                throw new IllegalStateException("Managed credential could not be read back.");
+        }
+    }
     @Test void browsingIsTheDefaultAndTransactionsRequireAnExplicitSetting() {
         assertTrue(StorefrontConfig.browseOnly(null));
         assertTrue(StorefrontConfig.browseOnly(""));

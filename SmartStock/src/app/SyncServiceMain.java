@@ -38,11 +38,6 @@ public final class SyncServiceMain {
         }, "smartstock-sync-shutdown"));
 
         System.out.println("Starting SmartStock background sync service.");
-        services.StoreNetworkProvisioning.start(() -> {
-            LanApiServer current=lanApiServer;
-            if(current!=null)try{current.refreshMobileWebIdentity();}
-            catch(Exception e){throw new IllegalStateException("Browser listener reload failed.",e);}
-        });
         try {
             if (DatabaseConfig.load().mode() == DatabaseMode.SERVER) {
                 services.LocalDatabaseBootstrapService.reconcileConfiguredCredential();
@@ -106,7 +101,16 @@ public final class SyncServiceMain {
             try {
                 lanApiServer = LanApiServer.start();
                 schedulerWeb = SchedulerWebRuntimeController.start();
-                employeeWeb = EmployeeWebRuntimeController.start();
+                employeeWeb = EmployeeWebRuntimeController.start(lanApiServer);
+                services.StoreNetworkProvisioning.start(() -> {
+                    LanApiServer current=lanApiServer;
+                    if(current!=null){
+                        try{current.refreshManagedStorefront();}
+                        catch(Exception e){System.err.println("Managed storefront startup will retry: "+e.getClass().getSimpleName());}
+                        try{current.refreshMobileWebIdentity();}
+                        catch(Exception e){throw new IllegalStateException("Browser listener reload failed.",e);}
+                    }
+                },lanApiServer.hasStoreKeyRelayListener());
                 try {
                     walletEnrollment = WalletEnrollmentServer.startIfConfigured();
                 } catch (Exception walletError) {
@@ -124,7 +128,7 @@ public final class SyncServiceMain {
 
     private static void stopLanApiForInactiveRole() {
         if(ServerRoleGuard.state()!=ServerRoleGuard.State.PRIMARY&&ServerRoleGuard.state()!=ServerRoleGuard.State.DRAINING)
-            services.StoreNetworkProvisioning.fenceRemote();
+            services.StoreNetworkProvisioning.close();
         synchronized (SyncServiceMain.class) {
             if (schedulerWeb != null) {
                 schedulerWeb.close();
