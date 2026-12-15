@@ -7,6 +7,7 @@ import managers.SessionManager;
 import managers.SessionLogoutManager;
 import models.AppNotification;
 import services.LanApiClient;
+import services.RemoteAdminPolicy;
 import services.NotificationService;
 import services.InventoryCatalogCache;
 import ui.components.AppMenuBar;
@@ -1187,16 +1188,17 @@ public class MainMenu extends JFrame {
     }
 
     public void applyPermissions() {
-        boolean canMakeSale = PermissionManager.hasPermission("MAKE_SALE");
-        boolean canProcessReturns = PermissionManager.hasPermission("PROCESS_RETURNS");
-        boolean canBalanceDrawer = PermissionManager.hasPermission("BALANCE_DRAWER");
+        boolean atStore = !RemoteAdminPolicy.isRemoteAdminClient();
+        boolean canMakeSale = atStore && PermissionManager.hasPermission("MAKE_SALE");
+        boolean canProcessReturns = atStore && PermissionManager.hasPermission("PROCESS_RETURNS");
+        boolean canBalanceDrawer = atStore && PermissionManager.hasPermission("BALANCE_DRAWER");
         boolean canBalanceSheet = PermissionManager.hasPermission("BALANCE_SHEET")
                 || PermissionManager.hasPermission("END_OF_DAY")
                 || PermissionManager.hasPermission("PAYROLL_DASHBOARD");
         boolean canOrdersManagerDashboard = PermissionManager.hasPermission("ORDERS_MANAGER_DASHBOARD")
                 || PermissionManager.hasPermission("MANAGE_CUSTOM_ORDERS");
         boolean canReports = PermissionManager.hasReportsPermission();
-        boolean canEnterInventory = PermissionManager.hasPermission("RECEIVING_INVENTORY");
+        boolean canEnterInventory = atStore && PermissionManager.hasPermission("RECEIVING_INVENTORY");
         boolean canReceivingHistory = PermissionManager.hasPermission("VIEW_RECEIVING_HISTORY");
         boolean canStoreTransfer = PermissionManager.hasPermission("STORE_TRANSFER");
         boolean canCustomOrderItems = PermissionManager.canManageCustomItems();
@@ -1230,7 +1232,7 @@ public class MainMenu extends JFrame {
         boolean canWorkstationPreferences = hasWorkstationPreferencesPermission();
 
         setMenuButtonAuthorized(makeSaleButton, canMakeSale);
-        setMenuButtonAuthorized(salesTasksButton, PermissionManager.hasPermission("VIEW_SALES_TASKS"));
+        setMenuButtonAuthorized(salesTasksButton, atStore && PermissionManager.hasPermission("VIEW_SALES_TASKS"));
         setMenuButtonAuthorized(returnSaleButton, canProcessReturns);
         setMenuButtonAuthorized(balanceDrawButton, canBalanceDrawer);
         setMenuButtonAuthorized(changeBasketButton, canBalanceDrawer);
@@ -1258,9 +1260,9 @@ public class MainMenu extends JFrame {
         setMenuButtonAuthorized(addItemButton, canAddItem);
         setMenuButtonAuthorized(editItemsButton, canEditItem);
         setMenuButtonAuthorized(timeClockButton, canTimeClock);
-        setMenuButtonAuthorized(storeKeysButton, PermissionManager.hasPermission("STORE_KEYS_SELF")
+        setMenuButtonAuthorized(storeKeysButton, atStore && (PermissionManager.hasPermission("STORE_KEYS_SELF")
                 || PermissionManager.hasPermission("STORE_KEYS_ASSIST") || PermissionManager.hasPermission("STORE_KEYS_CONFIGURE")
-                || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN") || PermissionManager.hasPermission("STORE_KEYS_HISTORY"));
+                || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN") || PermissionManager.hasPermission("STORE_KEYS_HISTORY")));
         setMenuButtonAuthorized(payrollDashboardButton, canPayrollDashboard);
         setMenuButtonAuthorized(weeklyScheduleButton, canViewEmployeeSchedule);
         setMenuButtonAuthorized(employeeManagementButton, canEmployeeManagement);
@@ -1740,7 +1742,8 @@ public class MainMenu extends JFrame {
     }
 
     private void promptToStartDrawIfNeeded() {
-        if (drawStartPromptShownThisAppSession || !PermissionManager.hasPermission("BALANCE_DRAWER")) {
+        if (drawStartPromptShownThisAppSession || RemoteAdminPolicy.isRemoteAdminClient()
+                || !PermissionManager.hasPermission("BALANCE_DRAWER")) {
             return;
         }
         UiTaskRunner.submit(this,"main-menu.drawer-prompt",LanApiClient::currentCashDrawer,

@@ -80,8 +80,9 @@ public class DatabaseSetup extends JFrame {
         jdbcUrlField.setText(config.jdbcUrl());
         dbUserField.setText(config.dbUser());
         dbPasswordField.setText(config.dbPassword());
-        serverHostField.setText(registerSetupHost(initialMode, config.serverHost()));
-        serverPortSpinner.setValue(initialMode == DatabaseMode.SERVER ? config.serverPort() : 8443);
+        serverHostField.setText(initialMode == DatabaseMode.REMOTE_ADMIN && config.mode() != initialMode
+                ? "" : registerSetupHost(initialMode, config.serverHost()));
+        serverPortSpinner.setValue(setupPort(initialMode, config));
         locationIdField.setText(config.locationId() == null ? "" : String.valueOf(config.locationId()));
         SupabaseProjectConfig publicCloudConfig = SupabaseProjectConfig.load();
         supabaseProjectUrlField.setText(publicCloudConfig.url());
@@ -173,7 +174,13 @@ public class DatabaseSetup extends JFrame {
             else saveConfig();
         });
         closeButton.addActionListener(e -> dispose());
-        modeBox.addActionListener(e -> updateModeVisibility());
+        modeBox.addActionListener(e -> {
+            serverPortSpinner.setValue(setupPort(selectedMode(), config));
+            if (selectedMode() == DatabaseMode.REMOTE_ADMIN && config.mode() != selectedMode()) {
+                serverHostField.setText("");
+            }
+            updateModeVisibility();
+        });
 
         JPanel actionButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 4));
         actionButtons.add(advancedSettingsButton);
@@ -242,6 +249,16 @@ public class DatabaseSetup extends JFrame {
         return host;
     }
 
+    static int setupPort(DatabaseMode mode, DatabaseConfig saved) {
+        if (saved.mode() == mode && saved.serverPort() > 0 && saved.serverPort() <= 65535
+                && (mode == DatabaseMode.SERVER || saved.serverPort() != 5432)) return saved.serverPort();
+        return switch (mode) {
+            case REMOTE_ADMIN -> 443;
+            case SERVER -> 5432;
+            default -> 8443;
+        };
+    }
+
     private JPanel serviceSection(String title, JLabel state, String explanation, JPanel... operations) {
         JPanel section = new JPanel();
         section.setLayout(new BoxLayout(section, BoxLayout.Y_AXIS));
@@ -299,10 +316,6 @@ public class DatabaseSetup extends JFrame {
         boolean serverAdvanced = server && advancedSettingsVisible;
         setupTabs.setEnabledAt(1, server);
         if (!server && setupTabs.getSelectedIndex() == 1) setupTabs.setSelectedIndex(0);
-        int selectedPort = (Integer) serverPortSpinner.getValue();
-        if (server && selectedPort == 8443) serverPortSpinner.setValue(5432);
-        if (client && selectedPort == 5432) serverPortSpinner.setValue(8443);
-
         setRowVisible(modeBox, !server || serverAdvanced);
         setRowVisible(jdbcUrlField, serverAdvanced);
         setRowVisible(dbUserField, serverAdvanced);
@@ -444,20 +457,27 @@ public class DatabaseSetup extends JFrame {
     private boolean saveConfigWithLocation(Integer locationId) {
         char[] serverCredential = serverCloudCredentialField.getPassword();
         try {
-            boolean apiClient = selectedMode() == DatabaseMode.CLIENT || selectedMode() == DatabaseMode.DISPLAY || selectedMode() == DatabaseMode.REMOTE_ADMIN;
-            if (apiClient) LanApiClient.configureEndpoint(serverHostField.getText(), (Integer) serverPortSpinner.getValue());
+            DatabaseMode mode = selectedMode();
+            boolean apiClient = mode != DatabaseMode.SERVER;
+            String host = serverHostField.getText().trim();
+            int port = (Integer) serverPortSpinner.getValue();
             DatabaseConfig config = DatabaseConfig.fromForm(
-                    selectedMode(),
+                    mode,
                     apiClient ? "" : jdbcUrlField.getText().trim(),
                     apiClient ? "" : dbUserField.getText().trim(),
                     apiClient ? "" : new String(dbPasswordField.getPassword()),
-                    serverHostField.getText().trim(),
-                    (Integer) serverPortSpinner.getValue(),
+                    host,
+                    port,
                     locationId,
                     (Integer) syncIntervalSpinner.getValue()
             );
-            config.save();
-            if (selectedMode() == DatabaseMode.SERVER) {
+            if (apiClient) {
+                if (!Boolean.TRUE.equals(ResponsiveTask.await(this, "Saving the HTTPS connection...", () -> {
+                    LanApiClient.saveConnectionSettings(config);
+                    return Boolean.TRUE;
+                }))) return false;
+            } else {
+                LanApiClient.saveConnectionSettings(config);
                 SupabaseProjectConfig.savePublicConfig(
                         EnvironmentProfile.active(),
                         supabaseProjectUrlField.getText().trim(),
@@ -699,7 +719,6 @@ public class DatabaseSetup extends JFrame {
                     serverPortSpinner.setValue(selected.port());
                     locationIdField.setText(selected.locationId() == null || selected.locationId() <= 0
                             ? "" : String.valueOf(selected.locationId()));
-                    LanApiClient.configureEndpoint(selected.host(), selected.port());
                     statusLabel.setText(selected.locationId() == null || selected.locationId() <= 0
                             ? "Status: SmartStock service found, but it has no assigned store yet."
                             : "Status: SmartStock service and store found. Save, then an administrator can pair this register once.");

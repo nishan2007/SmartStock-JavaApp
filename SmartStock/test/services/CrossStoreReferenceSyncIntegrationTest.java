@@ -59,19 +59,30 @@ class CrossStoreReferenceSyncIntegrationTest {
         try(var connection=DriverManager.getConnection(jdbc,user,password)){
             connection.setAutoCommit(false);
             try{
-                try(var ps=connection.prepareStatement(
-                        "UPDATE users SET updated_at=CURRENT_TIMESTAMP + INTERVAL '3 minutes' WHERE user_id=(SELECT min(user_id) FROM users)")){
-                    assertEquals(1,ps.executeUpdate());
+                int changedUser;
+                try(var ps=connection.prepareStatement("""
+                        UPDATE users SET updated_at=CURRENT_TIMESTAMP + INTERVAL '3 minutes'
+                        WHERE user_id=(SELECT min(u.user_id) FROM users u JOIN roles r USING(role_id)
+                            WHERE NOT EXISTS (SELECT 1 FROM employee_registrations er
+                                WHERE er.employee_id=u.user_id AND er.status<>'APPROVED'))
+                        RETURNING user_id
+                        """);var rs=ps.executeQuery()){
+                    assertTrue(rs.next());
+                    changedUser=rs.getInt(1);
                 }
                 CrossStoreReferenceSyncService.announceChanges(connection,2);
                 JsonObject employeePayload;
                 try(var ps=connection.prepareStatement("""
                         SELECT payload FROM sync_outbox
                         WHERE event_type='REFERENCE_ROW_CHANGED' AND payload->>'table_name'='users'
+                          AND payload->>'row_key'=? AND created_at>=CURRENT_TIMESTAMP
                         ORDER BY created_at DESC,event_id DESC LIMIT 1
-                        """);var rs=ps.executeQuery()){
-                    assertTrue(rs.next());
-                    employeePayload=JsonParser.parseString(rs.getString(1)).getAsJsonObject();
+                        """)){
+                    ps.setString(1,Integer.toString(changedUser));
+                    try(var rs=ps.executeQuery()){
+                        assertTrue(rs.next());
+                        employeePayload=JsonParser.parseString(rs.getString(1)).getAsJsonObject();
+                    }
                 }
                 JsonObject employee=employeePayload.getAsJsonObject("row_data");
                 assertTrue(!employee.has("password_hash"));
@@ -82,6 +93,7 @@ class CrossStoreReferenceSyncIntegrationTest {
                 assertTrue(protectedCredentials.has("badge_secret_hash"));
                 assertTrue(!protectedCredentials.has("password_hash"));
                 int employeeId=employee.get("user_id").getAsInt();
+                assertEquals(changedUser,employeeId);
                 employee.addProperty("full_name","Rollback-only shared employee");
                 employee.addProperty("updated_at",java.time.Instant.now().plusSeconds(600).toString());
                 CrossStoreReferenceSyncService.applyPayload(connection,employeePayload);

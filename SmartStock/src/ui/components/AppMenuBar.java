@@ -132,9 +132,11 @@ public class AppMenuBar {
         JMenuItem notificationsItem = new JMenuItem(NotificationService.cachedSummary().label());
         notificationsItem.putClientProperty(NOTIFICATIONS_MENU_PROPERTY, Boolean.TRUE);
 
-        boolean canMakeSale = PermissionManager.hasPermission("MAKE_SALE");
-        boolean canProcessReturns = PermissionManager.hasPermission("PROCESS_RETURNS");
-        boolean canBalanceDrawer = PermissionManager.hasPermission("BALANCE_DRAWER");
+        DatabaseMode workstationMode = DatabaseConfig.load().mode();
+        boolean atStore = workstationMode != DatabaseMode.REMOTE_ADMIN;
+        boolean canMakeSale = atStore && PermissionManager.hasPermission("MAKE_SALE");
+        boolean canProcessReturns = atStore && PermissionManager.hasPermission("PROCESS_RETURNS");
+        boolean canBalanceDrawer = atStore && PermissionManager.hasPermission("BALANCE_DRAWER");
         boolean canBalanceSheet = PermissionManager.hasPermission("BALANCE_SHEET")
                 || PermissionManager.hasPermission("END_OF_DAY")
                 || PermissionManager.hasPermission("PAYROLL_DASHBOARD");
@@ -143,7 +145,7 @@ public class AppMenuBar {
         boolean canReports = PermissionManager.hasReportsPermission();
         boolean canNewItem = PermissionManager.hasPermission("NEW_ITEM");
         boolean canEditItem = PermissionManager.hasPermission("EDIT_ITEM");
-        boolean canEnterInventory = PermissionManager.hasPermission("RECEIVING_INVENTORY");
+        boolean canEnterInventory = atStore && PermissionManager.hasPermission("RECEIVING_INVENTORY");
         boolean canReceivingHistory = PermissionManager.hasPermission("VIEW_RECEIVING_HISTORY");
         boolean canStoreTransfer = PermissionManager.hasPermission("STORE_TRANSFER");
         boolean canCustomOrderItems = PermissionManager.canManageCustomItems();
@@ -174,7 +176,7 @@ public class AppMenuBar {
         boolean canPartsManagement = PermissionManager.hasPermission("PARTS_MANAGEMENT");
         boolean canCompanyCustomization = hasCompanyPreferencesPermission();
         boolean canWorkstationPreferences = hasWorkstationPreferencesPermission();
-        boolean canChangeStore = DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN
+        boolean canChangeStore = !atStore
                 || (PermissionManager.hasPermission("CHANGE_STORE") && !isStoreLockedToConfiguredLocation());
         boolean canOpenMainMenu = PermissionManager.hasPermission("OVERSEAS_ORDERS_VIEW") || PermissionManager.hasPermission("STORE_KEYS_SELF") || PermissionManager.hasPermission("STORE_KEYS_ASSIST")
                 || PermissionManager.hasPermission("STORE_KEYS_CONFIGURE") || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN")
@@ -690,7 +692,7 @@ public class AppMenuBar {
         pointOfSaleMenu.addSeparator();
         pointOfSaleMenu.add(makeSaleItem);
         JMenuItem salesTasksItem=new JMenuItem("Sales Tasks");
-        salesTasksItem.setEnabled(PermissionManager.hasPermission("VIEW_SALES_TASKS")&&!"SalesTasks".equalsIgnoreCase(screenKey));
+        salesTasksItem.setEnabled(atStore && PermissionManager.hasPermission("VIEW_SALES_TASKS") && !"SalesTasks".equalsIgnoreCase(screenKey));
         salesTasksItem.addActionListener(e->{if(PermissionManager.requirePermission("VIEW_SALES_TASKS",parent,"Sales Tasks"))NavigationManager.openSalesTasks(parent);});
         pointOfSaleMenu.add(salesTasksItem);
         pointOfSaleMenu.add(returnSaleItem);
@@ -734,7 +736,7 @@ public class AppMenuBar {
                 || PermissionManager.hasPermission("STORE_KEYS_CONFIGURE") || PermissionManager.hasPermission("STORE_KEYS_FORCE_RETURN")
                 || PermissionManager.hasPermission("STORE_KEYS_HISTORY")) {
             JMenuItem storeKeysItem=new JMenuItem("Store Keys");
-            storeKeysItem.setEnabled(!"StoreKeys".equals(screenKey));
+            storeKeysItem.setEnabled(atStore && !"StoreKeys".equals(screenKey));
             storeKeysItem.addActionListener(e->{Integer location=managers.SessionManager.getCurrentLocationId();if(location!=null)new ui.screens.StoreKeysDialog(parent,location).setVisible(true);});
             employeeMenu.add(storeKeysItem);
         }
@@ -763,7 +765,7 @@ public class AppMenuBar {
         JMenuItem storefrontStatusItem = new JMenuItem("Website Status…");
         JMenuItem schedulerWebItem = new JMenuItem("Scheduler Web App…");
         JMenuItem employeeWebItem = new JMenuItem("Employee Web App…");
-        employeeWebItem.setVisible(DatabaseConfig.load().mode() == DatabaseMode.SERVER
+        employeeWebItem.setVisible(workstationMode == DatabaseMode.SERVER
                 && PermissionManager.hasPermission("DEVICE_MANAGEMENT"));
         employeeWebItem.addActionListener(e -> new ui.screens.EmployeeWebDialog(parent).setVisible(true));
         JMenuItem checkUpdatesItem = new JMenuItem("Check for Updates");
@@ -795,6 +797,7 @@ public class AppMenuBar {
                 dialog.setVisible(true);
             }
         });
+        syncNowItem.setEnabled(atStore);
         syncNowItem.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
                 runManualSync(parent, syncNowItem);
@@ -805,24 +808,22 @@ public class AppMenuBar {
                 new SyncStatus().setVisible(true);
             }
         });
-        remoteQueueItem.setVisible(DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN);
-        DatabaseMode mobileWebMode = DatabaseConfig.load().mode();
-        boolean canViewMobileWeb = PermissionManager.hasPermission("NEW_ITEM")
-                && mobileWebMode != DatabaseMode.REMOTE_ADMIN;
-        boolean canControlMobileWeb = mobileWebMode == DatabaseMode.SERVER
+        remoteQueueItem.setVisible(!atStore);
+        boolean canViewMobileWeb = atStore && PermissionManager.hasPermission("NEW_ITEM");
+        boolean canControlMobileWeb = workstationMode == DatabaseMode.SERVER
                 && PermissionManager.hasPermission("DEVICE_MANAGEMENT");
         mobileItemWebItem.setVisible(canViewMobileWeb || canControlMobileWeb);
         mobileItemWebItem.setEnabled(canViewMobileWeb || canControlMobileWeb);
         mobileItemWebItem.addActionListener(e -> new MobileItemWebDialog(parent).setVisible(true));
-        boolean canViewReceivingWeb = mobileWebMode != DatabaseMode.REMOTE_ADMIN
+        boolean canViewReceivingWeb = atStore
                 && PermissionManager.hasPermission("RECEIVING_INVENTORY");
         receivingWebItem.setVisible(canViewReceivingWeb || canControlMobileWeb);
         receivingWebItem.setEnabled(canViewReceivingWeb || canControlMobileWeb);
         receivingWebItem.addActionListener(e -> new MobileItemWebDialog(parent,"receiving=1").setVisible(true));
-        boolean canViewSchedulerWeb = mobileWebMode != DatabaseMode.REMOTE_ADMIN
+        boolean canViewSchedulerWeb = atStore
                 && PermissionManager.hasPermission("ACCESS_SCHEDULER_WEB")
                 && PermissionManager.hasPermission("VIEW_EMPLOYEE_SCHEDULE");
-        boolean canControlSchedulerWeb = mobileWebMode == DatabaseMode.SERVER
+        boolean canControlSchedulerWeb = workstationMode == DatabaseMode.SERVER
                 && PermissionManager.hasPermission("DEVICE_MANAGEMENT");
         schedulerWebItem.setVisible(canViewSchedulerWeb || canControlSchedulerWeb);
         schedulerWebItem.setEnabled(canViewSchedulerWeb || canControlSchedulerWeb);

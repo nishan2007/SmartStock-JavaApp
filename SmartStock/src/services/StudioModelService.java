@@ -31,7 +31,15 @@ public final class StudioModelService {
     private final Set<StudioQuality> legacyDamaged = EnumSet.noneOf(StudioQuality.class);
 
     @FunctionalInterface interface Transport { InputStream open(String objectKey) throws Exception; }
-    private record Verified(long size, java.nio.file.attribute.FileTime modified, Object key, String hash) { }
+    private record Verified(long size, java.nio.file.attribute.FileTime modified, Object key, String hash) {
+        static Verified snapshot(Path path, StudioModelCatalogue.Entry entry) throws IOException {
+            BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class);
+            if (!a.isRegularFile() || a.size() != entry.sizeBytes()) {
+                throw new IOException("AI model size check failed.");
+            }
+            return new Verified(a.size(), a.lastModifiedTime(), a.fileKey(), entry.sha256());
+        }
+    }
     public record Progress(String state, long downloadedBytes, long totalBytes, String message) { }
 
     StudioModelService(Path root, Transport transport) throws IOException {
@@ -151,13 +159,10 @@ public final class StudioModelService {
     private void verify(StudioModelCatalogue.Entry entry) throws IOException {
         entry.validate();
         Path path = file(entry);
-        BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class);
-        Verified old = verified.get(path);
-        if (a.size() != entry.sizeBytes()) throw new IOException("AI model size check failed.");
-        if (old != null && old.size == a.size() && old.modified.equals(a.lastModifiedTime())
-                && Objects.equals(old.key, a.fileKey()) && old.hash.equals(entry.sha256())) return;
+        Verified current = Verified.snapshot(path, entry);
+        if (current.equals(verified.get(path))) return;
         StudioModelMigration.verify(path, entry.sha256());
-        verified.put(path, new Verified(a.size(), a.lastModifiedTime(), a.fileKey(), entry.sha256()));
+        verified.put(path, current);
     }
 
     public List<Map<String, Object>> status() throws Exception {
@@ -240,10 +245,16 @@ public final class StudioModelService {
                 } finally { deadline.cancel(false); }
             }
             if (count != entry.sizeBytes()) throw new IOException("AI model download was incomplete. Retry to repair.");
+            progress(entry.quality(), "CHECKING", count, count, "Checking model integrity…");
+            Verified downloaded = Verified.snapshot(partial, entry);
             StudioModelMigration.verify(partial, entry.sha256());
             // Immutable filenames let current inference sessions finish with their original model.
-            Files.move(partial, file(entry), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            verified.remove(file(entry));
+            Path target = file(entry);
+            Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            // A status poll should not hash a gigabyte a second time. Cache only the
+            // verified file's identity, never a replacement observed after the move.
+            if (downloaded.key() != null) verified.put(target, downloaded);
+            else verified.remove(target);
             saveAtomic(activeFile(entry.quality()), JSON.toJson(entry));
         } finally { Files.deleteIfExists(partial); }
     }

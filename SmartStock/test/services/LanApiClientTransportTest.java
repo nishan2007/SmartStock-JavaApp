@@ -1,5 +1,6 @@
 package services;
 
+import data.DatabaseConfig;
 import data.DatabaseMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -13,11 +14,48 @@ import java.net.http.HttpTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LanApiClientTransportTest {
+    @Test void remoteCredentialsAreBoundToTheSelectedGatewayAndRole() {
+        var remote = new DatabaseConfig(DatabaseMode.REMOTE_ADMIN, "", "", "", "admin.example.test", 443, 901, 60);
+        assertFalse(LanApiClient.requiresReenrollment(remote, DatabaseMode.REMOTE_ADMIN, "ADMIN.example.test", 443));
+        assertTrue(LanApiClient.requiresReenrollment(remote, DatabaseMode.REMOTE_ADMIN, "other.example.test", 443));
+        assertTrue(LanApiClient.requiresReenrollment(remote, DatabaseMode.REMOTE_ADMIN, remote.serverHost(), 8443));
+        assertTrue(LanApiClient.requiresReenrollment(remote, DatabaseMode.CLIENT, remote.serverHost(), 443));
+        var register = remote.withMode(DatabaseMode.CLIENT);
+        assertTrue(LanApiClient.requiresReenrollment(register, DatabaseMode.REMOTE_ADMIN, remote.serverHost(), 443));
+        assertFalse(LanApiClient.requiresReenrollment(register, DatabaseMode.CLIENT, "POS-SERVER", 8443));
+    }
+
+    @Test void launchFlagsNeverCarryStoreOrCredentialsAcrossRemoteRoles() {
+        var server = new DatabaseConfig(DatabaseMode.SERVER, "jdbc:postgresql://localhost/store",
+                "server", "test", "store-server", 5432, 901, 60);
+        var remote = server.forLaunchMode(DatabaseMode.REMOTE_ADMIN);
+        assertEquals(443, remote.serverPort());
+        assertEquals("127.0.0.1", remote.serverHost());
+        assertFalse(remote.hasPrimaryConnection());
+        assertEquals("", remote.dbPassword());
+        assertNull(remote.locationId());
+        assertEquals(8443, remote.forLaunchMode(DatabaseMode.CLIENT).serverPort());
+        assertEquals(5432, remote.forLaunchMode(DatabaseMode.SERVER).serverPort());
+        assertEquals(remote, remote.forLaunchMode(DatabaseMode.REMOTE_ADMIN));
+        assertEquals(443, DatabaseConfig.fromForm(DatabaseMode.REMOTE_ADMIN, "", "", "",
+                "admin.example.test", 0, null, 60).serverPort());
+    }
+
+    @Test void endpointMustBeAHostWithASeparateHttpsPort() {
+        for (String host : new String[]{"gateway.example.test", "POS-SERVER", "127.0.0.1", "[::1]"})
+            LanApiClient.validateEndpoint(host, 443);
+        for (String host : new String[]{"", "a@b", "a#b", "a?b", "a:8080", "https://a", "a/path", "a b"})
+            assertThrows(IllegalArgumentException.class, () -> LanApiClient.validateEndpoint(host, 443), host);
+        assertThrows(IllegalArgumentException.class, () -> LanApiClient.validateEndpoint("a", 65536));
+    }
+
     @Test void responseParsingPreservesHttpStatusForCompatibilityDecisions()throws Exception {
         var parser=LanApiClient.class.getDeclaredMethod("responseData",java.net.http.HttpResponse.class);parser.setAccessible(true);
         for(int status:new int[]{404,503}) {
@@ -53,6 +91,8 @@ class LanApiClientTransportTest {
                 LanApiClient.postTimeout("/v1/studio/remove-background", true));
         assertEquals(java.time.Duration.ofSeconds(75),
                 LanApiClient.postTimeout("/v1/studio/models/refresh", false));
+        assertEquals(java.time.Duration.ofSeconds(75),
+                LanApiClient.postTimeout("/v1/studio/models/status", false));
         assertEquals(java.time.Duration.ofMinutes(4),
                 LanApiClient.postTimeout("/v1/studio/pdf-ocr", false));
         assertTrue(RemoteAdminPolicy.isPhysicalOperation("/v1/studio/pdf-ocr"));

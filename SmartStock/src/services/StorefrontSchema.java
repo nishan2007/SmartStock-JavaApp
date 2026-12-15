@@ -58,7 +58,7 @@ public final class StorefrontSchema {
         var validity=StorefrontService.rows(c,"""
             SELECT 'constraint' AS kind,t.relname AS table_name,k.conname AS name,k.convalidated AS valid
             FROM pg_constraint k JOIN pg_class t ON t.oid=k.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
-            WHERE n.nspname='storefront'
+            WHERE n.nspname='storefront' AND NOT (k.contype='n' AND k.convalidated)
             UNION ALL
             SELECT 'index',t.relname,i.relname,x.indisvalid AND x.indisready
             FROM pg_index x JOIN pg_class t ON t.oid=x.indrelid JOIN pg_class i ON i.oid=x.indexrelid

@@ -5,9 +5,37 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MacPackagingModulesTest {
+    @Test
+    void sourceInstallerUsesTheProfileAwareProvisionerAndApiClient() throws Exception {
+        String installer = Files.readString(Path.of("installer/macos/install.command"));
+        String setup = Files.readString(Path.of("installer/macos/PrepareInstallation.java"));
+        assertTrue(installer.contains("installer/macos/PrepareInstallation.java"));
+        assertFalse(installer.contains("database/v1/local/"),
+                "Installing SQL files directly leaves the schema fingerprint placeholders unset");
+        assertTrue(setup.contains("ServerProvisioningService.provisionLocalOnly(config)"));
+        assertTrue(setup.contains("LanApiClient.saveConnectionSettings(config)"));
+        assertTrue(installer.contains("remote-admin"));
+        assertFalse(installer.contains("source \"$CREDENTIALS_PATH\""));
+        assertFalse(installer.contains("--sync-service --server"));
+    }
+
+    @Test
+    void bundlesStandaloneJavaForTheUpdaterAndUsesTheSharedBuildNumber() throws Exception {
+        String packaging = Files.readString(Path.of("tools/package-macos-release.sh"));
+        assertTrue(packaging.contains("--jlink-options"));
+        assertTrue(packaging.contains("Contents/runtime/Contents/Home/bin/java"));
+        assertTrue(packaging.contains("\"$RUNTIME_JAVA\" -version"));
+        for (String script : new String[] {packaging, Files.readString(Path.of("tools/notarize-macos-release.sh"))}) {
+            assertTrue(script.contains("10#$VERSION_MAJOR * 100000 + 10#$VERSION_MINOR * 1000 + 10#$VERSION_PATCH"));
+            assertTrue(script.contains("chmod -R a+rX,go-w \"$APP_BUNDLE\""));
+            assertTrue(script.contains("ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl \"$APP_BUNDLE\" \"$ZIP_PATH\""));
+        }
+    }
+
     @Test
     void bundledRuntimeIncludesPcscSmartCardModule() throws Exception {
         String script = Files.readString(Path.of("tools/package-macos-release.sh"));

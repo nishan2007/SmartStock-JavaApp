@@ -70,10 +70,10 @@ public final class CustomOrderSpoilService {
         Long item=l.get("custom_item_id")==null?null:((Number)l.get("custom_item_id")).longValue(),variant=l.get("custom_variant_id")==null?null:((Number)l.get("custom_variant_id")).longValue();
         boolean deduct=false;
         if(item!=null){var items=rows(c,"SELECT COALESCE(product_type,'INVENTORY') AS product_type FROM custom_order_items WHERE custom_item_id=? FOR UPDATE",item);if(items.isEmpty())throw new IllegalArgumentException("The original item is unavailable.");deduct="INVENTORY".equals(items.get(0).get("product_type"));}
-        execute(c,"INSERT INTO custom_order_spoils(spoil_id,location_id,custom_order_id,custom_order_line_id,custom_item_id,custom_variant_id,stock_deducted,reason,created_by_user_id,created_by_name) VALUES(?,?,?,?,?,?,?,?,?,?)",id,location,order,line,item,variant,deduct,why,user,employee);
-        for(Photo photo:photos){byte[] bytes=photo.bytes();String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));execute(c,"INSERT INTO custom_order_spoil_photos(photo_id,location_id,spoil_id,bytes_base64,sha256) VALUES(?,?,?,?,?)",UUID.randomUUID(),location,id,Base64.getEncoder().encodeToString(bytes),hash);}
         if(deduct&&CrossStoreOrderStock.remotelySourced(c,line,location))
             throw new SQLException("The replacement stock for this item belongs to the other store.","22023");
+        execute(c,"INSERT INTO custom_order_spoils(spoil_id,location_id,custom_order_id,custom_order_line_id,custom_item_id,custom_variant_id,stock_deducted,reason,created_by_user_id,created_by_name) VALUES(?,?,?,?,?,?,?,?,?,?)",id,location,order,line,item,variant,deduct,why,user,employee);
+        for(Photo photo:photos){byte[] bytes=photo.bytes();String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));execute(c,"INSERT INTO custom_order_spoil_photos(photo_id,location_id,spoil_id,bytes_base64,sha256) VALUES(?,?,?,?,?)",UUID.randomUUID(),location,id,Base64.getEncoder().encodeToString(bytes),hash);}
         BigDecimal stock=deduct?move(c,item,variant,location,order,line,id,-1,why,user,employee):null;
         execute(c,"UPDATE custom_order_spoils SET stock_after=? WHERE spoil_id=?",stock,id);
         CustomOrderMediaService.audit(c,order,"ORDER_SPOIL_RECORDED",id.toString(),why,user,employee);

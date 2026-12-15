@@ -17,6 +17,35 @@ class StudioPdfOcrRuntimeTest {
     @TempDir Path profile;
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    void macStatusUsesTheLocalConfigurationWithoutOfferingAWindowsDownload() throws Exception {
+        var runtime = new StudioPdfOcrRuntime(profile.resolve("ocr-runtime"), url -> fail("Unexpected download"));
+        Path settings = profile.resolve("studio-ocr.properties");
+        Files.writeString(settings, "executable=" + profile.resolve("missing engine") + "\n");
+        var status = runtime.status();
+        assertEquals(false, status.get("available"));
+        assertEquals(false, status.get("enabled"));
+        assertEquals("Manual setup", status.get("action"));
+        assertEquals(0L, status.get("sizeBytes"));
+        Files.writeString(settings, "language=--help\n");
+        assertEquals(false, runtime.status(true).get("available"));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    void verifiesMacOcrAndDetectsAChangedConfiguration() throws Exception {
+        String executable = System.getProperty("smartstock.test.tesseract");
+        assumeTrue(executable != null);
+        var runtime = new StudioPdfOcrRuntime(profile.resolve("ocr-runtime"));
+        Path settings = profile.resolve("studio-ocr.properties");
+        Files.writeString(settings, "executable=" + executable + "\n");
+        assertEquals(true, runtime.status(true).get("available"));
+        assertEquals("Installed", runtime.status().get("action"));
+        Files.writeString(settings, "executable=" + executable + "\nlanguage=missing_language\n");
+        assertEquals(false, runtime.status().get("available"));
+    }
+
+    @Test
     void refusesAnArchiveEntryOutsideTheRuntime() throws Exception {
         Path archive = profile.resolve("runtime.zip");
         try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {

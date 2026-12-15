@@ -108,8 +108,8 @@ class EmployeeWebDatabaseTest {
     }
 
     private EmployeeWebServer app()throws Exception {
-        var constructor=EmployeeWebServer.class.getDeclaredConstructor(HttpsServer.class,java.util.concurrent.ExecutorService.class,String.class,UUID.class);
-        constructor.setAccessible(true);return constructor.newInstance(null,null,"https://employees.example.test",UUID.randomUUID());
+        var constructor=EmployeeWebServer.class.getDeclaredConstructor(HttpsServer.class,java.util.concurrent.ExecutorService.class,String.class,UUID.class,LanApiServer.class);
+        constructor.setAccessible(true);return constructor.newInstance(null,null,"https://employees.example.test",UUID.randomUUID(),null);
     }
     private Object call(Object app,String name,Object...args)throws Exception {
         Method m=Arrays.stream(app.getClass().getDeclaredMethods()).filter(v->v.getName().equals(name)).findFirst().orElseThrow();m.setAccessible(true);

@@ -22,6 +22,25 @@ public final class ServerUpdateSupport {
         return service.getParent().getParent();
     }
 
+    /** The LaunchAgent does not inherit a developer's PATH or JAVA_HOME. */
+    public static String macLauncher(Path appDir, String jarName) {
+        return "#!/usr/bin/env bash\n"
+                + "set -euo pipefail\n"
+                + "cd " + shellQuote(unixPath(appDir)) + "\n"
+                + "exec " + shellQuote(unixPath(Path.of(System.getProperty("java.home"), "bin", "java")))
+                + " -Duser.home=" + shellQuote(unixPath(home(appDir)))
+                + " -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "
+                + shellQuote(jarName) + " --sync-service\n";
+    }
+
+    private static String unixPath(Path path) {
+        return path.toString().replace('\\', '/');
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
     public static String windowsLauncher(Path java, Path app, Path userHome) {
         return windowsLauncher(java, app, userHome, "");
     }

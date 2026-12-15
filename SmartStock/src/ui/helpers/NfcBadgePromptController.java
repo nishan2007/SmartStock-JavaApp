@@ -30,13 +30,17 @@ public final class NfcBadgePromptController implements AutoCloseable {
     }
 
     public void start() {
-        if (listening || !PcscNfcService.hasReader()) {
-            statusLabel.setText("Enter manager credentials.");
-            return;
-        }
+        if (listening) return;
         listening = true;
-        statusLabel.setText("Tap a manager NFC badge, or enter manager credentials.");
+        statusLabel.setText("Enter manager credentials.");
         Thread monitor = new Thread(() -> {
+            if (!PcscNfcService.hasReader()) {
+                listening = false;
+                return;
+            }
+            SwingUtilities.invokeLater(() -> {
+                if (listening) statusLabel.setText("Tap a manager NFC badge, or enter manager credentials.");
+            });
             while (listening) {
                 try {
                     PcscNfcService.ReadResult card = PcscNfcService.read(Duration.ofSeconds(2));

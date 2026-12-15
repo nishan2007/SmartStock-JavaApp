@@ -1,4 +1,5 @@
 SmartStock 1.1.203
+- Remote Admin on Windows now switches between assigned stores while preserving device enrollment. A denied switch leaves the current store active. The SmartStudio document queue stays restricted to the receiving store.
 - Custom Orders shows variant photos and lets you add multiple sets of the same item with separate quantities, descriptions and subtotals. Billbooks include layout icons and can be ordered without print add-ons.
 - Product ad review assigns separate batches to reviewers and keeps pending formats for the same product together.
 - Includes customer account dashboard updates and store-server support for the SmartStudio document queue. Online uploads require separate setup and activation.

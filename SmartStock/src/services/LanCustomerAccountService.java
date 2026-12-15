@@ -660,7 +660,11 @@ final class LanCustomerAccountService {
                            BigDecimal creditLimit,boolean active,String accountNotes,Integer customerSince,String customerPhotoUrl,boolean whatsappOptIn,boolean requireChargeAuthorization,
                            boolean salesDiscountEnabled,BigDecimal salesDiscountPercent,boolean invoiceDiscountEnabled,BigDecimal invoiceDiscountPercent,
                            boolean customOrderDiscountEnabled,BigDecimal customOrderDiscountPercent,Boolean customOrderDepositExempt,String additionalPhone1,String additionalPhone2,String phoneLabel,String additionalPhone1Label,String additionalPhone2Label){}
-    private record Adjustment(int customerId,BigDecimal amount,String action,String paymentMethod,String paymentReference,List<PaymentAllocation> allocations,String description){}
+    // The 1.0.79 Mac client calls the same charge explanation "note".
+    private record Adjustment(int customerId, BigDecimal amount, String action, String paymentMethod,
+                              String paymentReference, List<PaymentAllocation> allocations,
+                              @com.google.gson.annotations.SerializedName(value = "description", alternate = "note")
+                              String description) { }
     private record PaymentAllocation(String documentType,Long documentId,BigDecimal amount){}
     static final class RuleViolation extends Exception{private final int status;private final String code;private final String safeMessage;
         RuleViolation(int s,String c,String m){super(m);status=s;code=c;safeMessage=m;}int status(){return status;}String code(){return code;}String safeMessage(){return safeMessage;}}

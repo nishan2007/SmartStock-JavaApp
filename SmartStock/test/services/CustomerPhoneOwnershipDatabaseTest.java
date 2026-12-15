@@ -13,6 +13,8 @@ class CustomerPhoneOwnershipDatabaseTest {
             c.setAutoCommit(false);
             try(var s=c.createStatement()) {
                 s.execute("CREATE TABLE public.customer_accounts(customer_id serial PRIMARY KEY,name text,phone text,is_active boolean DEFAULT true,account_number text,email text,require_charge_authorization boolean DEFAULT false,custom_order_discount_enabled boolean DEFAULT false,custom_order_discount_percent numeric DEFAULT 0,custom_order_deposit_exempt boolean DEFAULT false)");
+                s.execute("ALTER TABLE customer_accounts ADD COLUMN sync_uuid uuid DEFAULT gen_random_uuid()");
+                s.execute("CREATE TEMP TABLE customer_credit_holds(customer_uuid uuid PRIMARY KEY,credit_on_hold boolean)");
                 s.execute("INSERT INTO customer_accounts(name,phone) VALUES('Larex fixture','705-8194'),('Larex fixture','+5927058194')");
                 String migration=SqlScriptRunner.readResource("database/migrations/v1_after/20261019120000_customer_phone_ownership.sql");
                 SqlScriptRunner.runSql(c,migration);
@@ -70,7 +72,10 @@ class CustomerPhoneOwnershipDatabaseTest {
                 assertFalse(removed.get("reserved").getAsBoolean());
                 assertTrue(removed.getAsJsonArray("customers").isEmpty());
                 s.execute("INSERT INTO customer_accounts(name,phone) VALUES('New account','7058194')");
-                assertEquals("New account",OverseasOrderService.customerPhone(c,"7058194").getAsJsonArray("customers").get(0).getAsJsonObject().get("name").getAsString());
+                s.execute("INSERT INTO customer_credit_holds SELECT sync_uuid,true FROM customer_accounts WHERE name='New account'");
+                var account = OverseasOrderService.customerPhone(c,"7058194").getAsJsonArray("customers").get(0).getAsJsonObject();
+                assertEquals("New account",account.get("name").getAsString());
+                assertTrue(account.get("creditOnHold").getAsBoolean());
                 s.execute("UPDATE customer_accounts SET phone=NULL WHERE customer_id=2");
                 CustomerPhoneOwnership.requireAvailable(c,"6500992",null);
                 // Publish the disposable schema so two independent registers can race.

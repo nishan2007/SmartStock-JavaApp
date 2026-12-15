@@ -13,8 +13,13 @@ class BuiltinPermissionUpgradeIntegrationTest {
         try (var connection = DriverManager.getConnection(url, "permission_test", "")) {
             SchemaContractService.installLocalBaseline(connection);
             try (var statement = connection.createStatement()) {
-                statement.executeUpdate("DELETE FROM role_permissions WHERE permission_id IN (SELECT permission_id FROM permissions WHERE permission_key='MANUAL_CUSTOM_ORDER_ENTRY')");
-                statement.executeUpdate("DELETE FROM permissions WHERE permission_key='MANUAL_CUSTOM_ORDER_ENTRY'");
+                statement.executeUpdate("""
+                        DELETE FROM role_permissions WHERE permission_id IN (
+                            SELECT permission_id FROM permissions WHERE permission_key IN
+                            ('MANUAL_CUSTOM_ORDER_ENTRY','PROCESS_TEMPLATE_SUBMISSIONS','RESET_TEMPLATE_QUEUE_CODE'));
+                        DELETE FROM permissions WHERE permission_key IN
+                            ('MANUAL_CUSTOM_ORDER_ENTRY','PROCESS_TEMPLATE_SUBMISSIONS','RESET_TEMPLATE_QUEUE_CODE');
+                        """);
             }
             try (var statement = connection.createStatement()) {
                 statement.executeUpdate("""
@@ -48,6 +53,17 @@ class BuiltinPermissionUpgradeIntegrationTest {
             assertEquals(2, permissionCount(connection, 971, "Sales Tasks"));
             assertEquals(4, permissionCount(connection, 972, "Sales Tasks"));
             assertEquals(3, permissionCount(connection, 972, "Overseas Orders"));
+            try (var statement = connection.createStatement(); var rows = statement.executeQuery("""
+                    SELECT COUNT(*) FILTER (WHERE UPPER(r.role_name) = 'ADMIN'),
+                           COUNT(*) FILTER (WHERE r.role_id IN (971, 972))
+                    FROM permissions p JOIN role_permissions rp USING(permission_id)
+                    JOIN roles r USING(role_id)
+                    WHERE p.permission_key IN ('PROCESS_TEMPLATE_SUBMISSIONS','RESET_TEMPLATE_QUEUE_CODE')
+                    """)) {
+                assertTrue(rows.next());
+                assertEquals(2, rows.getInt(1));
+                assertEquals(0, rows.getInt(2));
+            }
             try (var statement = connection.createStatement()) {
                 statement.executeUpdate("""
                         DELETE FROM role_permissions WHERE role_id=972 AND permission_id IN (

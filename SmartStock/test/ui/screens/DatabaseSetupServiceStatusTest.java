@@ -11,6 +11,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatabaseSetupServiceStatusTest {
+    @Test
+    void remoteAdminStartsOnHttpsAndPreservesAnExistingGatewayPort() {
+        var register = new data.DatabaseConfig(DatabaseMode.CLIENT, "", "", "", "POS-SERVER", 8443, 5, 60);
+        var remote = new data.DatabaseConfig(DatabaseMode.REMOTE_ADMIN, "", "", "", "gateway.example.test", 9443, 5, 60);
+        assertEquals(443, DatabaseSetup.setupPort(DatabaseMode.REMOTE_ADMIN, register));
+        assertEquals(9443, DatabaseSetup.setupPort(DatabaseMode.REMOTE_ADMIN, remote));
+        assertEquals(8443, DatabaseSetup.setupPort(DatabaseMode.CLIENT, remote));
+        assertEquals(5432, DatabaseSetup.setupPort(DatabaseMode.SERVER, remote));
+        assertFalse(WelcomeFrame.isSetupRequired(remote, true, false));
+        assertTrue(WelcomeFrame.isSetupRequired(remote.withLocationId(null), true, false));
+    }
 
     @Test
     void registerSetupReplacesLoopbackWithStoreServerAndKeepsExplicitHosts() {

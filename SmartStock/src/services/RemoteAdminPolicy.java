@@ -14,7 +14,7 @@ public final class RemoteAdminPolicy {
             "/v1/workstation/", "/v1/sync/run", "/v1/sync/resolve", "/v1/sync/billing-period"
     );
     private static final Set<String> BLOCKED_EXACT = Set.of(
-            StudioPdfOcrService.PATH, StudioPdfOcrService.STATUS_PATH,
+            StudioPdfOcrService.PATH, StudioPdfOcrService.STATUS_PATH, StudioDocumentQueue.PATH,
             "/v1/web/mutation", "/v1/storefront/mutation", "/v1/sales/checkout", "/v1/sales/refund", "/v1/inventory/receive",
             "/v1/transfers/receive", "/v1/cloud/storage/upload"
     );

@@ -88,6 +88,19 @@ public final class SmartStockUpdater {
         UpdaterProgress.stage("Extracting update");
         unzip(releaseZip, extractDir);
         Path payloadDir = normalizePayloadDir(extractDir);
+        Path updateBundle = null;
+        if ("mac-app".equals(layout)) {
+            updateBundle = findMacAppBundle(payloadDir);
+            if (updateBundle == null) {
+                throw new IOException("Mac release zip must contain a SmartStock.app bundle.");
+            }
+            if (isMac()) {
+                // Check the downloaded runtime before stopping the service or moving the live app.
+                // Older rollback bundles can legitimately lack a standalone Java launcher.
+                prepareMacBundleForInstall(updateBundle);
+                validateMacUpdateRuntime(updateBundle);
+            }
+        }
         UpdaterProgress.stage("Preserving installed AI models");
         String modelEnvironment = props.getProperty("sync.service.environment", "development");
         if (!modelEnvironment.equals("development") && !modelEnvironment.equals("production"))
@@ -109,16 +122,12 @@ public final class SmartStockUpdater {
         Path launchTarget;
         if ("mac-app".equals(layout)) {
             Path currentBundle = Path.of(required(props, "app.bundle.path"));
-            Path newBundle = findMacAppBundle(payloadDir);
-            if (newBundle == null) {
-                throw new IOException("Mac release zip must contain a SmartStock.app bundle.");
-            }
             UpdaterProgress.stage("Backing up SmartStock");
             backupMacAppBundle(currentBundle, backupDir);
             stopSyncService(props);
             try {
                 UpdaterProgress.stage("Installing update");
-                replaceMacAppBundle(currentBundle, newBundle);
+                replaceMacAppBundle(currentBundle, updateBundle);
                 Path newAppDir = findJarDirectoryInMacApp(currentBundle);
                 if (newAppDir != null) {
                     updateSyncServiceCopy(newAppDir, props);
@@ -195,6 +204,10 @@ public final class SmartStockUpdater {
         // Extraction can fail while the original desktop is still exiting.
         // Never launch a second desktop while that process remains alive.
         waitForWindowsDesktopExit(props);
+        if (isMac() && "mac-app".equals(props.getProperty("install.layout"))) {
+            relaunchMacApp(Path.of(required(props, "app.bundle.path")));
+            return "SmartStock reopening was requested.";
+        }
         Path appDir = Path.of(required(props, "app.dir"));
         Path javaBin = Path.of(required(props, "java.bin"));
         Path launchTarget = findReleaseJar(appDir);
@@ -273,12 +286,9 @@ public final class SmartStockUpdater {
                 }
                 throw ex;
             }
-            deleteRecursively(previousBundle);
+            deleteRecursivelyQuietly(previousBundle);
         } finally {
-            deleteRecursively(stagedBundle);
-            if (Files.exists(previousBundle) && Files.exists(currentBundle)) {
-                deleteRecursively(previousBundle);
-            }
+            deleteRecursivelyQuietly(stagedBundle);
         }
     }
 
@@ -294,6 +304,18 @@ public final class SmartStockUpdater {
         if (!isMac()) return;
         runRequiredCommand(macXattrCommand(bundle), "Could not clear Mac update metadata");
         runRequiredCommand(macCodesignVerifyCommand(bundle), "The downloaded Mac app signature is invalid");
+    }
+
+    static void validateMacUpdateRuntime(Path bundle) throws IOException {
+        Path java = bundle.resolve("Contents/runtime/Contents/Home/bin/java");
+        if (!Files.isExecutable(java)) {
+            throw new IOException("The Mac update is missing its bundled Java launcher.");
+        }
+        try {
+            runRequiredCommand(List.of(java.toString(), "-version"), "Bundled Java failed to start");
+        } catch (IOException ex) {
+            throw new IOException("The update cannot run on this Mac. Check the processor and macOS version.", ex);
+        }
     }
 
     static List<String> macXattrCommand(Path appBundle) {
@@ -538,12 +560,25 @@ public final class SmartStockUpdater {
                 stopWindowsServiceProcesses(props);
             }
             swapServicePayload(syncServiceAppDir, staged, previous);
+            if (isMac()) {
+                // The launchd script names the versioned JAR. Keep the matching
+                // old payload until its replacement script is installed.
+                try {
+                    updateSyncServiceLauncher(syncServiceAppDir,
+                            findReleaseJar(syncServiceAppDir).getFileName().toString(), props);
+                } catch (IOException | RuntimeException failure) {
+                    try {
+                        swapServicePayload(syncServiceAppDir, previous, staged);
+                    } catch (IOException | RuntimeException restore) {
+                        failure.addSuppressed(restore);
+                    }
+                    throw failure;
+                }
+            }
         } finally {
             deleteRecursivelyQuietly(staged);
         }
         deleteRecursivelyQuietly(previous);
-        if (isMac()) updateSyncServiceLauncher(syncServiceAppDir,
-                findReleaseJar(syncServiceAppDir).getFileName().toString(), props);
     }
 
     private static void stageServicePayload(Path appDir, Path staged) throws IOException {
@@ -738,11 +773,19 @@ public final class SmartStockUpdater {
         if (serviceDir == null) return;
         if (isMac()) {
             Path launcher = serviceDir.resolve("run-smartstock-sync-service.command");
-            Files.writeString(launcher, syncLauncherContent(false, syncServiceAppDir, jarName));
+            Path pending = Files.createTempFile(serviceDir, ".run-smartstock-", ".command");
             try {
-                Files.setPosixFilePermissions(launcher, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
-            } catch (UnsupportedOperationException ignored) {
-                launcher.toFile().setExecutable(true, true);
+                Files.writeString(pending, syncLauncherContent(false, syncServiceAppDir, jarName));
+                try {
+                    Files.setPosixFilePermissions(pending, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+                } catch (UnsupportedOperationException ignored) {
+                    if (!pending.toFile().setExecutable(true, true)) {
+                        throw new IOException("Could not make the background service launcher executable.");
+                    }
+                }
+                Files.move(pending, launcher, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                deleteRecursivelyQuietly(pending);
             }
         } else if (isWindows()) {
             Path launcher = serviceDir.resolve("run-smartstock-sync-service.cmd");
@@ -760,27 +803,31 @@ public final class SmartStockUpdater {
                     Path.of(System.getProperty("java.home"), "bin", "java.exe"), appDir,
                     ServerUpdateSupport.home(appDir));
         }
-        return "#!/usr/bin/env bash\n"
-                + "set -euo pipefail\n"
-                + "cd " + shellQuote(unixPath(appDir)) + "\n"
-                + "exec " + shellQuote(unixPath(Path.of(System.getProperty("java.home"), "bin", "java")))
-                + " -Duser.home=" + shellQuote(unixPath(ServerUpdateSupport.home(appDir)))
-                + " -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "
-                + shellQuote(jarName) + " --sync-service\n";
+        return ServerUpdateSupport.macLauncher(appDir, jarName);
     }
 
-    private static String unixPath(Path path) {
-        return path.toString().replace('\\', '/');
+    // ditto preserves executable permissions and symlinks in native bundles.
+    // PowerShell archives instead need the portable separator handling below.
+    private static boolean containsMacBundle(Path zip) throws IOException {
+        try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+            boolean bundle = false;
+            var entries = archive.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName().replace('\\', '/');
+                if (name.startsWith("/") || name.matches("^[A-Za-z]:.*")
+                        || java.util.Arrays.asList(name.split("/")).contains("..")) {
+                    throw new IOException("Unsafe zip entry: " + name);
+                }
+                if (name.contains(".app/Contents/")) bundle = true;
+            }
+            return bundle;
+        }
     }
 
-    private static String shellQuote(String value) {
-        return "'" + value.replace("'", "'\\''") + "'";
-    }
-
-    private static void unzip(Path zip, Path targetDir) throws IOException {
+    static void unzip(Path zip, Path targetDir) throws IOException {
         deleteRecursively(targetDir);
         Files.createDirectories(targetDir);
-        if (isMac() && Files.isExecutable(Path.of("/usr/bin/ditto"))) {
+        if (isMac() && Files.isExecutable(Path.of("/usr/bin/ditto")) && containsMacBundle(zip)) {
             Process process = new ProcessBuilder("/usr/bin/ditto", "-x", "-k",
                     zip.toString(), targetDir.toString())
                     .redirectErrorStream(true)

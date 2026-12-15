@@ -15,6 +15,21 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SmartStockUpdaterTest {
     @Test
+    void macUpdateRejectsAnAbsentOrUnusableRuntimeBeforeReplacement(@TempDir Path temp) throws Exception {
+        Path app = temp.resolve("New SmartStock.app");
+        Path launcher = app.resolve("Contents/runtime/Contents/Home/bin/java");
+        assertThrows(java.io.IOException.class, () -> SmartStockUpdater.validateMacUpdateRuntime(app));
+        if (System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("mac")) {
+            Files.createDirectories(launcher.getParent());
+            Files.createSymbolicLink(launcher, Path.of("/usr/bin/false"));
+            assertThrows(java.io.IOException.class, () -> SmartStockUpdater.validateMacUpdateRuntime(app));
+            Files.delete(launcher);
+            Files.createSymbolicLink(launcher, Path.of(System.getProperty("java.home"), "bin", "java"));
+            SmartStockUpdater.validateMacUpdateRuntime(app);
+        }
+    }
+
+    @Test
     void failureMessageKeepsServerReadinessContextAndUnderlyingDetail() throws Exception {
         var method = SmartStockUpdater.class.getDeclaredMethod("rootMessage", Throwable.class);
         method.setAccessible(true);
@@ -94,12 +109,25 @@ class SmartStockUpdaterTest {
             out.write("test executable".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             out.closeEntry();
         }
-        var unzip = SmartStockUpdater.class.getDeclaredMethod("unzip", Path.class, Path.class);
-        unzip.setAccessible(true);
         Path extracted = tempDir.resolve("extracted");
-        unzip.invoke(null, zip, extracted);
+        SmartStockUpdater.unzip(zip, extracted);
         assertEquals("test executable", Files.readString(
                 extracted.resolve("dependency/cloudflared/windows-amd64/cloudflared.exe")));
+    }
+
+    @Test
+    void rejectsEscapingPathsBeforeExtractingMacBundle(@TempDir Path tempDir) throws Exception {
+        Path zip = tempDir.resolve("bad-bundle.zip");
+        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("SmartStock.app/Contents/Info.plist"));
+            out.closeEntry();
+            out.putNextEntry(new java.util.zip.ZipEntry("..\\outside"));
+            out.write(1);
+            out.closeEntry();
+        }
+        assertThrows(java.io.IOException.class,
+                () -> SmartStockUpdater.unzip(zip, tempDir.resolve("extracted")));
+        assertFalse(Files.exists(tempDir.resolve("outside")));
     }
 
     private static final Path PLIST = Path.of("/Users/test/Library/LaunchAgents/com.smartstock.sync.plist");
@@ -142,10 +170,10 @@ class SmartStockUpdaterTest {
         assertTrue(macLauncher.contains("'inventory-management-1.0.11.jar' --sync-service"));
         assertFalse(macLauncher.contains("exec java "));
 
-        Path windowsAppDir = Path.of("C:\\Users\\test\\.smartstock\\sync-service\\app");
+        Path windowsAppDir = Path.of("C:/Users/test/.smartstock/sync-service/app").toAbsolutePath();
         String windowsLauncher = SmartStockUpdater.syncLauncherContent(true, windowsAppDir, "inventory-management-1.0.11.jar");
         assertTrue(windowsLauncher.contains("%SMARTSTOCK_SERVER_JAR%"));
-        assertTrue(windowsLauncher.contains("-Duser.home=\"C:\\Users\\test\""));
+        assertTrue(windowsLauncher.contains("-Duser.home=\"" + windowsAppDir.getParent().getParent().getParent() + "\""));
         assertFalse(windowsLauncher.contains("java -jar"));
         assertFalse(windowsLauncher.contains("1.0.11"));
     }
@@ -178,6 +206,40 @@ class SmartStockUpdaterTest {
                 syncAppDir.resolve("inventory-management-1.0.82.jar")));
         assertEquals("new-library", Files.readString(
                 syncAppDir.resolve("dependency").resolve("library.jar")));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    void macServiceLauncherFailureRestoresPreviousPayload(@TempDir Path temp) throws Exception {
+        Path source = temp.resolve("new-app");
+        Path live = temp.resolve("service/app");
+        Files.createDirectories(source.resolve("dependency"));
+        Files.writeString(source.resolve("inventory-management-1.1.202.jar"), "new");
+        Files.writeString(source.resolve("dependency/postgresql-42.jar"), "new-library");
+        Files.createDirectories(live.resolve("dependency"));
+        Path oldJar = Files.writeString(live.resolve("inventory-management-1.0.79.jar"), "old");
+        Path oldLibrary = Files.writeString(live.resolve("dependency/postgresql-42.jar"), "old-library");
+        Properties properties = new Properties();
+        properties.setProperty("sync.service.app.dir", live.toString());
+        Path launcher = Files.createDirectory(live.resolveSibling("run-smartstock-sync-service.command"));
+        Path blocked = Files.writeString(launcher.resolve("blocked"), "keep");
+        assertThrows(java.io.IOException.class, () -> SmartStockUpdater.updateSyncServiceCopy(source, properties));
+        assertEquals("old", Files.readString(oldJar));
+        assertEquals("old-library", Files.readString(oldLibrary));
+        assertFalse(Files.exists(live.resolve("inventory-management-1.1.202.jar")));
+        assertEquals("keep", Files.readString(blocked));
+        Files.delete(blocked);
+        Files.delete(launcher);
+        Path unrelated = Files.writeString(temp.resolve("unrelated"), "untouched");
+        Files.createSymbolicLink(launcher, unrelated);
+        SmartStockUpdater.updateSyncServiceCopy(source, properties);
+        assertEquals("untouched", Files.readString(unrelated));
+        assertFalse(Files.isSymbolicLink(launcher));
+        assertTrue(Files.isExecutable(launcher));
+        assertTrue(Files.readString(launcher).contains("inventory-management-1.1.202.jar"));
+        try (var files = Files.list(live.getParent())) {
+            assertEquals(2, files.count());
+        }
     }
 
     @Test
@@ -280,16 +342,17 @@ class SmartStockUpdaterTest {
 
     @Test
     void buildsAnExactPathWindowsCloudflareTerminationCommand() {
-        List<String> command = SmartStockUpdater.windowsCloudflareTerminationCommand(
-                Path.of("C:\\Users\\test\\.smartstock\\sync-service\\app"));
+        Path service = Path.of("C:/Users/test/.smartstock/sync-service/app").toAbsolutePath();
+        List<String> command = SmartStockUpdater.windowsCloudflareTerminationCommand(service);
 
-        assertTrue(command.get(0).endsWith("WindowsPowerShell\\v1.0\\powershell.exe"));
+        assertTrue(Path.of(command.get(0)).endsWith(Path.of("WindowsPowerShell", "v1.0", "powershell.exe")));
         assertEquals("-EncodedCommand", command.get(5));
         String script = new String(java.util.Base64.getDecoder().decode(command.get(6)),
                 java.nio.charset.StandardCharsets.UTF_16LE);
         assertTrue(script.contains("Get-CimInstance Win32_Process"));
         assertTrue(script.contains("Name='cloudflared.exe'"));
-        assertTrue(script.contains("C:\\Users\\test\\.smartstock\\sync-service\\app\\dependency\\cloudflared\\windows-amd64\\cloudflared.exe"));
+        assertTrue(script.contains(service.resolve("dependency/cloudflared/windows-amd64/cloudflared.exe")
+                .toString().replace("'", "''")));
         assertTrue(script.contains("OrdinalIgnoreCase"));
         assertTrue(script.contains("Invoke-CimMethod"));
         assertTrue(script.contains("ReturnValue"));
@@ -300,10 +363,10 @@ class SmartStockUpdaterTest {
         List<String> command = SmartStockUpdater.windowsSyncTaskUpdateCommand(
                 "SmartStockServerService",
                 Path.of("C:\\Program Files\\SmartStock\\runtime\\bin\\javaw.exe"),
-                Path.of("C:\\Users\\test\\.smartstock\\sync-service\\app"),
+                Path.of("C:/Users/test/.smartstock/sync-service/app").toAbsolutePath(),
                 "inventory-management-1.0.52.jar", "STORE\\test");
 
-        assertTrue(command.get(0).endsWith("WindowsPowerShell\\v1.0\\powershell.exe"));
+        assertTrue(Path.of(command.get(0)).endsWith(Path.of("WindowsPowerShell", "v1.0", "powershell.exe")));
         assertEquals(List.of("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-Command"), command.subList(1, 6));
         String script = command.get(6);
@@ -320,7 +383,8 @@ class SmartStockUpdaterTest {
         assertTrue(script.contains("CreateShortcut"));
         assertTrue(script.contains("Server task verification failed"));
         assertTrue(script.contains("$ErrorActionPreference='Stop'"));
-        assertTrue(script.contains("C:\\Users\\test\\.smartstock\\sync-service\\app"));
+        assertTrue(script.contains(Path.of("C:/Users/test/.smartstock/sync-service/app")
+                .toAbsolutePath().toString().replace("'", "''")));
         assertTrue(script.contains("Set-ScheduledTask -TaskName 'SmartStockServerService'"));
         assertTrue(script.contains("$serviceUser='STORE\\test'"));
     }

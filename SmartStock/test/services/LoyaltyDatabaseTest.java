@@ -15,7 +15,11 @@ class LoyaltyDatabaseTest {
     static Connection open()throws SQLException {var c=DriverManager.getConnection(System.getProperty("smartstock.test.loyaltyDatabaseUrl"),"postgres","");c.setAutoCommit(false);return c;}
     @BeforeAll static void install()throws Exception {
         try(var c=open()) {
-            try(var s=c.createStatement()){s.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");}c.commit();c.setAutoCommit(true);SchemaContractService.installLocalBaseline(c);SchemaContractService.requireLocalReady(c);c.setAutoCommit(false);
+            // A public-only reset would remove storefront foreign keys but retain its version marker.
+            try(var s=c.createStatement()){
+                s.execute("DROP SCHEMA IF EXISTS storefront, customer_auth, public CASCADE; CREATE SCHEMA public");
+            }
+            c.commit();c.setAutoCommit(true);SchemaContractService.installLocalBaseline(c);SchemaContractService.requireLocalReady(c);c.setAutoCommit(false);
             try(var s=c.createStatement()){
                 s.execute("INSERT INTO locations(location_id,name) VALUES(990,'Loyalty test store')");
                 s.execute("INSERT INTO users(user_id,username,full_name,role_id,is_active) VALUES(990,'loyalty-admin','Loyalty Admin',1,true),(991,'loyalty-nonadmin','Nonadmin',2,true)");

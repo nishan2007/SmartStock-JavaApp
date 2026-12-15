@@ -66,9 +66,8 @@ final class RegisterConnectionSetup {
         }
         try {
             Boolean saved = ResponsiveTask.await(owner, "Saving the register connection...", () -> {
-                LanApiClient.configureEndpoint(selectedHost, selectedPort);
-                DatabaseConfig.fromForm(mode, "", "", "",
-                        selectedHost, selectedPort, selectedLocation, settings.interval()).save();
+                LanApiClient.saveConnectionSettings(DatabaseConfig.fromForm(mode, "", "", "",
+                        selectedHost, selectedPort, selectedLocation, settings.interval()));
                 return Boolean.TRUE;
             });
             if (saved == null) return false;

@@ -23,7 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipFile;
 
-/** Installs a verified portable Windows runtime in the active server profile. */
+/** Manages the portable Windows runtime and checks the Mac server's local OCR engine. */
 final class StudioPdfOcrRuntime {
     private static final String VERSION = "5.5.4";
     private static final Download RUNTIME = new Download(
@@ -43,6 +43,9 @@ final class StudioPdfOcrRuntime {
     private final Path root;
     private final Transport transport;
     private volatile StudioModelService.Progress progress = new StudioModelService.Progress("IDLE", 0, TOTAL, "");
+    private StudioPdfOcrService.Settings lastChecked;
+    private long checkedAt;
+    private boolean localReady;
 
     StudioPdfOcrRuntime(Path root) { this(root, StudioPdfOcrRuntime::openSource); }
 
@@ -81,6 +84,11 @@ final class StudioPdfOcrRuntime {
     }
 
     Map<String, Object> status() {
+        return status(false);
+    }
+
+    Map<String, Object> status(boolean refresh) {
+        if (System.getProperty("os.name", "").startsWith("Mac")) return macStatus(refresh);
         boolean supported = supported();
         boolean damaged = false;
         Installed installed = null;
@@ -97,6 +105,57 @@ final class StudioPdfOcrRuntime {
                 "available", available, "installedVersion", available ? installed.version() : "",
                 "action", action, "enabled", supported, "progress", progress,
                 "description", supported ? "" : "Automatic installation requires an x64 Windows store server.");
+    }
+
+    // AI Models polls every few seconds. Check a sample once per configuration,
+    // on explicit refresh or after a minute, without interrupting active page OCR.
+    private synchronized Map<String, Object> macStatus(boolean refresh) {
+        try {
+            var settings = StudioPdfOcrService.Settings.load(root.resolveSibling("studio-ocr.properties"), null);
+            if (!localExecutableExists(settings.executable())) {
+                lastChecked = null;
+                return macInfo(false, "Install Tesseract on the Mac server or set its path in studio-ocr.properties.");
+            }
+            if (refresh || !settings.equals(lastChecked) || System.nanoTime() - checkedAt > Duration.ofMinutes(1).toNanos()) {
+                if (!StudioPdfOcrService.tryStart()) {
+                    return macInfo(settings.equals(lastChecked) && localReady, "The server is recognizing another page.");
+                }
+                try {
+                    localReady = false;
+                    lastChecked = settings;
+                    if (settings.language().equals("eng")) StudioPdfOcrService.checkEnglish(settings);
+                    else StudioPdfOcrService.check(settings);
+                    localReady = true;
+                } finally {
+                    checkedAt = System.nanoTime();
+                    StudioPdfOcrService.finish();
+                }
+            }
+        } catch (IOException | IllegalArgumentException ex) {
+            localReady = false;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return macInfo(false, "OCR check interrupted. Refresh to try again.");
+        }
+        return macInfo(localReady, localReady ? "The Mac server passed a local recognition check."
+                : "Install Tesseract on the Mac server or check studio-ocr.properties.");
+    }
+
+    private static boolean localExecutableExists(String executable) {
+        if (!executable.equals("tesseract")) return Files.isExecutable(Path.of(executable));
+        String search = System.getenv("PATH");
+        if (search == null) return false;
+        for (String dir : search.split(java.io.File.pathSeparator)) {
+            if (!dir.isBlank() && Files.isExecutable(Path.of(dir, executable))) return true;
+        }
+        return false;
+    }
+
+    private static Map<String, Object> macInfo(boolean ready, String description) {
+        return Map.of("version", "Tesseract for macOS", "sizeBytes", 0L,
+                "available", ready, "installedVersion", ready ? "Local engine" : "",
+                "action", ready ? "Installed" : "Manual setup", "enabled", false,
+                "progress", new StudioModelService.Progress("IDLE", 0, 0, ""), "description", description);
     }
 
     synchronized StudioModelService.Progress start() {

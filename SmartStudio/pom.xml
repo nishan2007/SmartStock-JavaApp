@@ -5,7 +5,7 @@
   <dependencies>
     <dependency><groupId>com.fazecast</groupId><artifactId>jSerialComm</artifactId><version>2.11.4</version></dependency>
     <dependency><groupId>de.rototor.pdfbox</groupId><artifactId>graphics2d</artifactId><version>0.47</version></dependency>
-    <dependency><groupId>edu.fiu</groupId><artifactId>inventory-management</artifactId><version>1.1.202</version></dependency>
+    <dependency><groupId>edu.fiu</groupId><artifactId>inventory-management</artifactId><version>1.1.203</version></dependency>
     <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId><version>5.5.1</version></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>
   </dependencies>

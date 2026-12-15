@@ -19,7 +19,12 @@ class CrossStoreProductSyncDatabaseTest {
             s.execute("CREATE TEMP TABLE item_brands(brand_id integer PRIMARY KEY,name text)");
             s.execute("CREATE TEMP TABLE vendors(vendor_id integer PRIMARY KEY,name text)");
             s.execute("CREATE TEMP TABLE product_groups(group_id uuid PRIMARY KEY,name text,option_names jsonb)");
-            s.execute("CREATE TEMP TABLE image_assets(asset_id uuid PRIMARY KEY,category text,local_status text,remote_item_id text)");
+            s.execute("""
+                    CREATE TEMP TABLE image_assets(asset_id uuid PRIMARY KEY, category text, local_status text,
+                    remote_item_id text, bucket_name text, object_path text, access_level text, sha256 text,
+                    lifecycle_status text NOT NULL DEFAULT 'ACTIVE')
+                    """);
+            s.execute("CREATE TEMP TABLE image_sync_state(state_key text PRIMARY KEY, state_value text)");
             s.execute("""
                     CREATE TEMP TABLE products(product_id integer PRIMARY KEY,name text NOT NULL,sku text UNIQUE NOT NULL,
                     barcode text,price numeric,color text,description text,category_id integer REFERENCES categories,

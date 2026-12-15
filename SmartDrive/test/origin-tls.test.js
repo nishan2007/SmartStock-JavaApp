@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { link, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { link, mkdtemp, realpath, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:https';
@@ -21,7 +21,7 @@ test('origin configuration rejects broad/public listeners, unbounded clients and
 });
 
 test('real HTTPS origin requires a trusted certificate and rejects unapproved peers before employee auth', async t => {
-    const root = await mkdtemp(join(tmpdir(), 'smartdrive-origin-tls-'));
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'smartdrive-origin-tls-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const cert = join(root, 'origin.pem'), key = join(root, 'origin.key');
     const openssl = process.platform === 'win32' ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe' : 'openssl';

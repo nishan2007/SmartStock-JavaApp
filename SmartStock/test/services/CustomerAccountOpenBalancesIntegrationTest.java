@@ -19,6 +19,7 @@ class CustomerAccountOpenBalancesIntegrationTest {
                 s.execute("CREATE TEMP TABLE invoices(invoice_id bigint,customer_id int,invoice_number text,created_at timestamptz,total_amount numeric,amount_paid numeric,balance_due numeric,payment_status text,status text)");
                 s.execute("CREATE TEMP TABLE custom_orders(custom_order_id bigint,customer_id int,order_number text,created_at timestamptz,total_amount numeric,amount_paid numeric,balance_due numeric,payment_status text,status text,order_type text,invoice_billed boolean)");
                 s.execute("CREATE TEMP TABLE customer_account_transactions(customer_id int,invoice_id bigint,transaction_type text)");
+                s.execute("CREATE TEMP TABLE phone_minutes_sales(minutes_id bigint,customer_id int,destination_phone text,created_at timestamptz,amount numeric,amount_paid numeric,payment_method text,reversed_at timestamptz)");
                 s.execute("INSERT INTO sales VALUES(1,5,'SCHOOL-PURCHASE',now(),24160,0,0,'ACCOUNT','UNPAID'),(2,5,'PAID',now(),100,0,100,'ACCOUNT','PAID')");
                 // Actual regression: an OPEN invoice with no account charge added 279,000.11.
                 s.execute("INSERT INTO invoices VALUES(9,5,'UNCHARGED-279000',now(),279000.11,0,279000.11,'UNPAID','OPEN')");
@@ -35,6 +36,11 @@ class CustomerAccountOpenBalancesIntegrationTest {
                 assertEquals("ACCOUNT",rows.get(0).get("documentType"));
                 assertEquals(0,new BigDecimal("100").compareTo((BigDecimal)rows.get(0).get("balanceDue")));
                 assertEquals(0,new BigDecimal("24735").compareTo(total(rows)));
+                s.execute("INSERT INTO phone_minutes_sales VALUES(1,5,'6600101',now(),100,25,'CREDIT',null),(2,5,'6600102',now(),500,0,'CREDIT',now())");
+                var withMinutes = LanCustomerAccountService.readOpenBalances(c,5,new BigDecimal("24660"));
+                assertEquals(0, new BigDecimal("25").compareTo((BigDecimal)withMinutes.get(0).get("balanceDue")));
+                assertEquals(1, withMinutes.stream().filter(r -> "MINUTES".equals(r.get("documentType"))).count());
+                assertEquals(0, new BigDecimal("24735").compareTo(total(withMinutes)));
             }finally{c.rollback();}
         }
     }

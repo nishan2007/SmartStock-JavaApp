@@ -7,8 +7,16 @@ R2_BUCKET="smartstock-updates"
 R2_BUCKET_REFERENCE="r2:$R2_BUCKET"
 
 usage() {
-  echo "Usage: $0 <artifact.zip> <version> <build-number> <mac|windows|linux> [release-notes-file] [installer.exe|installer.dmg|installer.pkg]" >&2
+  echo "Usage: $0 [--stage-only] <artifact.zip> <version> <build-number> <mac|windows|linux> [release-notes-file] [installer.exe|installer.dmg|installer.pkg]" >&2
+  echo "  --stage-only uploads and verifies the update ZIP without changing the release feed or installer." >&2
 }
+
+STAGE_ONLY=0
+if [[ "${1:-}" == "--stage-only" ]]; then
+  STAGE_ONLY=1
+  shift
+  if [[ $# -gt 5 ]]; then usage; exit 2; fi
+fi
 
 if [[ $# -lt 4 || $# -gt 6 ]]; then
   usage
@@ -33,7 +41,7 @@ if [[ ! -f "$ARTIFACT_PATH" ]]; then
 fi
 ARTIFACT_PATH="$(cd "$(dirname "$ARTIFACT_PATH")" && pwd)/$(basename "$ARTIFACT_PATH")"
 node "$ROOT_DIR/tools/verify-app-update.mjs" "$ARTIFACT_PATH" "$VERSION" --check-model-hosting
-if [[ -z "$INSTALLER_PATH" ]]; then
+if [[ "$STAGE_ONLY" == 0 && -z "$INSTALLER_PATH" ]]; then
   case "$PLATFORM" in
     windows) INSTALLER_PATH="$(dirname "$ARTIFACT_PATH")/smartstock-windows-setup-$VERSION.exe" ;;
     mac) INSTALLER_PATH="$(dirname "$ARTIFACT_PATH")/smartstock-mac-$VERSION.dmg" ;;
@@ -82,7 +90,7 @@ fi
 if [[ -n "$NOTES_FILE" ]]; then
   NOTES_FILE="$(cd "$(dirname "$NOTES_FILE")" && pwd)/$(basename "$NOTES_FILE")"
 fi
-if [[ -z "${SUPABASE_URL:-}" || -z "${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY:-}}" ]]; then
+if [[ "$STAGE_ONLY" == 0 && ( -z "${SUPABASE_URL:-}" || -z "${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY:-}}" ) ]]; then
   echo "Set SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY)." >&2
   exit 1
 fi
@@ -101,7 +109,6 @@ wrangler() {
   fi
 }
 
-SUPABASE_SERVER_KEY="${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY}}"
 ARTIFACT_NAME="$(basename "$ARTIFACT_PATH")"
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
@@ -145,7 +152,7 @@ echo "Downloading the stored object for byte-for-byte verification..."
 )
 REMOTE_SHA256="$(sha256_file "$VERIFY_FILE")"
 REMOTE_SIZE="$(file_size "$VERIFY_FILE")"
-if [[ "$REMOTE_SHA256" != "$LOCAL_SHA256" || "$REMOTE_SIZE" != "$LOCAL_SIZE" ]]; then
+if [[ "$REMOTE_SHA256" != "$LOCAL_SHA256" || "$REMOTE_SIZE" != "$LOCAL_SIZE" ]] || ! cmp -s "$ARTIFACT_PATH" "$VERIFY_FILE"; then
   echo "R2 verification failed. Supabase release metadata was not published." >&2
   echo "Expected size/SHA-256: $LOCAL_SIZE $LOCAL_SHA256" >&2
   echo "Stored size/SHA-256:   $REMOTE_SIZE $REMOTE_SHA256" >&2
@@ -183,6 +190,13 @@ PAYLOAD="$(jq -n \
 printf '%s' "$PAYLOAD" >"$PAYLOAD_FILE"
 jq -e . "$PAYLOAD_FILE" >/dev/null
 
+if [[ "$STAGE_ONLY" == 1 ]]; then
+  echo "Verified R2 object. No release or installer was published. Proposed release metadata:"
+  jq -c 'del(.published_at)' "$PAYLOAD_FILE"
+  exit 0
+fi
+
+SUPABASE_SERVER_KEY="${SUPABASE_SECRET_KEY:-${SUPABASE_SERVICE_ROLE_KEY}}"
 CURL_HEADERS=(
   -H "apikey: $SUPABASE_SERVER_KEY"
   -H "Content-Type: application/json"

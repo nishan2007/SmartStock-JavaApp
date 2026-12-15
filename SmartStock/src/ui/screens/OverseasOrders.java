@@ -157,6 +157,14 @@ public final class OverseasOrders extends JFrame {
     private static JScrollPane scroll(JComponent view) {
         JScrollPane s = new JScrollPane(view); s.setBorder(null); s.getViewport().setBackground(DeckersPalette.surface()); s.getVerticalScrollBar().setUnitIncrement(20); return s;
     }
+    private JScrollPane itemTable() {
+        // Let the native scroll pane account for its border, header and scroll bars.
+        // A fixed outer height can leave less than three rows under Aqua.
+        items.setPreferredScrollableViewportSize(new Dimension(850, items.getRowHeight() * 3 + 8));
+        JScrollPane pane = scroll(items);
+        pane.setColumnHeaderView(items.getTableHeader());
+        return pane;
+    }
     private JButton button(String text, Runnable run) { return makeButton(text, null, false, null, run); }
     private JButton action(String text, String permission, Runnable run) { return makeButton(text, null, false, permission, run); }
     private JButton actionLink(String text,String icon,String permission,Runnable run){JButton b=makeButton(text,icon,false,permission,run);b.putClientProperty("taskLink",true);b.setBorder(new EmptyBorder(5,0,5,0));return b;}
@@ -274,7 +282,7 @@ public final class OverseasOrders extends JFrame {
     private JComponent buildOrderItems() {
         JPanel customer = stack(10, label(s(order, "customer_name"), 17, true), label(s(order, "customer_phone"), 16, false));
         JPanel delivery = stack(8, label((lineValues.stream().allMatch(l->l.has("digital")&&l.get("digital").getAsBoolean())?"Digital codes; no physical delivery. Reference date: ":"Expected arrival: ") + (s(order, "expected_date").isBlank() ? "Not set" : s(order, "expected_date")), 16, false), wrap(s(order, "notes"), 15));
-        JPanel table = panel(new BorderLayout(0, 14)); JScrollPane itemScroll = scroll(items); itemScroll.setPreferredSize(new Dimension(850, 198)); table.add(itemScroll);
+        JPanel table = panel(new BorderLayout(0, 14)); table.add(itemTable());
         JPanel links = panel(new BorderLayout(12, 0)); links.setBorder(new EmptyBorder(12, 14, 12, 14)); links.setOpaque(true); links.setBackground(DeckersPalette.tileFill(DeckersPalette.PURPLE));
         links.add(selectedItem); JPanel actions = row(18); actions.add(link("View screenshot", "image", this::preview)); actions.add(link("Open product link", "external-link", this::openProductLink)); links.add(actions, BorderLayout.EAST); table.add(links, BorderLayout.SOUTH);
         JPanel shipment = panel(new BorderLayout(12, 8)); shipment.setBorder(new EmptyBorder(16, 12, 16, 12)); shipment.add(label("Shipment progress", 18, true), BorderLayout.WEST);
@@ -335,7 +343,7 @@ public final class OverseasOrders extends JFrame {
         updateCustomerHint();customer.add(stack(8, customerHint, phoneMatches), BorderLayout.SOUTH);
         JPanel delivery = stack(14, labeled("Expected arrival (YYYY-MM-DD)", expected), labeled("Notes", scroll(notes)));
         JPanel itemPanel = panel(new BorderLayout(0, 12));
-        JScrollPane itemScroll = scroll(items); itemScroll.setPreferredSize(new Dimension(850, 185)); itemPanel.add(itemScroll);
+        itemPanel.add(itemTable());
         JPanel itemActions = row(20);itemActions.setBorder(new EmptyBorder(8,0,8,0));itemActions.setOpaque(true);itemActions.setBackground(DeckersPalette.tileFill(DeckersPalette.PURPLE)); itemActions.add(actionLink("Edit item","edit","QUOTE", () -> editLine(selectedLine()))); itemActions.add(actionLink("Remove","trash","QUOTE",this::removeLine)); itemActions.add(link("View screenshot", "image", this::preview)); itemActions.add(link("Product link", "external-link", this::openProductLink)); itemPanel.add(itemActions, BorderLayout.SOUTH);
         JPanel left = stack(22, section("Customer", customer), disclosure("Delivery & notes (optional)", delivery), section("Items", itemPanel,action("Add item","QUOTE",()->editLine(-1))));
         JPanel shippingRow = columns(label("Extra shipping (optional)", 15, false), shipping, .65, 8);

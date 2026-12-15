@@ -1,8 +1,8 @@
 # SmartStock Shared Work Notes
 
-Last updated: 2026-08-21
-Branch: `codex/v1-schema-baseline`
-Workspace status: Uncommitted changes are present.
+**15 December 2026** · [Windows handoff for Remote Admin](SmartStock/docs/windows-remote-admin-handoff.md)
+
+Branch `codex/v1-schema-baseline` · Windows 1.1.203 source integrated · Live rollout pending
 
 ## Purpose
 
@@ -10,7 +10,27 @@ This file is the handoff log for SmartStock work performed across computers and 
 
 Do not add credentials, tokens, pairing codes, private keys, database dumps, or production recovery evidence to this file.
 
-## Completed in the latest session
+## 2026-12-15 · Windows and Mac changes combined
+
+- Merged the Mac branch through `51e07272` with Windows work at `2c7c81cd`.
+  Use the combined branch for the next build. The Mac-only branch lacks the
+  Windows document queue, ad review claims and updated storefront.
+- The Windows Remote Admin menu and both HTTPS server modes passed isolated
+  tests with PostgreSQL 17. Store switching preserves the enrolled device.
+  Remote Admin cannot access the receiving store's SmartStudio document queue.
+- Build SmartStock 1.1.203 with `mvn -f SmartStock/pom.xml install` before
+  building SmartStudio. Its new document queue needs that client library.
+- No live update or release publication. Follow the Windows handoff for
+  installed-app, gateway, service and rollback checks.
+
+## 2026-12-15 · Mac 1.1.202 installed, Remote Admin ready for Windows validation
+
+- Updated the Mac desktop from 1.0.79 using the verified [Mac release](SmartStock/docs/mac-release-1.1.202.md). Retained the previous bundle and left the profile and service unchanged.
+- Windows release 479 predates the store switching fix. Bring over the entire handoff branch including `73e66b1`. Use the [Windows instructions](SmartStock/docs/windows-remote-admin-handoff.md) for the disposable PostgreSQL test, release checks, live acceptance and rollback.
+- Isolated tests covered the normal server routes and the standalone gateway on PostgreSQL 17.11 and 18.3. The installed Mac UI switched Alpha → Beta → Alpha → Beta without changing enrollment.
+- No live server changes or new release publication. The Windows operator will handle the next build and deployment.
+
+## 2026-08-21 · Desktop updates
 
 ### Document logo printing
 

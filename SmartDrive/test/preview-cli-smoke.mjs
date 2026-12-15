@@ -1,6 +1,6 @@
 // Run after `mvn -f SmartStudio/pom.xml package`; synthetic files only.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
-const root = await mkdtemp(join(tmpdir(), 'smartdrive-real-preview-'));
+const root = await mkdtemp(join(await realpath(tmpdir()), 'smartdrive-real-preview-'));
 try {
     const store = join(root, 'Stores', '1');
     const id = '11111111-1111-4111-8111-111111111111';

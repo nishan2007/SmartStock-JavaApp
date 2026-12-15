@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MODE="server"
 RESET_LOCAL_DB="no"
 for arg in "$@"; do
   case "$arg" in
-    server|client)
+    server|client|remote-admin)
       MODE="$arg"
       ;;
     --reset-local-db)
@@ -17,7 +18,7 @@ for arg in "$@"; do
 SmartStock macOS installer
 
 Usage:
-  install.command [server|client] [--reset-local-db]
+  install.command [server|client|remote-admin] [--reset-local-db]
 
 Default behavior is an in-place repair/upgrade:
   - installs missing runtime dependencies
@@ -33,16 +34,50 @@ database after confirmation.
 EOF
       exit 0
       ;;
+    *) printf 'Unknown installation option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
-DB_NAME="${SMARTSTOCK_DB_NAME:-smartstock}"
-DB_USER="${SMARTSTOCK_DB_USER:-smartstock_server}"
+die() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+# Read only values written by SmartStock. Never execute a credentials note.
+setting() {
+  [[ -f "$1" ]] || return 0
+  awk -v name="$2" 'index($0,name "=")==1 {
+    value=substr($0,length(name)+2); sub(/\r$/,"",value)
+    if (value ~ /^\047.*\047$/ || value ~ /^".*"$/) value=substr(value,2,length(value)-2)
+    print value;exit
+  }' "$1"
+}
+
+ROOT="${HOME}/.smartstock"
+PROFILE="${SMARTSTOCK_ENVIRONMENT:-$(setting "$ROOT/active-environment.properties" environment)}"
+case "$(printf '%s' "$PROFILE" | tr '[:upper:]' '[:lower:]')" in
+  prod|production) PROFILE=production ;;
+  ''|dev|development|test|testing|staging) PROFILE=development ;;
+  *) die "Choose the production or development SmartStock environment." ;;
+esac
+PROFILE_DIR="$ROOT/profiles/$PROFILE"
+CONFIG_PATH="$PROFILE_DIR/database.properties"
+CREDENTIALS_PATH="$PROFILE_DIR/database-credentials.txt"
+PREVIOUS_CONFIG="$CONFIG_PATH"
+PREVIOUS_NOTE="$CREDENTIALS_PATH"
+if [[ "$PROFILE" == development ]]; then
+  [[ -f "$PREVIOUS_CONFIG" ]] || PREVIOUS_CONFIG="$ROOT/database.properties"
+  [[ -f "$PREVIOUS_NOTE" ]] || PREVIOUS_NOTE="$ROOT/database-credentials.txt"
+fi
+PREFIX="smartstock-$PROFILE-"
+DB_NAME="${SMARTSTOCK_DB_NAME:-}"
+DB_USER="${SMARTSTOCK_DB_USER:-}"
 DB_PASSWORD="${SMARTSTOCK_DB_PASSWORD:-}"
-DB_PORT="${SMARTSTOCK_DB_PORT:-5432}"
-SYNC_INTERVAL="${SMARTSTOCK_SYNC_INTERVAL:-60}"
-CREDENTIALS_PATH="${HOME}/.smartstock/database-credentials.txt"
-CONFIG_PATH="${HOME}/.smartstock/database.properties"
-BACKUP_SUFFIX="$(date +%Y%m%d-%H%M%S)"
+unset SMARTSTOCK_DB_PASSWORD SMARTSTOCK_DB_USER SMARTSTOCK_DB_MODE SMARTSTOCK_DB_URL
+DB_PORT="${SMARTSTOCK_DB_PORT:-}"
+SYNC_INTERVAL="${SMARTSTOCK_SYNC_INTERVAL:-$(setting "$PREVIOUS_CONFIG" sync.interval.seconds)}"
+SYNC_INTERVAL="${SYNC_INTERVAL:-60}"
+[[ "$SYNC_INTERVAL" =~ ^[1-9][0-9]*$ ]] || die "Invalid synchronization interval."
+BACKUP_SUFFIX="$(date +%Y%m%d-%H%M%S)-$$"
 
 log() {
   printf '\n==> %s\n' "$1"
@@ -73,32 +108,47 @@ clean_placeholder() {
   fi
 }
 
+profile_secret() {
+  local value
+  value="$(security find-generic-password -w -s com.smartstock.database -a "${PREFIX}$1" 2>/dev/null || true)"
+  if [[ -z "$value" && "$PROFILE" == development ]]; then
+    value="$(security find-generic-password -w -s com.smartstock.database -a "$1" 2>/dev/null || true)"
+  fi
+  printf '%s' "$value"
+}
+
 load_or_create_credentials() {
-  mkdir -p "${HOME}/.smartstock"
-  if [[ -f "$CREDENTIALS_PATH" ]]; then
-    # shellcheck disable=SC1090
-    source "$CREDENTIALS_PATH"
-    DB_USER="${SMARTSTOCK_DB_USER:-$DB_USER}"
-    DB_PASSWORD="${SMARTSTOCK_DB_PASSWORD:-$DB_PASSWORD}"
+  if [[ "$(setting "$PREVIOUS_CONFIG" mode)" == SERVER ]]; then
+    DB_NAME="${DB_NAME:-$(setting "$PREVIOUS_CONFIG" database.name)}"
+    DB_PORT="${DB_PORT:-$(setting "$PREVIOUS_CONFIG" server.port)}"
   fi
-  if [[ -z "$DB_USER" ]] || looks_like_placeholder "$DB_USER"; then
-    DB_USER="$(security find-generic-password -w -s com.smartstock.database -a primary-db-user 2>/dev/null || true)"
-  fi
-  if [[ -z "$DB_PASSWORD" ]] || looks_like_placeholder "$DB_PASSWORD"; then
-    DB_PASSWORD="$(security find-generic-password -w -s com.smartstock.database -a primary-db-password 2>/dev/null || true)"
-  fi
+  DB_NAME="${DB_NAME:-$(setting "$PREVIOUS_NOTE" SMARTSTOCK_DB_NAME)}"
+  DB_PORT="${DB_PORT:-$(setting "$PREVIOUS_NOTE" SMARTSTOCK_DB_PORT)}"
   DB_USER="$(clean_placeholder "$DB_USER")"
   DB_PASSWORD="$(clean_placeholder "$DB_PASSWORD")"
-  if [[ -z "$DB_USER" ]]; then
-    DB_USER="smartstock_server"
+  DB_USER="${DB_USER:-$(profile_secret primary-db-user)}"
+  DB_PASSWORD="${DB_PASSWORD:-$(profile_secret primary-db-password)}"
+  DB_USER="${DB_USER:-$(setting "$PREVIOUS_NOTE" SMARTSTOCK_DB_USER)}"
+  DB_PASSWORD="${DB_PASSWORD:-$(setting "$PREVIOUS_NOTE" SMARTSTOCK_DB_PASSWORD)}"
+  DB_USER="$(clean_placeholder "$DB_USER")"
+  DB_PASSWORD="$(clean_placeholder "$DB_PASSWORD")"
+  if [[ "$PROFILE" == production ]]; then
+    DB_NAME="${DB_NAME:-smartstock}"
+    DB_USER="${DB_USER:-smartstock_server}"
+  else
+    DB_NAME="${DB_NAME:-smartstock_dev}"
+    DB_USER="${DB_USER:-smartstock_dev_server}"
   fi
-  if [[ -z "$DB_PASSWORD" ]]; then
-    DB_PASSWORD="$(generate_password)"
-  fi
+  DB_PORT="${DB_PORT:-5432}"
+  [[ "$DB_NAME" =~ ^[A-Za-z0-9_-]+$ && "$DB_USER" =~ ^[A-Za-z0-9_-]+$ ]] || die "Invalid local database or role name."
+  [[ "$DB_PORT" =~ ^[1-9][0-9]{0,4}$ && "$DB_PORT" -le 65535 ]] || die "Invalid PostgreSQL port."
+  DB_PASSWORD="${DB_PASSWORD:-$(generate_password)}"
+  [[ "$DB_PASSWORD" != *$'\n'* && "$DB_PASSWORD" != *$'\r'* ]] || die "The database password must fit on one line."
 }
 
 backup_existing_files() {
-  mkdir -p "${HOME}/.smartstock"
+  mkdir -p "$PROFILE_DIR"
+  chmod 700 "$PROFILE_DIR"
   if [[ -f "$CONFIG_PATH" ]]; then
     cp "$CONFIG_PATH" "${CONFIG_PATH}.bak.${BACKUP_SUFFIX}"
   fi
@@ -123,28 +173,32 @@ install_homebrew_if_needed() {
 install_dependencies() {
   install_homebrew_if_needed
   log "Installing Java, Maven, and PostgreSQL when missing"
-  require_command java || brew install openjdk@17
-  require_command mvn || brew install maven
-  require_command psql || brew install postgresql
-
-  if [[ -x /opt/homebrew/opt/openjdk@17/bin/java ]]; then
-    export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
-  elif [[ -x /usr/local/opt/openjdk@17/bin/java ]]; then
-    export PATH="/usr/local/opt/openjdk@17/bin:$PATH"
-  fi
+  install_build_dependencies
   add_postgres_to_path
+  require_command psql || brew install postgresql@18
+  add_postgres_to_path
+}
+
+install_build_dependencies() {
+  local jdk
+  jdk="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+  if [[ ! -x "$jdk/bin/javac" ]]; then
+    jdk="$(/usr/libexec/java_home -v '17+' -F 2>/dev/null || true)"
+    if [[ -z "$jdk" || ! -x "$jdk/bin/javac" ]]; then
+      brew install openjdk@17
+      jdk="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+    fi
+  fi
+  export JAVA_HOME="$jdk"
+  export PATH="$JAVA_HOME/bin:$PATH"
+  JAVA_BIN="$JAVA_HOME/bin/java"
+  require_command mvn || brew install maven
 }
 
 install_client_dependencies() {
   install_homebrew_if_needed
   log "Installing Java and Maven when missing"
-  require_command java || brew install openjdk@17
-  require_command mvn || brew install maven
-  if [[ -x /opt/homebrew/opt/openjdk@17/bin/java ]]; then
-    export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
-  elif [[ -x /usr/local/opt/openjdk@17/bin/java ]]; then
-    export PATH="/usr/local/opt/openjdk@17/bin:$PATH"
-  fi
+  install_build_dependencies
 }
 
 postgres_formula() {
@@ -171,9 +225,14 @@ start_postgres() {
   if [[ -z "$formula" ]]; then
     formula="postgresql"
   fi
-  brew services start "$formula" || brew services restart "$formula" || true
+  brew services start "$formula" || brew services restart "$formula"
   add_postgres_to_path
   psql --version
+  for attempt in {1..20}; do
+    if pg_isready -h 127.0.0.1 -p "$DB_PORT" -q; then return 0; fi
+    sleep 1
+  done
+  die "PostgreSQL did not become ready on the configured local port."
 }
 
 reset_database_if_requested() {
@@ -212,11 +271,11 @@ init_database() {
   log "Creating or repairing SmartStock local database and roles"
   local postgres_url="postgresql://127.0.0.1:${DB_PORT}/postgres"
 
-  psql "$postgres_url" \
+  SMARTSTOCK_ROLE_PASSWORD="$DB_PASSWORD" psql -X "$postgres_url" \
     -v ON_ERROR_STOP=1 \
     -v db_name="$DB_NAME" \
-    -v db_user="$DB_USER" \
-    -v db_password="$DB_PASSWORD" <<'SQL'
+    -v db_user="$DB_USER" <<'SQL'
+\getenv db_password SMARTSTOCK_ROLE_PASSWORD
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'db_user', :'db_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'db_user')\gexec
 
@@ -239,40 +298,17 @@ SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'db_name', :'db_user
 
 SQL
 
-  local database_url="postgresql://${DB_USER}:${DB_PASSWORD}@127.0.0.1:${DB_PORT}/${DB_NAME}"
-  local schema_state
-  schema_state="$(psql "$database_url" -Atc "
-    SELECT CASE
-      WHEN to_regclass('public.smartstock_schema_metadata') IS NOT NULL THEN 'v1'
-      WHEN EXISTS (
-        SELECT 1 FROM pg_tables
-        WHERE schemaname='public' AND tablename <> 'smartstock_schema_metadata'
-      ) THEN 'legacy'
-      ELSE 'empty'
-    END")"
-  if [[ "$schema_state" == "legacy" ]]; then
-    die "The existing local database is not the SmartStock v1 baseline. Use the side-by-side repair workflow; this installer will not modify it in place."
-  fi
-  if [[ "$schema_state" == "empty" ]]; then
-    log "Installing the canonical SmartStock local v1 baseline"
-    for script in 001_schema.sql 002_seed.sql 003_metadata.sql; do
-      [[ -f "${APP_DIR}/database/v1/local/${script}" ]] \
-        || die "Required packaged SQL is missing: database/v1/local/${script}"
-      psql "$database_url" -v ON_ERROR_STOP=1 \
-        -f "${APP_DIR}/database/v1/local/${script}"
-    done
-  else
-    log "Existing SmartStock v1 schema found; application startup will validate its fingerprint"
-  fi
+  # The Java provisioner applies ordered migrations and stamps both fingerprints.
+  printf '%s\n%s\n' "$DB_USER" "$DB_PASSWORD" | prepare_installation 127.0.0.1 "$DB_PORT" "$DB_NAME"
 }
 
 restrict_postgres_to_server() {
   log "Restricting PostgreSQL to the physical server"
   local postgres_url="postgresql://127.0.0.1:${DB_PORT}/postgres"
   local hba_file
-  hba_file="$(psql "$postgres_url" -Atc 'show hba_file')"
+  hba_file="$(psql -X "$postgres_url" -Atc 'show hba_file')"
   cp "$hba_file" "$hba_file.smartstock-service-only-backup-${BACKUP_SUFFIX}"
-  psql "$postgres_url" -v ON_ERROR_STOP=1 <<'SQL'
+  psql -X "$postgres_url" -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE role_name text;
 BEGIN
@@ -295,48 +331,35 @@ SQL
     pg_isready -h 127.0.0.1 -p "$DB_PORT" -q && break
     sleep 1
   done
-  [[ "$(psql "$postgres_url" -Atc 'show listen_addresses')" == "localhost" ]]
+  [[ "$(psql -X "$postgres_url" -Atc 'show listen_addresses')" == "localhost" ]]
 }
 
-write_config() {
-  log "Writing SmartStock database config"
-  mkdir -p "${HOME}/.smartstock"
-  security add-generic-password -U -s com.smartstock.database -a primary-db-user -w "$DB_USER" >/dev/null
-  security add-generic-password -U -s com.smartstock.database -a primary-db-password -w "$DB_PASSWORD" >/dev/null
-  cat > "$CONFIG_PATH" <<EOF
-# SmartStock database mode and sync configuration
-mode=$(printf '%s' "$MODE" | tr '[:lower:]-' '[:upper:]_')
-server.host=127.0.0.1
-server.port=${DB_PORT}
-lan.api.port=8443
-database.name=${DB_NAME}
-jdbc.url=jdbc:postgresql://127.0.0.1:${DB_PORT}/${DB_NAME}
-db.user=\${SMARTSTOCK_SECURE_DB_USER}
-db.password=\${SMARTSTOCK_SECURE_DB_PASSWORD}
-sync.interval.seconds=${SYNC_INTERVAL}
-EOF
-  chmod 600 "$CONFIG_PATH"
+prepare_installation() {
+  "$JAVA_BIN" -cp "$APP_DIR/target/$jar_name:$APP_DIR/target/dependency/*" \
+    "$APP_DIR/installer/macos/PrepareInstallation.java" "$MODE" "$PROFILE" "$1" "$2" "$3" "$SYNC_INTERVAL"
 }
 
 write_client_config() {
-  log "Writing register HTTPS service config"
-  local lan_host="${SMARTSTOCK_LAN_SERVER_HOST:-127.0.0.1}"
-  local lan_port="${SMARTSTOCK_LAN_API_PORT:-8443}"
-  mkdir -p "${HOME}/.smartstock"
-  cat > "$CONFIG_PATH" <<EOF
-# SmartStock register mode. Registers have no database or cloud credentials.
-mode=CLIENT
-server.host=${lan_host}
-server.port=${lan_port}
-sync.interval.seconds=${SYNC_INTERVAL}
-EOF
-  chmod 600 "$CONFIG_PATH"
-  security add-generic-password -U -s com.smartstock.database -a lan-api-server-host -w "$lan_host" >/dev/null
-  security add-generic-password -U -s com.smartstock.database -a lan-api-server-port -w "$lan_port" >/dev/null
-  security delete-generic-password -s com.smartstock.database -a primary-db-user >/dev/null 2>&1 || true
-  security delete-generic-password -s com.smartstock.database -a primary-db-password >/dev/null 2>&1 || true
-  security delete-generic-password -s com.smartstock.database -a cloud-db-user >/dev/null 2>&1 || true
-  security delete-generic-password -s com.smartstock.database -a cloud-db-password >/dev/null 2>&1 || true
+  log "Writing HTTPS device settings for $PROFILE"
+  local lan_host="${SMARTSTOCK_LAN_SERVER_HOST:-}" lan_port="${SMARTSTOCK_LAN_API_PORT:-}"
+  if [[ "$(setting "$PREVIOUS_CONFIG" mode)" == "$(printf '%s' "$MODE" | tr '[:lower:]-' '[:upper:]_')" ]]; then
+    lan_host="${lan_host:-$(setting "$PREVIOUS_CONFIG" server.host)}"
+    lan_port="${lan_port:-$(setting "$PREVIOUS_CONFIG" server.port)}"
+  fi
+  if [[ "$MODE" == remote-admin ]]; then
+    [[ -n "$lan_host" ]] || die "Set SMARTSTOCK_LAN_SERVER_HOST to the Remote Admin gateway hostname."
+    lan_port="${lan_port:-443}"
+  else
+    lan_host="${lan_host:-127.0.0.1}"
+    if [[ -z "$lan_port" || "$lan_port" == 5432 ]]; then lan_port=8443; fi
+  fi
+  prepare_installation "$lan_host" "$lan_port" ""
+  for key in primary-db-user primary-db-password cloud-db-user cloud-db-password; do
+    security delete-generic-password -s com.smartstock.database -a "${PREFIX}$key" >/dev/null 2>&1 || true
+    if [[ "$PROFILE" == development ]]; then
+      security delete-generic-password -s com.smartstock.database -a "$key" >/dev/null 2>&1 || true
+    fi
+  done
   rm -f "$CREDENTIALS_PATH"
 }
 
@@ -372,35 +395,38 @@ build_app() {
   cd "$APP_DIR"
   "${APP_DIR}/tools/lan-api-cutover-check.sh"
   "${APP_DIR}/tools/security-check.sh"
-  mvn -q clean package
+  (
+    unset SMARTSTOCK_ENVIRONMENT
+    test_home="$(mktemp -d "${TMPDIR:-/tmp}/smartstock-install-tests.XXXXXX")"
+    trap 'rm -rf "$test_home"' EXIT
+    mvn -q "-DargLine=-Duser.home=\"$test_home\"" clean package
+  )
+  local jars=("$APP_DIR"/target/inventory-management-*.jar)
+  [[ "${#jars[@]}" == 1 && -f "${jars[0]}" ]] || die "Expected one built SmartStock JAR."
+  jar_name="$(basename "${jars[0]}")"
 }
 
 write_launchers() {
   log "Writing launchers"
   mkdir -p "${APP_DIR}/target"
-  local jar_path
-  jar_path="$(find "${APP_DIR}/target" -maxdepth 1 -name 'inventory-management-*.jar' -type f | sort | tail -n 1)"
-  if [[ -z "$jar_path" ]]; then
-    printf 'No SmartStock jar found in %s/target. Run mvn package first.\n' "$APP_DIR" >&2
-    exit 1
-  fi
-  local jar_name
-  jar_name="$(basename "$jar_path")"
+  local jar_path="$APP_DIR/target/$jar_name"
   if [[ "$(printf '%s' "$MODE" | tr '[:lower:]-' '[:upper:]_')" == "SERVER" ]]; then
     cat > "${APP_DIR}/target/run-smartstock-server.command" <<EOF
 #!/usr/bin/env bash
 cd "${APP_DIR}"
-java -jar target/${jar_name} --server
+exec "${JAVA_BIN}" -jar "target/${jar_name}" --server
 EOF
     chmod +x "${APP_DIR}/target/run-smartstock-server.command"
   else
     rm -f "${APP_DIR}/target/run-smartstock-server.command"
   fi
 
+  local device_flag=--client
+  [[ "$MODE" != remote-admin ]] || device_flag=--remote-admin
   cat > "${APP_DIR}/target/run-smartstock-client.command" <<EOF
 #!/usr/bin/env bash
 cd "${APP_DIR}"
-java -jar target/${jar_name} --client
+exec "${JAVA_BIN}" -jar "target/${jar_name}" ${device_flag}
 EOF
   chmod +x "${APP_DIR}/target/run-smartstock-client.command"
 
@@ -417,10 +443,10 @@ EOF
     rm -rf "${service_app_dir}/dependency"
     cp -R "${APP_DIR}/target/dependency" "${service_app_dir}/dependency"
   fi
-cat > "${service_dir}/run-smartstock-sync-service.command" <<EOF
+  cat > "${service_dir}/run-smartstock-sync-service.command" <<EOF
 #!/usr/bin/env bash
 cd "${service_app_dir}"
-exec java -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar ${jar_name} --sync-service
+exec "${JAVA_BIN}" "-Duser.home=${HOME}" -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "${jar_name}" --sync-service
 EOF
   chmod +x "${service_dir}/run-smartstock-sync-service.command"
 }
@@ -457,8 +483,8 @@ install_sync_launch_agent() {
 </plist>
 EOF
   launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/$(id -u)" "$plist" || true
-  launchctl kickstart -k "gui/$(id -u)/com.smartstock.sync" || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  launchctl kickstart -k "gui/$(id -u)/com.smartstock.sync"
 }
 
 install_backup_launch_agent() {
@@ -466,7 +492,7 @@ install_backup_launch_agent() {
     return
   fi
   log "Installing encrypted SmartStock database backups"
-  local backup_dir="${HOME}/.smartstock/backups"
+  local backup_dir="${PROFILE_DIR}/backups"
   local backup_script="${HOME}/.smartstock/run-smartstock-backup.command"
   local plist="${HOME}/Library/LaunchAgents/com.smartstock.backup.plist"
   mkdir -p "$backup_dir" "${HOME}/Library/LaunchAgents"
@@ -478,16 +504,16 @@ install_backup_launch_agent() {
 #!/usr/bin/env bash
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"
-BACKUP_DIR="\${HOME}/.smartstock/backups"
+BACKUP_DIR="${backup_dir}"
 mkdir -p "\$BACKUP_DIR"
 chmod 700 "\$BACKUP_DIR"
-DB_USER="\$(security find-generic-password -w -s com.smartstock.database -a primary-db-user)"
-DB_PASSWORD="\$(security find-generic-password -w -s com.smartstock.database -a primary-db-password)"
+DB_USER="\$(security find-generic-password -w -s com.smartstock.database -a "${PREFIX}primary-db-user")"
+DB_PASSWORD="\$(security find-generic-password -w -s com.smartstock.database -a "${PREFIX}primary-db-password")"
 STAMP="\$(date +%Y%m%d-%H%M%S)-\$\$"
 TARGET="\$BACKUP_DIR/smartstock-\$STAMP.dump.enc"
 PARTIAL="\$TARGET.partial"
 trap 'rm -f "\$PARTIAL"' EXIT
-PGPASSWORD="\$DB_PASSWORD" pg_dump -h 127.0.0.1 -p ${DB_PORT} -U "\$DB_USER" -d ${DB_NAME} -Fc |
+PGPASSWORD="\$DB_PASSWORD" "$(command -v pg_dump)" -h 127.0.0.1 -p ${DB_PORT} -U "\$DB_USER" -d "${DB_NAME}" -Fc |
   openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
     -pass file:<(security find-generic-password -w -s com.smartstock.database -a backup-encryption-key) \
     -out "\$PARTIAL"
@@ -512,7 +538,7 @@ EOF
 </plist>
 EOF
   launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/$(id -u)" "$plist" || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
   launchctl kickstart -k "gui/$(id -u)/com.smartstock.backup" || true
 }
 
@@ -520,17 +546,17 @@ backup_existing_files
 if [[ "$(printf '%s' "$MODE" | tr '[:lower:]-' '[:upper:]_')" == "SERVER" ]]; then
   load_or_create_credentials
   install_dependencies
+  build_app
   start_postgres
   reset_database_if_requested
   init_database
   restrict_postgres_to_server
-  write_config
   write_credentials_note
 else
   install_client_dependencies
+  build_app
   write_client_config
 fi
-build_app
 write_launchers
 install_sync_launch_agent
 install_backup_launch_agent
@@ -545,5 +571,5 @@ if [[ "$(printf '%s' "$MODE" | tr '[:lower:]-' '[:upper:]_')" == "SERVER" ]]; th
   printf 'Server DB user: %s\n' "$DB_USER"
   printf 'Server launcher: %s\n' "${APP_DIR}/target/run-smartstock-server.command"
   printf 'Sync service launcher: %s\n' "${HOME}/.smartstock/sync-service/run-smartstock-sync-service.command"
-  printf 'Encrypted backups: %s\n' "${HOME}/.smartstock/backups"
+  printf 'Encrypted backups: %s\n' "${PROFILE_DIR}/backups"
 fi

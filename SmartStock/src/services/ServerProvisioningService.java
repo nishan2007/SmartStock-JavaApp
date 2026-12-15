@@ -24,7 +24,12 @@ public final class ServerProvisioningService {
     private ServerProvisioningService() {
     }
 
-    public static ProvisionResult provision(DatabaseConfig config) throws Exception {
+    /** Local-only path for the Mac installer. It never requests a cloud restore or starts a service. */
+    public static ProvisionResult provisionLocalOnly(DatabaseConfig config) throws Exception {
+        return new ProvisionResult(String.join("\n", prepareLocalDatabase(config)));
+    }
+
+    private static List<String> prepareLocalDatabase(DatabaseConfig config) throws Exception {
         if (config.mode() != DatabaseMode.SERVER) {
             throw new SQLException("Switch Mode to SERVER before provisioning this machine.");
         }
@@ -43,7 +48,7 @@ public final class ServerProvisioningService {
         }
 
         JdbcParts localParts = JdbcParts.parse(config.jdbcUrl());
-        if (!localParts.isLoopback()) {
+        if (!DatabaseConfig.isLoopbackJdbcUrl(config.jdbcUrl())) {
             throw new SQLException("The local PostgreSQL URL must use 127.0.0.1, localhost, or ::1. Registers use the HTTPS service instead of PostgreSQL.");
         }
         List<String> steps = new ArrayList<>();
@@ -65,6 +70,11 @@ public final class ServerProvisioningService {
             steps.add("Validated local schema version " + readiness.version() + ".");
         }
 
+        return steps;
+    }
+
+    public static ProvisionResult provision(DatabaseConfig config) throws Exception {
+        List<String> steps = prepareLocalDatabase(config);
         if (ServerSupabaseCredentials.isConfigured()) {
             CloudSyncManifest manifest = CloudSyncManifest.fetch();
             steps.add("Verified the server-only Supabase HTTPS API ("
@@ -86,7 +96,7 @@ public final class ServerProvisioningService {
             steps.add("Cloud sync and recovery are disabled until the server-only Supabase credential is installed; local POS and LAN operation remain available offline.");
         }
 
-        config.save();
+        LanApiClient.saveConnectionSettings(config);
         PostgresRuntimeService.CommandResult lanResult = PostgresRuntimeService.ensureServiceOnlyDatabaseAccess(config);
         steps.add("Saved server-mode configuration.");
         steps.add(lanResult.success()
@@ -224,17 +234,6 @@ public final class ServerProvisioningService {
 
         String withDatabase(String databaseName) {
             return prefix + hostPort + "/" + databaseName + query;
-        }
-
-        boolean isLoopback() {
-            String host = hostPort;
-            int colon = host.lastIndexOf(':');
-            if (host.startsWith("[") && host.contains("]")) {
-                host = host.substring(1, host.indexOf(']'));
-            } else if (colon > 0) {
-                host = host.substring(0, colon);
-            }
-            return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host);
         }
     }
 }

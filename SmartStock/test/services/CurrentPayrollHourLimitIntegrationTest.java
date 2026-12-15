@@ -15,7 +15,7 @@ class CurrentPayrollHourLimitIntegrationTest {
             SchemaContractService.requireLocalReady(c);c.setAutoCommit(false);
             try {
                 int user;
-                try(var p=c.prepareStatement("INSERT INTO users(username,compensation_type,salary) VALUES (?,'HOURLY',200) RETURNING user_id")) {
+                try(var p=c.prepareStatement("INSERT INTO users(username,full_name,compensation_type,salary) VALUES (?,'Hourly test','HOURLY',200) RETURNING user_id")) {
                     p.setString(1,"limit-test-"+UUID.randomUUID());try(var r=p.executeQuery()){r.next();user=r.getInt(1);}
                 }
                 try(var p=c.prepareStatement("INSERT INTO employee_payroll_settings(setting_id,user_id,period_type,work_hour_limit,effective_from,compensation_type,pay_rate) VALUES (?,?,'SEMI_MONTHLY',80,?,'HOURLY',?)")) {

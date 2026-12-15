@@ -59,8 +59,9 @@ final class LanApiBoundaryTest {
         String server = Files.readString(SRC.resolve("services/LanApiServer.java"));
         assertTrue(server.contains("data.put(\"locationId\", DatabaseConfig.load().locationId())"));
         assertTrue(server.contains("\"locationId\", destination"));
-        assertTrue(client.contains("saveServerAssignedLocation(probe.locationId())"));
-        assertTrue(client.contains("DatabaseConfig.load().withLocationId(locationId).save()"));
+        assertTrue(client.contains("if (!RemoteAdminPolicy.isRemoteAdminClient()) saveServerAssignedLocation(probe.locationId())"));
+        assertTrue(client.contains("saveServerAssignedLocation(data.has(\"locationId\")"));
+        assertTrue(client.contains("config.saveAssignedLocation(locationId)"));
     }
 
     @Test
@@ -103,11 +104,13 @@ final class LanApiBoundaryTest {
     @Test
     void registerDatabaseAccessFailsBeforeAnyConnectionAttempt() {
         String old = System.getProperty("smartstock.db.mode");
-        System.setProperty("smartstock.db.mode", "CLIENT");
         try {
-            SQLException failure = assertThrows(SQLException.class, DB::getConnection);
-            assertEquals("28000", failure.getSQLState());
-            assertTrue(failure.getMessage().contains("Direct database access is disabled"));
+            for (String mode : List.of("CLIENT", "DISPLAY", "REMOTE_ADMIN")) {
+                System.setProperty("smartstock.db.mode", mode);
+                SQLException failure = assertThrows(SQLException.class, DB::getConnection, mode);
+                assertEquals("28000", failure.getSQLState());
+                assertTrue(failure.getMessage().contains("Direct database access is disabled"));
+            }
         } finally {
             if (old == null) System.clearProperty("smartstock.db.mode");
             else System.setProperty("smartstock.db.mode", old);

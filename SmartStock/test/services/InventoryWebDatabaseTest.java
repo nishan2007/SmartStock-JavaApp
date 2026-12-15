@@ -15,7 +15,7 @@ class InventoryWebDatabaseTest {
     @BeforeEach void prepare()throws Exception {
         c=DriverManager.getConnection(System.getProperty("smartstock.test.inventoryJdbc"),"inventory_test","");c.setAutoCommit(true);
         try(var s=c.createStatement()) {
-            s.execute("DROP SCHEMA IF EXISTS storefront CASCADE; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public");
+            s.execute("DROP SCHEMA IF EXISTS storefront, customer_auth, public CASCADE; CREATE SCHEMA public");
             SchemaContractService.installLocalBaseline(c);
             c.setAutoCommit(false);
             s.execute("INSERT INTO locations(location_id,name,receipt_store_code) VALUES(994,'Inventory test','0994'),(995,'Other store','0995')");
@@ -33,7 +33,7 @@ class InventoryWebDatabaseTest {
             s.execute("INSERT INTO custom_order_item_variant_barcodes(custom_variant_id,barcode) VALUES(994,'000111')");
         }
     }
-    @AfterEach void cleanup()throws Exception{if(c!=null){c.rollback();c.close();}}
+    @AfterEach void cleanup()throws Exception{if(c!=null){try{if(!c.getAutoCommit())c.rollback();}finally{c.close();}}}
     private Map<String,Object> page(int user,int store,String request)throws Exception{return InventoryWebService.page(c,user,store,JsonParser.parseString(request).getAsJsonObject());}
     @SuppressWarnings("unchecked") private List<Map<String,Object>> items(String request)throws Exception{return (List<Map<String,Object>>)page(994,994,request).get("items");}
     @Test void unifiedCatalogueExcludesArchivedAndVariantParentAndScopesStock()throws Exception {

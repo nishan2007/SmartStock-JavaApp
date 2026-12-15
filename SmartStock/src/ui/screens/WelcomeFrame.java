@@ -44,6 +44,8 @@ import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.GridBagLayout;
+import java.awt.GridBagConstraints;
 import java.awt.GridLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -107,7 +109,7 @@ public class WelcomeFrame extends JFrame {
         root.putClientProperty("SmartStock.preserveBackground", Boolean.TRUE);
 
         JPanel heroPanel = new JPanel(new BorderLayout(18, 0));
-        DeckersSwing.styleBand(heroPanel, DeckersPalette.ORANGE, new Insets(22, 22, 22, 22));
+        DeckersSwing.styleBand(heroPanel, DeckersPalette.ORANGE, new Insets(14, 22, 14, 22));
 
         JPanel logoPanel = new JPanel(new BorderLayout());
         logoPanel.setOpaque(false);
@@ -152,16 +154,11 @@ public class WelcomeFrame extends JFrame {
         root.add(centerPanel, BorderLayout.CENTER);
 
         setContentPane(root);
-        boolean apiClientMode = DatabaseConfig.load().mode() == DatabaseMode.CLIENT
-                || DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN;
-        pairRegisterBtn.setVisible(apiClientMode && !LanApiClient.isPaired());
-        LanApiClient.RegisterTransfer transfer=LanApiClient.transferState();
-        if(LanApiClient.isTransferPending()&&transfer!=null){pairRegisterBtn.setText("Pair at "+(transfer.destinationStoreName()==null||transfer.destinationStoreName().isBlank()?"Destination Store":transfer.destinationStoreName()));statusLabel.setText("Status: Transfer pending. Connect this register to the destination store network and pair it.");}
+        refreshPairingControls(DatabaseConfig.load());
         // Keep a direct escape hatch available even when a register accidentally saved
         // SERVER mode. Otherwise the client configuration control hides itself and the
         // administrator is forced back through the setup wizard that failed.
         serverAddressBtn.setVisible(true);
-        recoverRegisterBtn.setVisible(apiClientMode&&LanApiClient.isPaired()&&!LanApiClient.isTransferPending());
         setupBtn.setVisible(isInitialSetupRequired(DatabaseConfig.load()));
         startProcessesBtn.setVisible(false);
         refreshModeLabel();
@@ -189,7 +186,7 @@ public class WelcomeFrame extends JFrame {
     private JPanel buildStatusPanel() {
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-        DeckersSwing.styleBand(panel, DeckersPalette.LIME, new Insets(18, 18, 18, 18));
+        DeckersSwing.styleBand(panel, DeckersPalette.LIME, new Insets(14, 18, 14, 18));
 
         JLabel title = sectionTitle("System Status");
         JPanel header = new JPanel(new BorderLayout());
@@ -222,83 +219,62 @@ public class WelcomeFrame extends JFrame {
         statusLabel.setFont(new Font("SansSerif", Font.BOLD, 13));
         statusLabel.setForeground(DeckersPalette.text());
         statusLabel.putClientProperty("SmartStock.preserveForeground", Boolean.TRUE);
+        statusLabel.addPropertyChangeListener("text", event -> statusLabel.setToolTipText(statusLabel.getText()));
         styleWelcomeButton(syncStatusBtn, DeckersPalette.MAGENTA);
+        panel.add(header);
+        panel.add(Box.createVerticalStrut(6));
+        panel.add(modeLabel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(localDbLabel);
+        panel.add(Box.createVerticalStrut(4));
+        panel.add(onlineDbLabel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(systemStatsLabel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(statusLabel);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(syncStatusBtn);
+        panel.add(Box.createVerticalGlue());
+        return panel;
+    }
+
+    private JPanel buildActionPanel() {
+        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        DeckersSwing.styleBand(panel, DeckersPalette.MAGENTA, new Insets(14, 18, 14, 18));
+        panel.add(sectionTitle("Get Started"), BorderLayout.NORTH);
+
+        JPanel content = new JPanel(new GridBagLayout());
+        content.setOpaque(false);
+        helperLabel.setText("Checking the connection…");
+        helperLabel.setFont(new Font("SansSerif", Font.PLAIN, 14));
+        helperLabel.setForeground(DeckersPalette.muted());
+        helperLabel.putClientProperty("SmartStock.preserveForeground", Boolean.TRUE);
+        helperLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        stylePrimaryLoginButton();
+        styleWelcomeButton(startProcessesBtn, DeckersPalette.ORANGE);
         styleWelcomeButton(setupBtn, DeckersPalette.PURPLE);
         styleWelcomeButton(environmentBtn, DeckersPalette.CORAL);
         styleWelcomeButton(pairRegisterBtn, DeckersPalette.PURPLE);
         styleWelcomeButton(serverAddressBtn, DeckersPalette.LIME);
         styleWelcomeButton(recoverRegisterBtn, DeckersPalette.CORAL);
 
-        panel.add(header);
-        panel.add(Box.createVerticalStrut(12));
-        panel.add(modeLabel);
-        panel.add(Box.createVerticalStrut(12));
-        panel.add(localDbLabel);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(onlineDbLabel);
-        panel.add(Box.createVerticalStrut(12));
-        panel.add(systemStatsLabel);
-        panel.add(Box.createVerticalStrut(12));
-        panel.add(statusLabel);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(syncStatusBtn);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(setupBtn);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(environmentBtn);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(pairRegisterBtn);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(serverAddressBtn);
-        panel.add(Box.createVerticalStrut(8));
-        panel.add(recoverRegisterBtn);
-        panel.add(Box.createVerticalGlue());
-        return panel;
-    }
-
-    private JPanel buildActionPanel() {
-        JPanel panel = new JPanel(new BorderLayout(0, 14));
-        DeckersSwing.styleBand(panel, DeckersPalette.MAGENTA, new Insets(18, 18, 18, 18));
-        panel.add(sectionTitle("Get Started"), BorderLayout.NORTH);
-
-        JPanel content = new JPanel();
-        content.setOpaque(false);
-        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
-
-        JLabel readyLabel = new JLabel("Ready to continue");
-        readyLabel.setFont(new Font("SansSerif", Font.BOLD, 22));
-        readyLabel.setForeground(DeckersPalette.text());
-        readyLabel.putClientProperty("SmartStock.preserveForeground", Boolean.TRUE);
-        readyLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-
-        helperLabel.setText("Sign in to open " + companyDisplayName + " and continue working.");
-        helperLabel.setFont(new Font("SansSerif", Font.PLAIN, 14));
-        helperLabel.setForeground(DeckersPalette.muted());
-        helperLabel.putClientProperty("SmartStock.preserveForeground", Boolean.TRUE);
-        helperLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-
-        JPanel actionRow = new JPanel(new BorderLayout());
-        actionRow.setOpaque(false);
-        actionRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        stylePrimaryLoginButton();
-        Dimension actionRowSize = new Dimension(Integer.MAX_VALUE, continueBtn.getPreferredSize().height);
-        actionRow.setPreferredSize(actionRowSize);
-        actionRow.setMaximumSize(actionRowSize);
-        actionRow.add(continueBtn, BorderLayout.WEST);
-
-        styleWelcomeButton(startProcessesBtn, DeckersPalette.ORANGE);
-        startProcessesBtn.setHorizontalAlignment(SwingConstants.CENTER);
-        startProcessesBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
-
-        content.add(Box.createVerticalStrut(22));
-        content.add(readyLabel);
-        content.add(Box.createVerticalStrut(8));
-        content.add(helperLabel);
-        content.add(Box.createVerticalStrut(12));
-        content.add(actionRow);
-        content.add(Box.createVerticalStrut(12));
-        content.add(startProcessesBtn);
-        content.add(Box.createVerticalGlue());
+        // Hidden actions must not reserve rows on smaller register displays.
+        GridBagConstraints row = new GridBagConstraints();
+        row.gridx = 0;
+        row.anchor = GridBagConstraints.LINE_START;
+        row.weightx = 1;
+        row.insets = new Insets(0, 0, 6, 0);
+        content.add(helperLabel, row);
+        content.add(continueBtn, row);
+        row.fill = GridBagConstraints.HORIZONTAL;
+        for (JButton button : new JButton[]{startProcessesBtn, serverAddressBtn, pairRegisterBtn,
+                recoverRegisterBtn, setupBtn, environmentBtn}) {
+            content.add(button, row);
+        }
+        row.insets = new Insets(0, 0, 0, 0);
+        row.weighty = 1;
+        content.add(Box.createVerticalGlue(), row);
         panel.add(content, BorderLayout.CENTER);
         return panel;
     }
@@ -350,6 +326,23 @@ public class WelcomeFrame extends JFrame {
         continueBtn.addActionListener(e -> openLogin());
     }
 
+    private void refreshPairingControls(DatabaseConfig config) {
+        boolean remote = config.mode() == DatabaseMode.REMOTE_ADMIN;
+        boolean register = config.mode() == DatabaseMode.CLIENT;
+        boolean paired = (remote || register) && LanApiClient.isPaired();
+        boolean transferPending = register && LanApiClient.isTransferPending();
+        serverAddressBtn.setText(remote ? "Configure Remote Gateway" : "Configure Register Connection");
+        pairRegisterBtn.setText(remote ? "Enroll Remote Admin" : "Administrator: Pair This Register");
+        pairRegisterBtn.setVisible((remote || register) && !paired);
+        recoverRegisterBtn.setVisible(register && paired && !transferPending);
+        if (transferPending) {
+            LanApiClient.RegisterTransfer transfer = LanApiClient.transferState();
+            String store = transfer == null ? null : transfer.destinationStoreName();
+            pairRegisterBtn.setText("Pair at " + (store == null || store.isBlank() ? "Destination Store" : store));
+            pairRegisterBtn.setVisible(true);
+        }
+    }
+
     private void pairRegister() {
         boolean remote = DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN;
         String phrase = JOptionPane.showInputDialog(
@@ -362,10 +355,10 @@ public class WelcomeFrame extends JFrame {
         );
         if (phrase == null || phrase.isBlank()) return;
         pairRegisterBtn.setEnabled(false);
-        statusLabel.setText("Status: Pairing this register...");
+        statusLabel.setText(remote ? "Status: Enrolling this device..." : "Status: Pairing this register...");
         new SwingWorker<LanApiClient.PairingResult, Void>() {
             @Override protected LanApiClient.PairingResult doInBackground() throws Exception {
-                LanApiClient.RegisterTransfer transfer=LanApiClient.transferState();
+                LanApiClient.RegisterTransfer transfer=remote ? null : LanApiClient.transferState();
                 return LanApiClient.pairOnce(phrase,transfer!=null&&transfer.emergency()?transfer.reason():null);
             }
 
@@ -375,23 +368,25 @@ public class WelcomeFrame extends JFrame {
                     LanApiClient.PairingResult result = get();
                     if ("PAIRED".equals(result.status())) {
                         pairRegisterBtn.setVisible(false);
-                        statusLabel.setText("Status: Register paired. Employees can log in normally.");
+                        statusLabel.setText(remote ? "Status: Remote Admin enrolled." : "Status: Register paired. Employees can log in normally.");
                         JOptionPane.showMessageDialog(WelcomeFrame.this,
-                                "This register is paired. Employees will not be asked for this phrase again.");
+                                remote ? "Remote Admin is ready. Sign in to manage your assigned stores."
+                                        : "This register is paired. Employees will not be asked for this phrase again.");
                     } else {
                         statusLabel.setText("Status: Waiting for administrator device approval.");
                         JOptionPane.showMessageDialog(WelcomeFrame.this,
-                                "Enrollment was sent. Approve this register from Device Management on the server.\n"
+                                "Enrollment was sent. Approve this device from Device Management on the server.\n"
                                         + companyDisplayName + " will claim approval automatically.");
                     }
+                    refreshSystemStatus();
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() == null ? ex : ex.getCause();
                     String message = getRootCauseMessage(cause);
                     statusLabel.setText("Status: Pairing was not completed.");
                     JOptionPane.showMessageDialog(WelcomeFrame.this,
-                            "This register could not be paired.\n\n" + message
+                            (remote ? "This device could not be enrolled.\n\n" : "This register could not be paired.\n\n") + message
                                     + (remote ? "\n\nConfirm the public gateway address and request a new gateway enrollment phrase."
-                                    : "\n\nConfirm both Macs are on the same network, then request a new phrase from Device Management > Security Status."),
+                                    : "\n\nConfirm both computers are on the same network, then request a new phrase from Device Management > Security Status."),
                             remote ? "Remote Admin Enrollment" : "Register Pairing", JOptionPane.ERROR_MESSAGE);
                 }
             }
@@ -399,6 +394,10 @@ public class WelcomeFrame extends JFrame {
     }
 
     private void openRegisterConnectionSetup() {
+        if (DatabaseConfig.load().mode() == DatabaseMode.REMOTE_ADMIN) {
+            openDatabaseSetup();
+            return;
+        }
         if (RegisterConnectionSetup.open(this)) refreshAfterSetup();
     }
 
@@ -444,6 +443,7 @@ public class WelcomeFrame extends JFrame {
 
     void refreshAfterSetup() {
         if(DatabaseConfig.load().mode()==DatabaseMode.DISPLAY){dispose();WorkQueueDisplay.open();return;}
+        refreshPairingControls(DatabaseConfig.load());
         refreshModeLabel();
         refreshSystemStats();
         refreshSystemStatus();
@@ -556,7 +556,7 @@ public class WelcomeFrame extends JFrame {
                     companyDisplayName = WelcomeGreetingHelper.displayName(get());
                     lastGreetingKey = "";
                     updateGreeting();
-                    helperLabel.setText("Sign in to open " + companyDisplayName + " and continue working.");
+                    if (loginAvailable) helperLabel.setText("Sign in to open " + companyDisplayName + ".");
                     if (openedAfterConnectionLoss) {
                         setTitle(companyDisplayName + " Welcome - Server Connection Lost");
                         statusLabel.setText("Status: Connection lost. " + companyDisplayName + " is locked until the server reconnects.");
@@ -572,14 +572,17 @@ public class WelcomeFrame extends JFrame {
 
     private void refreshModeLabel() {
         DatabaseConfig config = DatabaseConfig.load();
-        String dbText = config.mode() == DatabaseMode.REMOTE_ADMIN
-                ? LanApiClient.baseUri().toString()
+        boolean remote = config.mode() == DatabaseMode.REMOTE_ADMIN;
+        boolean register = config.mode() == DatabaseMode.CLIENT;
+        String dbText = remote ? LanApiClient.baseUri().toString()
+                : register ? config.serverHost()
                 : config.jdbcUrl() == null || config.jdbcUrl().isBlank() ? "Not configured" : config.jdbcUrl();
         modeLabel.setText("<html><b>Environment:</b> "
                 + escapeHtml(EnvironmentProfile.active().displayName())
-                + "<br><b>Mode:</b> " + escapeHtml(config.mode().name())
-                + "<br><b>" + (config.mode() == DatabaseMode.REMOTE_ADMIN ? "Gateway" : "Primary DB")
+                + "<br><b>Mode:</b> " + (remote ? "Remote Admin" : register ? "Register" : config.mode().name())
+                + "<br><b>" + (remote ? "Gateway" : register ? "Server" : "Primary DB")
                 + ":</b> " + escapeHtml(dbText) + "</html>");
+        modeLabel.setToolTipText(modeLabel.getText());
     }
 
     private void refreshSystemStats() {
@@ -591,10 +594,10 @@ public class WelcomeFrame extends JFrame {
         String localTime = LocalDateTime.now(StoreTimeZoneHelper.getStoreZone()).format(DateTimeFormatter.ofPattern("hh:mm a"));
         systemStatsLabel.setText("<html><b>System Stats</b><br>"
                 + "SmartStock Version: " + escapeHtml(DeviceUtils.getAppVersion())
+                + " &nbsp; Java: " + escapeHtml(System.getProperty("java.version", "Unknown"))
                 + "<br>Store Location: " + escapeHtml(location)
-                + "<br>Sync Interval: " + config.syncIntervalSeconds() + "s"
+                + " &nbsp; Sync Interval: " + config.syncIntervalSeconds() + "s"
                 + "<br>Memory: " + usedMb + " MB / " + maxMb + " MB"
-                + "<br>Java: " + escapeHtml(System.getProperty("java.version", "Unknown"))
                 + "<br>Local Time: " + escapeHtml(localTime)
                 + "</html>");
     }
@@ -678,7 +681,7 @@ public class WelcomeFrame extends JFrame {
         refreshModeLabel();
         refreshSystemStats();
         DatabaseConfig config = DatabaseConfig.load();
-        String connectionLabel = config.mode() == DatabaseMode.REMOTE_ADMIN ? "Cloud Gateway: "
+        String connectionLabel = config.mode() == DatabaseMode.REMOTE_ADMIN ? "Remote Gateway: "
                 : config.mode() == DatabaseMode.CLIENT ? "SmartStock Server: " : "Local DB: ";
         boolean startingServerDatabase = startupDatabaseRecoveryPending
                 && config.mode() == DatabaseMode.SERVER;
@@ -686,6 +689,7 @@ public class WelcomeFrame extends JFrame {
         setupBtn.setVisible(isInitialSetupRequired(config));
         if (!DatabaseConfig.hasConfigFile()) {
             systemStatusRefreshInProgress = false;
+            helperLabel.setText("Complete Guided Setup to sign in.");
             localDbLabel.setText(connectionLabel + "Setup required");
             onlineDbLabel.setText("Online DB: Setup required");
             localDbLabel.setForeground(DeckersPalette.CORAL);
@@ -698,6 +702,7 @@ public class WelcomeFrame extends JFrame {
             return;
         }
         if(config.mode()==DatabaseMode.CLIENT&&LanApiClient.isTransferPending()){
+            helperLabel.setText("Pair with the destination store to sign in.");
             systemStatusRefreshInProgress=false;LanApiClient.RegisterTransfer transfer=LanApiClient.transferState();String destination=transfer==null||transfer.destinationStoreName()==null||transfer.destinationStoreName().isBlank()?"destination store":transfer.destinationStoreName();localDbLabel.setText(connectionLabel+"Transfer pending");onlineDbLabel.setText("Online DB: Waiting for destination pairing");statusLabel.setText("Status: Connect to "+destination+" and pair this register.");pairRegisterBtn.setVisible(true);recoverRegisterBtn.setVisible(false);continueBtn.setEnabled(false);loginAvailable=false;refreshStatusBtn.setEnabled(true);return;
         }
         if (showCheckingState) {
@@ -730,8 +735,16 @@ public class WelcomeFrame extends JFrame {
                                 + getRootCauseMessage(ex);
                     }
                 }
+                if ((config.mode() == DatabaseMode.CLIENT || config.mode() == DatabaseMode.REMOTE_ADMIN)
+                        && localStatus.startsWith("Online") && !LanApiClient.isPaired()) {
+                    try {
+                        LanApiClient.claimApprovedCredential();
+                    } catch (Exception ex) {
+                        localStatus = "Enrollment needs attention: " + getRootCauseMessage(ex);
+                    }
+                }
                 String onlineStatus = checkOnlineDb(config);
-                boolean setupRequired = isInitialSetupRequired(config);
+                boolean setupRequired = isInitialSetupRequired(DatabaseConfig.load());
                 if (!setupRequired && localStatus.startsWith("Online") && config.mode() == DatabaseMode.SERVER) {
                     try {
                         ServerStoreSetupService.Store store =
@@ -753,6 +766,8 @@ public class WelcomeFrame extends JFrame {
                         ? firstLoginPending
                         ? "First administrator must sign in online once"
                         : "Ready for login"
+                        : config.mode() == DatabaseMode.REMOTE_ADMIN && !LanApiClient.isPaired()
+                        ? "Remote Admin enrollment required"
                         : setupRequired
                         ? "Guided Setup is incomplete"
                         : "SmartStock Server Service needs attention";
@@ -766,6 +781,8 @@ public class WelcomeFrame extends JFrame {
                 refreshStatusBtn.setEnabled(true);
                 try {
                     SystemStatus result = get();
+                    refreshPairingControls(DatabaseConfig.load());
+                    helperLabel.setText(loginHint(result, config.mode()));
                     setupBtn.setVisible(result.setupVisible());
                     updateStatusLabel(localDbLabel, connectionLabel + result.localStatus(), result.localStatus());
                     updateStatusLabel(onlineDbLabel, "Online DB: " + result.onlineStatus(), result.onlineStatus());
@@ -781,6 +798,7 @@ public class WelcomeFrame extends JFrame {
                     startProcessesBtn.setVisible(config.mode() == DatabaseMode.SERVER
                             && !result.canLogin() && !result.setupRequired());
                 } catch (Exception ex) {
+                    helperLabel.setText("Check the connection to sign in.");
                     localDbLabel.setText(connectionLabel + "Failed");
                     onlineDbLabel.setText("Online DB: Failed");
                     localDbLabel.setForeground(DeckersPalette.CORAL);
@@ -841,7 +859,7 @@ public class WelcomeFrame extends JFrame {
 
     private boolean isInitialSetupRequired(DatabaseConfig config) {
         return isSetupRequired(config, DatabaseConfig.hasConfigFile(),
-                ServerSupabaseCredentials.isConfigured());
+                config.mode() != DatabaseMode.SERVER || ServerSupabaseCredentials.isConfigured());
     }
 
     static boolean isSetupRequired(DatabaseConfig config, boolean configFileExists) {
@@ -926,11 +944,24 @@ public class WelcomeFrame extends JFrame {
         openGuidedSetup();
     }
 
+    private String loginHint(SystemStatus result, DatabaseMode mode) {
+        if (result.canLogin()) return "Sign in to open " + companyDisplayName + ".";
+        if (!result.localStatus().startsWith("Online")) return "Check the connection to sign in.";
+        if (pairRegisterBtn.isVisible()) {
+            return mode == DatabaseMode.REMOTE_ADMIN
+                    ? "Enroll here, then approve in Device Management."
+                    : "Pair this register with the store server.";
+        }
+        return result.setupRequired() ? "Complete setup to sign in." : "Check the server to sign in.";
+    }
+
     private void updateStatusLabel(JLabel label, String text, String status) {
-        label.setText(text);
+        int details = text.indexOf("Offline - ");
+        label.setText(details < 0 ? text : text.substring(0, details) + "Offline");
+        label.setToolTipText(text);
         if (status.startsWith("Online")) {
             label.setForeground(DeckersPalette.LIME);
-        } else if (status.startsWith("Not")) {
+        } else if (status.startsWith("Not") || status.equals("Managed by server")) {
             label.setForeground(DeckersPalette.muted());
         } else {
             label.setForeground(DeckersPalette.CORAL);

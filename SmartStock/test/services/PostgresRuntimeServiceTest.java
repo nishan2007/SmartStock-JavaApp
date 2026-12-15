@@ -73,19 +73,25 @@ class PostgresRuntimeServiceTest {
 
     @Test
     void buildsLaunchersForTheCurrentlyPackagedJar() {
-        Path macAppDir = Path.of("/Users/test/.smartstock/sync-service/app");
-        assertEquals("#!/usr/bin/env bash\nset -euo pipefail\n"
-                        + "cd '/Users/test/.smartstock/sync-service/app'\n"
-                        + "exec java -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "
-                        + "'inventory-management-1.0.11.jar' --sync-service\n",
-                PostgresRuntimeService.installedSyncLauncherContent(
-                        false, macAppDir, "inventory-management-1.0.11.jar"));
+        Path macAppDir = Path.of("/Users/test user/.smartstock/sync-service/app").toAbsolutePath();
+        String mac = PostgresRuntimeService.installedSyncLauncherContent(
+                false, macAppDir, "inventory-management-1.0.11.jar");
+        assertTrue(mac.contains("exec '" + Path.of(System.getProperty("java.home"), "bin", "java")
+                .toString().replace('\\', '/') + "' -Duser.home='"
+                + macAppDir.getParent().getParent().getParent().toString().replace('\\', '/') + "'"));
+        assertTrue(mac.endsWith(" -jar 'inventory-management-1.0.11.jar' --sync-service\n"));
+        String install = PostgresRuntimeService.macSyncServiceInstallScript(
+                Path.of("/Applications/Smart Stock.app/Contents/app/inventory-management-1.0.11.jar"));
+        assertTrue(install.replace('\\','/').contains("Smart Stock.app/Contents/app/dependency"));
+        assertFalse(install.contains("APP_DIR/target"));
+        assertFalse(install.contains("exec java "));
 
-        Path windowsAppDir = Path.of("C:\\Users\\test\\.smartstock\\sync-service\\app");
+        Path windowsAppDir = Path.of("C:/Users/test/.smartstock/sync-service/app").toAbsolutePath();
         String windowsLauncher = PostgresRuntimeService.installedSyncLauncherContent(
                 true, windowsAppDir, "inventory-management-1.0.11.jar");
         assertTrue(windowsLauncher.startsWith("@echo off\r\nsetlocal\r\ncd /d \"" + windowsAppDir + "\"\r\n"));
-        assertTrue(windowsLauncher.contains("\\bin\\java.exe\" -Duser.home=\"C:\\Users\\test\""));
+        assertTrue(windowsLauncher.contains(Path.of(System.getProperty("java.home"), "bin", "java.exe")
+                + "\" -Duser.home=\"" + windowsAppDir.getParent().getParent().getParent() + "\""));
         assertTrue(windowsLauncher.contains("%SMARTSTOCK_SERVER_JAR%"));
         assertTrue(windowsLauncher.contains("sync-service.log"));
         assertFalse(windowsLauncher.contains("inventory-management-1.0.11.jar"));

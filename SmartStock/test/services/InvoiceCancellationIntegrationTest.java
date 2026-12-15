@@ -41,7 +41,8 @@ class InvoiceCancellationIntegrationTest {
                     CREATE TEMP TABLE invoice_status_history(invoice_id bigint,old_status text,new_status text,reason text,
                      user_id int,user_name text,device_id text,device_name text);
                     CREATE TEMP TABLE sync_outbox(event_type text,location_id int,device_id text,user_id int,payload jsonb,origin_location_id int,origin_device_id text);
-                    CREATE TEMP TABLE custom_orders(custom_order_id bigint,status text,balance_due numeric,invoice_billed boolean,updated_at timestamptz);
+                    CREATE TEMP TABLE custom_orders(custom_order_id bigint,status text,balance_due numeric,invoice_billed boolean,
+                     updated_at timestamptz,location_id int,source_invoice_id bigint);
                     CREATE TEMP TABLE custom_order_lines(custom_order_id bigint,delivery_status text);
                     INSERT INTO invoices VALUES(1,'INV-1',10,'OPEN',100,40,60,1,NULL,'PARTIAL',NULL);
                     INSERT INTO customer_accounts VALUES(10,60,NULL);
@@ -112,7 +113,7 @@ class InvoiceCancellationIntegrationTest {
     @Test void linkedProductionStopsWithItsInvoiceButDeliveredProductionCannotBeCancelled() throws Exception {
         try (var c = fixture()) {
             try (var s = c.createStatement()) {
-                s.execute("UPDATE invoices SET amount_paid=0,balance_due=100,linked_custom_order_id=77; INSERT INTO custom_orders VALUES(77,'NEW',0,TRUE,NULL); INSERT INTO custom_order_lines VALUES(77,'DELIVERED')");
+                s.execute("UPDATE invoices SET amount_paid=0,balance_due=100,linked_custom_order_id=77; INSERT INTO custom_orders VALUES(77,'NEW',0,TRUE,NULL,1,1); INSERT INTO custom_order_lines VALUES(77,'DELIVERED')");
             }
             assertThrows(SQLException.class, () -> InvoiceCancellationService.cancelInvoice(c, 1, "Cancel"));
             try (var s = c.createStatement()) { s.execute("UPDATE custom_order_lines SET delivery_status='PENDING'"); }

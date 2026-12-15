@@ -21,6 +21,7 @@ public final class PhoneMinutesHttpsProbe {
  }
  private static void run(String url)throws Exception {
   if(!url.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/postgres.*")||!Path.of(System.getProperty("user.home")).getFileName().toString().equals("http-profile"))throw new IllegalArgumentException("Disposable fixture required");
+  IsolatedHttpsProfile.initialize();
   db=DriverManager.getConnection(url,"clock_test","");
   try(var s=db.createStatement()) {
    s.execute("INSERT INTO user_locations(user_id,location_id) VALUES(901,901) ON CONFLICT DO NOTHING");

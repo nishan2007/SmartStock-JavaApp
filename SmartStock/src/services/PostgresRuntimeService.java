@@ -609,13 +609,14 @@ public final class PostgresRuntimeService {
     }
 
     public static CommandResult installSyncService() throws Exception {
-        Path appDir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("win")) {
             return installWindowsServer(SupabaseProjectConfig.load(),
                     EnvironmentProfile.active(), SupabaseProjectConfig.loadLanSubnet());
         }
-        return installMacSyncService(appDir);
+        Path jar = currentPackagedJar();
+        if (jar == null) throw new IOException("The SmartStock application JAR could not be located.");
+        return runShell(macSyncServiceInstallScript(jar), Duration.ofMinutes(2));
     }
 
     public static CommandResult ensureSyncServiceInstalled() throws Exception {
@@ -1150,10 +1151,7 @@ public final class PostgresRuntimeService {
             return app.ServerUpdateSupport.windowsLauncher(
                     Path.of(System.getProperty("java.home"), "bin", "java.exe"), appDir, userHome);
         }
-        return "#!/usr/bin/env bash\nset -euo pipefail\n"
-                + "cd " + shellSingleQuoted(unixPath(appDir)) + "\n"
-                + "exec java -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "
-                + shellSingleQuoted(jarName) + " --sync-service\n";
+        return app.ServerUpdateSupport.macLauncher(appDir, jarName);
     }
 
     private static String windowsServiceCommand(Path packagedJar, String jarName) {
@@ -1170,10 +1168,6 @@ public final class PostgresRuntimeService {
                 .toAbsolutePath().normalize();
         return "\"" + javaExecutable.toString().replace('/', '\\')
                 + "\" -jar \"" + jarName + "\" --sync-service";
-    }
-
-    private static String unixPath(Path path) {
-        return path.toString().replace('\\', '/');
     }
 
     private static CommandResult restartInstalledSyncService() throws Exception {
@@ -1233,31 +1227,32 @@ public final class PostgresRuntimeService {
         return runShell(script, Duration.ofMinutes(20));
     }
 
-    private static CommandResult installMacSyncService(Path appDir) throws Exception {
-        String script = """
-                set -e
-                APP_DIR=%s
+    static String macSyncServiceInstallScript(Path jar) {
+        Path home = Path.of(System.getProperty("user.home")).toAbsolutePath().normalize();
+        Path serviceApp = home.resolve(".smartstock/sync-service/app");
+        String launcher = installedSyncLauncherContent(false, serviceApp, jar.getFileName().toString());
+        return """
+                set -euo pipefail
+                HOME=%s
+                JAR_PATH=%s
+                DEPENDENCIES=%s
                 SERVICE_DIR="$HOME/.smartstock/sync-service"
                 SERVICE_APP_DIR="$SERVICE_DIR/app"
-                mkdir -p "$APP_DIR/target" "$SERVICE_APP_DIR/dependency" "$HOME/.smartstock" "$HOME/Library/LaunchAgents"
-                JAR_PATH="$(find "$APP_DIR/target" -maxdepth 1 -name 'inventory-management-*.jar' -type f | sort | tail -n 1)"
-                if [ -z "$JAR_PATH" ]; then
-                  echo "No SmartStock jar found in $APP_DIR/target. Run mvn package first." >&2
+                if [[ ! -f "$JAR_PATH" || ! -d "$DEPENDENCIES" || ! -x %s ]]; then
+                  echo "SmartStock requires its JAR, dependencies and bundled Java to install the service." >&2
                   exit 1
                 fi
-                JAR_NAME="$(basename "$JAR_PATH")"
-                rm -f "$SERVICE_APP_DIR"/inventory-management-*.jar
-                cp "$JAR_PATH" "$SERVICE_APP_DIR/"
-                if [ -d "$APP_DIR/target/dependency" ]; then
+                mkdir -p "$SERVICE_APP_DIR" "$HOME/Library/LaunchAgents"
+                if [[ ! "$JAR_PATH" -ef "$SERVICE_APP_DIR/$(basename "$JAR_PATH")" ]]; then
+                  cp "$JAR_PATH" "$SERVICE_APP_DIR/"
+                  for old in "$SERVICE_APP_DIR"/inventory-management-*.jar; do
+                    [[ "$old" == "$SERVICE_APP_DIR/$(basename "$JAR_PATH")" ]] || rm -f "$old"
+                  done
                   rm -rf "$SERVICE_APP_DIR/dependency"
-                  cp -R "$APP_DIR/target/dependency" "$SERVICE_APP_DIR/dependency"
+                  cp -R "$DEPENDENCIES" "$SERVICE_APP_DIR/dependency"
                 fi
-                cat > "$SERVICE_DIR/run-smartstock-sync-service.command" <<EOF
-                #!/usr/bin/env bash
-                cd "$SERVICE_APP_DIR"
-                exec java -Djava.awt.headless=true -Dapple.awt.UIElement=true -jar "$JAR_NAME" --sync-service
-                EOF
-                chmod +x "$SERVICE_DIR/run-smartstock-sync-service.command"
+                printf '%%s' %s > "$SERVICE_DIR/run-smartstock-sync-service.command"
+                chmod 700 "$SERVICE_DIR/run-smartstock-sync-service.command"
                 PLIST="$HOME/Library/LaunchAgents/com.smartstock.sync.plist"
                 cat > "$PLIST" <<EOF
                 <?xml version="1.0" encoding="UTF-8"?>
@@ -1287,8 +1282,10 @@ public final class PostgresRuntimeService {
                 launchctl bootstrap "gui/$(id -u)" "$PLIST"
                 launchctl kickstart -k "gui/$(id -u)/com.smartstock.sync"
                 printf 'Installed SmartStock background sync LaunchAgent: %%s\\n' "$PLIST"
-                """.formatted(shellSingleQuoted(appDir.toString()));
-        return runShell(script, Duration.ofMinutes(2));
+                """.formatted(shellSingleQuoted(home.toString()), shellSingleQuoted(jar.toString()),
+                        shellSingleQuoted(jar.resolveSibling("dependency").toString()),
+                        shellSingleQuoted(Path.of(System.getProperty("java.home"), "bin", "java").toString()),
+                        shellSingleQuoted(launcher));
     }
 
     private static CommandResult runShell(String script, Duration timeout) throws Exception {

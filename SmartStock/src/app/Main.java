@@ -33,7 +33,8 @@ public class Main {
                 + " (" + System.getProperty("os.arch", "unknown-arch") + ")");
         if (hasArg(args, "--device-auto-launch") && !DeviceAutoLaunch.shouldOpen()) return;
         if (hasArg(args, "--sync-service")) {
-            applyModeArgument(new String[]{"--server"});
+            // A previously installed LaunchAgent can restart after a role change.
+            // The service must follow the saved role and leave device trust alone.
             SyncServiceMain.main(args);
             return;
         }
@@ -204,7 +205,12 @@ public class Main {
                 if (config.hasUnresolvedCredentialPlaceholders()) {
                     System.err.println(config.missingPrimaryConnectionMessage());
                 }
-                config.withMode(mode).save();
+                if (mode != config.mode() && (mode == DatabaseMode.REMOTE_ADMIN
+                        || config.mode() == DatabaseMode.REMOTE_ADMIN)) {
+                    LanApiClient.saveConnectionSettings(config.forLaunchMode(mode));
+                } else if (mode != config.mode() || !DatabaseConfig.hasConfigFile()) {
+                    config.withMode(mode).save();
+                }
             } catch (Exception ex) {
                 ex.printStackTrace();
             }

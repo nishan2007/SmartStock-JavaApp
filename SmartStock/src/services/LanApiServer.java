@@ -798,6 +798,10 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private static HttpResponse<String> cloudRequest(HttpRequest.Builder builder) throws Exception {
+        if (!ServerSupabaseCredentials.isConfigured()) {
+            throw new ApiException(503, "CLOUD_NOT_CONFIGURED",
+                    "Cloud services have not been configured on the SmartStock Server.", false);
+        }
         HttpResponse<String> response = CLOUD_HTTP.send(
                 ServerSupabaseCredentials.applyTo(builder).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -892,6 +896,10 @@ public final class LanApiServer implements AutoCloseable {
         String appVersion = optional(body, "appVersion", 100);
         String requestedMode = optional(body, "accessMode", 30);
         String accessMode = "DISPLAY".equals(requestedMode) ? "DISPLAY" : "REMOTE_ADMIN".equals(requestedMode) ? "REMOTE_ADMIN" : "CLIENT";
+        if (Boolean.getBoolean("smartstock.remote.gateway") && (!"REMOTE_ADMIN".equals(accessMode)
+                || context.exchange().getRequestURI().getPath().startsWith("/v1/studio/"))) {
+            throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "This gateway only enrolls Remote Admin devices.", false);
+        }
         String pairingChallenge = LanSecurity.randomToken();
         String pairingChallengeEnvelope = encryptForDevice(publicKey, pairingChallenge);
 
@@ -913,10 +921,15 @@ public final class LanApiServer implements AutoCloseable {
             connection.setAutoCommit(false);
             try {
             Integer configuredDestination=DatabaseConfig.load().locationId();
-            if(configuredDestination!=null)StudioDeviceEnrollmentService.adoptStudioOnlyDevice(connection,body,configuredDestination);
+            boolean remote = "REMOTE_ADMIN".equals(accessMode);
+            if(configuredDestination!=null && !remote)StudioDeviceEnrollmentService.adoptStudioOnlyDevice(connection,body,configuredDestination);
             String emergencyReason=optional(body,"emergencyReason",1000);
+            if (remote && emergencyReason != null) {
+                throw new ApiException(403, "PHYSICAL_STORE_ACCESS_REQUIRED",
+                        "Register recovery is unavailable to Remote Admin devices.", false);
+            }
             if(emergencyReason!=null){if(configuredDestination==null)throw new ApiException(503,"STORE_NOT_CONFIGURED","This server has no configured store.",false);try{RegisterTransferService.importCompanyDeviceForEmergency(connection,installationId,configuredDestination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}}
-            else if(configuredDestination!=null){try{RegisterTransferService.importPreparedTransferForDestination(connection,installationId,configuredDestination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}}
+            else if(configuredDestination!=null && !remote){try{RegisterTransferService.importPreparedTransferForDestination(connection,installationId,configuredDestination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}}
             UUID deviceId;
             boolean approved;
             boolean blocked;
@@ -955,7 +968,7 @@ public final class LanApiServer implements AutoCloseable {
                                 THEN devices.pairing_public_key
                             ELSE EXCLUDED.pairing_public_key
                         END
-                    RETURNING device_id, is_approved, is_blocked, last_store_id
+                    RETURNING device_id, is_approved, is_blocked, last_store_id, access_mode
                     """)) {
                 statement.setString(1, installationId);
                 statement.setString(2, fingerprint);
@@ -976,14 +989,18 @@ public final class LanApiServer implements AutoCloseable {
                     deviceId = (UUID) rs.getObject("device_id");
                     approved = rs.getBoolean("is_approved");
                     blocked = rs.getBoolean("is_blocked");
+                    if (approved && !accessMode.equals(rs.getString("access_mode"))) {
+                        throw new ApiException(409, "DEVICE_MODE_MISMATCH",
+                                "This device is approved for a different mode. Review its access in Device Management.", false);
+                    }
                     priorLocation = (Integer) rs.getObject("last_store_id");
                 }
             }
             Integer destination = configuredDestination;
             if (destination == null) throw new ApiException(503,"STORE_NOT_CONFIGURED","This server has no configured store.",false);
             try{RegisterTransferService.enforceEnrollmentDestination(connection,installationId,destination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}
-            if(emergencyReason!=null&&priorLocation!=null&&priorLocation==destination)throw new ApiException(409,"SAME_STORE_RECOVERY","Emergency recovery must use a different store server.",false);
-            if (priorLocation != null && priorLocation != destination) {
+            if(emergencyReason!=null&&destination.equals(priorLocation))throw new ApiException(409,"SAME_STORE_RECOVERY","Emergency recovery must use a different store server.",false);
+            if (priorLocation != null && !priorLocation.equals(destination)) {
                 try {
                     if (blocked) throw new ApiException(403, "DEVICE_REVOKED", "This device has been revoked.", false);
                     if (emergencyReason != null)
@@ -993,7 +1010,7 @@ public final class LanApiServer implements AutoCloseable {
                     throw new ApiException(ex.status,ex.code,ex.getMessage(),false);
                 }
             }
-            try(var assign=connection.prepareStatement("UPDATE devices SET last_store_id=? WHERE device_id=? AND access_mode='DISPLAY' AND last_store_id IS NULL")) {
+            try(var assign=connection.prepareStatement("UPDATE devices SET last_store_id=? WHERE device_id=? AND access_mode IN ('DISPLAY','REMOTE_ADMIN') AND last_store_id IS NULL")) {
                 assign.setInt(1,destination);assign.setObject(2,deviceId);assign.executeUpdate();
             }
             String receiptDeviceCode = ("REMOTE_ADMIN".equals(accessMode) || "DISPLAY".equals(accessMode)) ? null
@@ -1025,6 +1042,8 @@ public final class LanApiServer implements AutoCloseable {
         String pairingChallenge = required(body, "pairingChallenge", 256);
 
         if ("/v1/studio/devices/claim".equals(context.exchange().getRequestURI().getPath())) {
+            if (Boolean.getBoolean("smartstock.remote.gateway"))
+                throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "Use the store server for Studio pairing.", false);
             try(Connection c=DB.getConnection()) {
                 c.setAutoCommit(false);
                 try {
@@ -1047,7 +1066,7 @@ public final class LanApiServer implements AutoCloseable {
                 Integer priorLocation;
                 try (PreparedStatement ps = connection.prepareStatement("""
                         SELECT device_id, is_approved, is_blocked, pairing_public_key,
-                               last_store_id,
+                               last_store_id, access_mode,
                                api_pairing_challenge_hash, api_pairing_challenge_expires_at
                         FROM devices WHERE installation_id = ? FOR UPDATE
                         """)) {
@@ -1058,6 +1077,8 @@ public final class LanApiServer implements AutoCloseable {
                         approved = rs.getBoolean(2);
                         blocked = rs.getBoolean(3);
                         registeredKey = rs.getString(4);
+                        if (Boolean.getBoolean("smartstock.remote.gateway") && !"REMOTE_ADMIN".equals(rs.getString("access_mode")))
+                            throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "Use the store server to pair this device.", false);
                         challengeHash = rs.getString("api_pairing_challenge_hash");
                         challengeExpiresAt = rs.getTimestamp("api_pairing_challenge_expires_at");
                         priorLocation = (Integer) rs.getObject("last_store_id");
@@ -1076,7 +1097,7 @@ public final class LanApiServer implements AutoCloseable {
                 Integer destination=DatabaseConfig.load().locationId();
                 UUID transferId=null;
                 if(destination==null)throw new ApiException(503,"STORE_NOT_CONFIGURED","This server has no configured store.",false);
-                if(priorLocation!=null&&priorLocation!=destination){try{transferId=RegisterTransferService.requirePreparedForDestination(connection,installationId,destination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}}
+                if(priorLocation!=null&&!priorLocation.equals(destination)){try{transferId=RegisterTransferService.requirePreparedForDestination(connection,installationId,destination);}catch(RegisterTransferService.RuleViolation ex){throw new ApiException(ex.status,ex.code,ex.getMessage(),false);}}
                 String token = LanSecurity.randomToken();
                 String tokenHash = LanSecurity.sha256(token);
                 String envelope = encryptForDevice(publicKeyText, token);
@@ -1282,12 +1303,49 @@ public final class LanApiServer implements AutoCloseable {
         }
         int locationId = requiredInt(context.body(), "locationId");
         try (Connection connection = DB.getConnection()) {
-            AuthenticatedUser user = loadUser(connection, session.userId(), locationId);
-            SessionGrant switchedSession = issueSession(connection, device, user, "REMOTE_STORE_SWITCH");
-            List<String> permissions = loadPermissions(connection, user.userId());
-            auditSecurity(connection, "REMOTE_ADMIN_STORE_SWITCHED", device.deviceId(), user.userId(),
-                    "Remote Admin session switched to location " + locationId);
-            return ApiResult.ok(sessionResponse(switchedSession, user, permissions, device.deviceId(), null));
+            connection.setAutoCommit(false);
+            try {
+                AuthenticatedUser user = loadUser(connection, session.userId(), locationId);
+                SessionGrant switched = rotateRemoteSession(connection, device, session, locationId);
+                List<String> permissions = loadPermissions(connection, user.userId());
+                auditSecurity(connection, "REMOTE_ADMIN_STORE_SWITCHED", device.deviceId(), user.userId(),
+                        "Remote Admin session switched to location " + locationId);
+                connection.commit();
+                return ApiResult.ok(sessionResponse(switched, user, permissions, device.deviceId(), null));
+            } catch (Exception ex) {
+                connection.rollback();
+                throw ex;
+            }
+        }
+    }
+
+    // A store switch is not a fresh authentication. Preserve the original proof
+    // and session deadlines and leave the device enrolled at its gateway store.
+    private static SessionGrant rotateRemoteSession(Connection connection, DevicePrincipal device,
+                                                    SessionPrincipal session, int locationId) throws Exception {
+        String token = LanSecurity.randomToken();
+        try (PreparedStatement ps = connection.prepareStatement("""
+                WITH previous AS (
+                    UPDATE lan_api_sessions SET revoked_at = CURRENT_TIMESTAMP
+                    WHERE session_id = ? AND device_id = ? AND user_id = ? AND revoked_at IS NULL
+                      AND client_application = 'smartstock'
+                      AND expires_at > CURRENT_TIMESTAMP AND absolute_expires_at > CURRENT_TIMESTAMP
+                    RETURNING device_id, user_id, expires_at, absolute_expires_at, auth_source
+                )
+                INSERT INTO lan_api_sessions (session_hash, device_id, user_id, location_id,
+                                              expires_at, absolute_expires_at, auth_source)
+                SELECT ?, device_id, user_id, ?, expires_at, absolute_expires_at, auth_source FROM previous
+                RETURNING expires_at
+                """)) {
+            ps.setObject(1, session.sessionId());
+            ps.setObject(2, device.deviceId());
+            ps.setInt(3, session.userId());
+            ps.setString(4, LanSecurity.sha256(token));
+            ps.setInt(5, locationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new ApiException(401, "SESSION_INVALID", "Please log in again.", false);
+                return new SessionGrant(token, rs.getTimestamp(1).toInstant(), session.grant().policy());
+            }
         }
     }
 
@@ -1475,13 +1533,18 @@ public final class LanApiServer implements AutoCloseable {
                       OR device_name=hostname OR device_name=local_username OR device_name=? THEN ?
                     ELSE device_name END,
                   hostname=?,os_name=?,os_version=?,os_arch=?,java_version=?,app_version=?,
-                  local_username=?,mac_addresses=?,last_seen=CURRENT_TIMESTAMP
+                  local_username=?,mac_addresses=?,last_seen=CURRENT_TIMESTAMP,
+                  last_store_id=COALESCE(last_store_id, ?)
                 WHERE device_id=? RETURNING last_store_id
                 """)){
             ps.setString(1,localUsername);ps.setString(2,reportedName);ps.setString(3,hostname);
             ps.setString(4,osName);ps.setString(5,osVersion);ps.setString(6,osArch);
             ps.setString(7,javaVersion);ps.setString(8,appVersion);ps.setString(9,localUsername);
-            ps.setString(10,macAddresses);ps.setObject(11,device.deviceId());
+            ps.setString(10,macAddresses);
+            // Older gateways issued credentials without persisting the initial
+            // store for Remote Admin. Repair only an unassigned remote device.
+            ps.setObject(11, device.remoteAdmin() ? DatabaseConfig.load().locationId() : null, java.sql.Types.INTEGER);
+            ps.setObject(12,device.deviceId());
             try(ResultSet rows=ps.executeQuery()){
                 if(!rows.next())throw new ApiException(404,"DEVICE_NOT_FOUND","This device is no longer enrolled.",false);
                 Integer locationId=(Integer)rows.getObject(1);
@@ -3043,7 +3106,7 @@ public final class LanApiServer implements AutoCloseable {
                     "Unable to check Deckers AI model updates. Check the server download configuration and retry. Installed models remain available.", true); }
         }
         return ApiResult.ok(Map.of("models", store.status(), "enhancement", StudioEnhancementModel.current().status(),
-                "pdfOcr", StudioPdfOcrRuntime.current().status()));
+                "pdfOcr", StudioPdfOcrRuntime.current().status("refresh".equals(action))));
     }
 
     private ApiResult studioProductList(RequestContext context) throws Exception {
@@ -7401,11 +7464,15 @@ public final class LanApiServer implements AutoCloseable {
         String token = bearer(exchange.getRequestHeaders(), "X-SmartStock-Device");
         if (token == null) throw new ApiException(401, "DEVICE_CREDENTIAL_REQUIRED", "This register is not paired.", false);
         String hash = LanSecurity.sha256(token);
-        try(Connection c=DB.getConnection()) {
-            var studio=StudioDeviceEnrollmentService.authenticate(c,hash,exchange.getRequestURI().getPath());
-            if(studio!=null) {
-                exchange.setAttribute("smartstock.deviceId",studio.deviceId());exchange.setAttribute("smartstock.remoteAdmin",false);
-                return new DevicePrincipal(studio.deviceId(),studio.installationId(),studio.locationId(),false,true);
+        boolean gateway = Boolean.getBoolean("smartstock.remote.gateway");
+        if (!gateway) {
+            try (Connection c = DB.getConnection()) {
+                var studio = StudioDeviceEnrollmentService.authenticate(c, hash, exchange.getRequestURI().getPath());
+                if (studio != null) {
+                    exchange.setAttribute("smartstock.deviceId", studio.deviceId());
+                    exchange.setAttribute("smartstock.remoteAdmin", false);
+                    return new DevicePrincipal(studio.deviceId(), studio.installationId(), studio.locationId(), false, true);
+                }
             }
         }
         try (Connection connection = DB.getConnection();
@@ -7435,6 +7502,9 @@ public final class LanApiServer implements AutoCloseable {
                 if (path.startsWith("/v1/display/") && !display)
                     throw new ApiException(403,"DISPLAY_DEVICE_REQUIRED","Pair this computer as a display device.",false);
                 boolean remoteAdmin = "REMOTE_ADMIN".equals(rs.getString("access_mode"));
+                if (gateway && !remoteAdmin) {
+                    throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "This gateway requires an approved Remote Admin device.", false);
+                }
                 if (remoteAdmin && RemoteAdminPolicy.isPhysicalOperation(exchange.getRequestURI().getPath())) {
                     throw new ApiException(403, "PHYSICAL_STORE_ACCESS_REQUIRED",
                             "This action requires physical access to the selected store and is unavailable through Remote Admin.", false);
@@ -7479,6 +7549,8 @@ public final class LanApiServer implements AutoCloseable {
             try (PreparedStatement ps = connection.prepareStatement("""
                     SELECT s.session_id, s.user_id, s.location_id, s.expires_at, s.absolute_expires_at,
                            u.is_active, d.is_approved, d.is_blocked,
+                           EXISTS (SELECT 1 FROM user_locations ul WHERE ul.user_id=s.user_id
+                                   AND ul.location_id=s.location_id) AS store_access,
                            d.allow_persistent_login, d.auto_logout_enabled, d.auto_logout_minutes
                     FROM lan_api_sessions s
                     JOIN users u ON u.user_id = s.user_id
@@ -7493,6 +7565,9 @@ public final class LanApiServer implements AutoCloseable {
                     if (!rs.next()) throw new ApiException(401, "SESSION_INVALID", "The employee session is no longer valid.", false);
                     if (!rs.getBoolean("is_active") || (!device.studio() && !rs.getBoolean("is_approved")) || rs.getBoolean("is_blocked")) {
                         throw new ApiException(403, "SESSION_REVOKED", "Access has been revoked.", false);
+                    }
+                    if (device.remoteAdmin() && !rs.getBoolean("store_access")) {
+                        throw new ApiException(403, "STORE_ACCESS_DENIED", "This employee no longer has store access.", false);
                     }
                     Instant now = Instant.now();
                     Instant expires = rs.getTimestamp("expires_at").toInstant();
@@ -7632,7 +7707,8 @@ public final class LanApiServer implements AutoCloseable {
             ps.executeUpdate();
         }
         try (PreparedStatement ps = connection.prepareStatement("""
-                UPDATE devices SET last_store_id = ?, last_login_user_id = ?, last_seen = CURRENT_TIMESTAMP
+                UPDATE devices SET last_store_id = CASE WHEN access_mode='REMOTE_ADMIN' THEN last_store_id ELSE ? END,
+                                   last_login_user_id = ?, last_seen = CURRENT_TIMESTAMP
                 WHERE device_id = ?
                 """)) {
             ps.setInt(1, user.locationId());

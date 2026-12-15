@@ -9,6 +9,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import ui.helpers.BlockingCallGuard;
 import ui.helpers.PerformanceDiagnostics;
 
+import static data.DatabaseConfig.isLoopbackJdbcUrl;
+
 public class DB {
     private static final Object SCHEMA_LOCK = new Object();
     private static final Object POOL_LOCK = new Object();
@@ -22,9 +24,8 @@ public class DB {
         if (config.mode() == DatabaseMode.CLIENT || config.mode() == DatabaseMode.DISPLAY || config.mode() == DatabaseMode.REMOTE_ADMIN) {
             throw new SQLException("Direct database access is disabled on this device. SmartStock must use its authenticated API service.", "28000");
         }
-        if (config.mode() == DatabaseMode.SERVER && !isLoopbackJdbcUrl(config.jdbcUrl())
-                && !Boolean.getBoolean("smartstock.remote.gateway")) {
-            throw new SQLException("The SmartStock Server Service database URL must use localhost. Registers connect through HTTPS port 8443.", "28000");
+        if (config.mode() == DatabaseMode.SERVER && !isLoopbackJdbcUrl(config.jdbcUrl())) {
+            throw new SQLException("SmartStock servers and Remote Admin gateways require local PostgreSQL. Desktops connect through HTTPS.", "28000");
         }
         if (!config.hasPrimaryConnection()) {
             throw new SQLException(config.missingPrimaryConnectionMessage());
@@ -96,13 +97,6 @@ public class DB {
         url = withJdbcParam(url, "socketTimeout", "30");
         url = withJdbcParam(url, "tcpKeepAlive", "true");
         return url;
-    }
-
-    private static boolean isLoopbackJdbcUrl(String url) {
-        String lower = url == null ? "" : url.toLowerCase();
-        return lower.startsWith("jdbc:postgresql://127.0.0.1:")
-                || lower.startsWith("jdbc:postgresql://localhost:")
-                || lower.startsWith("jdbc:postgresql://[::1]:");
     }
 
     private static boolean isTransientConnectionFailure(SQLException ex) {
