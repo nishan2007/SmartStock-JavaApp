@@ -14,6 +14,47 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderProductSearchTest {
+    @Test void billbookSetsKeepSeparateQuantitiesAndNotesWithoutPrinting() throws Exception {
+        var books=new CustomItemOption(8L,"BILLBOOK",null,null,null,"SERVICE","FIXED",
+                BigDecimal.TEN,true,null,null,null,null,null);
+        var half=new VariantOption(201L,"CARBONLESS BILLBOOK","5.5X8.5",null,"5.5X8.5",null,null,new BigDecimal("1000"));
+        var four=new VariantOption(203L,"CARBONLESS BILLBOOK (4 PER SHEET)",null,null,"8.5X11 (4 PER SHEET)",null,null,new BigDecimal("1500"));
+        var model=new DefaultTableModel(0,6);
+        var choices=new ArrayList<OrderItemPicker.Choice>();
+        OrderItemPicker.addProduct(choices,model,books,List.of(half,four),null,false);
+        model.setValueAt(6,0,4);
+        model.setValueAt("Invoices",0,5);
+        OrderItemPicker.addSet(choices,model,0,false);
+        assertEquals(four,choices.get(2).variant());
+        assertEquals(0,model.getValueAt(2,4));
+        assertEquals("1000",model.getValueAt(1,3));
+        assertEquals("",model.getValueAt(1,5));
+        model.setValueAt("Receipts",1,5);
+        var cart=new ArrayList<CustomOrders.CartLine>();
+        for(int i=0;i<choices.size();i++){
+            var c=choices.get(i);
+            new OrderItemPicker.Choice(c.item(),c.variant(),(int)model.getValueAt(i,4),c.price(),
+                    (String)model.getValueAt(i,5)).append(cart);
+        }
+        assertEquals(12,cart.size());
+        assertTrue(cart.stream().allMatch(l->l.request().customVariantId()==201L&&l.request().unitPrice().intValueExact()==1000));
+        assertTrue(cart.stream().allMatch(l->l.request().printCharge().signum()==0&&l.request().printAddons().isEmpty()));
+        SwingUtilities.invokeAndWait(()->{
+            var view=new OrderPieceTable(selected->{},(members,n)->fail());
+            view.refresh(cart,false);
+            assertEquals(3,view.table.getRowCount());
+            assertEquals("5.5X8.5 — Invoices",view.table.getValueAt(1,1));
+            assertEquals("5.5X8.5 — Receipts",view.table.getValueAt(2,1));
+            for(int i=1;i<=2;i++)assertEquals(6,view.table.getValueAt(i,2));
+            view.table.setRowSelectionInterval(2,2);
+            var ids=view.highlighted().stream().map(l->l.identity().id()).collect(java.util.stream.Collectors.toSet());
+            var edited=OrderPieces.withNotes(cart,ids,"Receipts 001–300");
+            assertEquals(cart.subList(0,6),edited.subList(0,6));
+            assertTrue(edited.subList(6,12).stream().allMatch(l->"Receipts 001–300".equals(l.request().orderInstructions())));
+            assertEquals("Receipts 001–300",OrderPieces.another(edited.subList(6,12)).request().orderInstructions());
+        });
+    }
+
     private final CustomItemOption shirt=new CustomItemOption(1L,"Shirt",null,"Red","SH-01","T-SHIRT","FIXED",
             BigDecimal.TEN,true,null,null,null,null,null);
     private final List<VariantOption> sizes=List.of(

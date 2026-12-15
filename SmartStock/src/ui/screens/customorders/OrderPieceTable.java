@@ -169,6 +169,30 @@ final class OrderPieceTable extends JPanel {
     }
     List<CartLine> checked(){return pieces.stream().filter(l->selected.contains(l.identity().id())).toList();}
     List<CartLine> highlighted(){int i=table.getSelectedRow();return i<0?List.of():rows.get(i).members;}
+    void editNotes(Consumer<List<CartLine>> replace){
+        var members=highlighted();
+        if(members.isEmpty()||members.stream().anyMatch(l->!editable(l))){
+            JOptionPane.showMessageDialog(this,"Highlight an editable item, set or piece first.");
+            return;
+        }
+        var first=variation(members.get(0));
+        if(members.stream().anyMatch(l->!first.equals(variation(l)))){
+            JOptionPane.showMessageDialog(this,"Expand the item and highlight one set to edit its notes.");
+            return;
+        }
+        var notes=new JTextArea(first.notes(),6,36);
+        notes.setLineWrap(true);
+        notes.setWrapStyleWord(true);
+        notes.setBackground(DeckersPalette.fieldBackground());
+        notes.setForeground(DeckersPalette.text());
+        if(JOptionPane.showConfirmDialog(this,new Object[]{members.size()+" × "+first.product().label(),new JScrollPane(notes)},
+                "Description / notes",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION)return;
+        if(first.notes().equals(notes.getText().strip()))return;
+        var ids=new HashSet<String>();
+        for(var member:members)ids.add(member.identity().id());
+        try{replace.accept(OrderPieces.withNotes(pieces,ids,notes.getText()));}
+        catch(IllegalArgumentException e){JOptionPane.showMessageDialog(this,e.getMessage());}
+    }
     void choose(Collection<CartLine> lines){
         selected.clear();
         for(var l:lines)if(editable(l))selected.add(l.identity().id());

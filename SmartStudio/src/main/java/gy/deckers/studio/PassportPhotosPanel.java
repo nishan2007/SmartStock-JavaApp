@@ -51,6 +51,9 @@ final class PassportPhotosPanel extends JPanel {
     }
     private PassportPhotos.Template selected(){return (PassportPhotos.Template)template.getSelectedItem();}
     void reset(){revision++;loading=false;phone.cancel();expiry.stop();queuePhotoId=null;deleteAfter=0;photo=null;refresh();status.setText("Choose a photo, then frame it before printing.");}
+    void receiveDocumentPhoto(StudioImageFile.Loaded input){
+        reset();photo=PhotoFraming.initial(input.image());refresh();status.setText("Uploaded photo · "+input.name());framePhoto();
+    }
     void useQueued(StudioPhotoQueuePanel.Photo selected){
         reset();queuePhotoId=selected.id();deleteAfter=selected.deleteAfter();photo=PhotoFraming.initial(selected.image());expiry.start();refresh();status.setText("Queued photo: "+(selected.name().isBlank()?selected.id().substring(0,8):selected.name()));framePhoto();
     }
@@ -59,6 +62,7 @@ final class PassportPhotosPanel extends JPanel {
         if(loading)return;
         phone.cancel();
         int source=StudioPhotoPicker.source(this);
+        if(source==2){var selected=StudioPhotoPicker.document(this);if(selected!=null)receiveDocumentPhoto(selected);return;}
         if(source==1){var selected=StudioPhotoPicker.queued(this);if(selected!=null)useQueued(selected);return;}
         if(source!=0)return;
         JFileChooser chooser=new JFileChooser();

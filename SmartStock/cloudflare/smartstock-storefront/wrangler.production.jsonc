@@ -9,8 +9,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{"pattern": "www.deckers.gy", "custom_domain": true}, {"pattern": "deckers.gy", "custom_domain": true}, {"pattern":"pic.deckers.gy","custom_domain":true}],
-  "durable_objects": {"bindings": [{"name":"STORES","class_name":"StoreCoordinator"},{"name":"CAPTURES","class_name":"StudioCapture"}]},
+  "durable_objects": {"bindings": [{"name":"STORES","class_name":"StoreCoordinator"},{"name":"CAPTURES","class_name":"StudioCapture"},{"name":"DOCUMENTS","class_name":"DocumentInbox"}]},
   "services": [{"binding":"STOREFRONT_DIRECTORY","service":"smartstock-network-provisioner","entrypoint":"StorefrontDirectory"}],
-  "migrations": [{"tag":"v1","new_sqlite_classes":["StoreCoordinator"]},{"tag":"v2-studio-capture","new_sqlite_classes":["StudioCapture"]}],
-  "vars": {"ORIGINS_JSON":"[]", "MANAGED_STOREFRONT_ENROLLMENT":"false", "MANAGED_STOREFRONT_SYNC":"false", "CANONICAL_HOST":"www.deckers.gy", "REDIRECT_HOST":"deckers.gy", "BROWSE_ONLY":"true", "PHOTO_HOST":"pic.deckers.gy"}
+  "migrations": [{"tag":"v1","new_sqlite_classes":["StoreCoordinator"]},{"tag":"v2-studio-capture","new_sqlite_classes":["StudioCapture"]},{"tag":"v3-document-inbox","new_sqlite_classes":["DocumentInbox"]}],
+  "vars": {"CUSTOMER_ACCOUNTS":"false","DOCUMENT_UPLOADS":"false","ORIGINS_JSON":"[]", "MANAGED_STOREFRONT_ENROLLMENT":"false", "MANAGED_STOREFRONT_SYNC":"false", "CANONICAL_HOST":"www.deckers.gy", "REDIRECT_HOST":"deckers.gy", "BROWSE_ONLY":"true", "PHOTO_HOST":"pic.deckers.gy"}
 }

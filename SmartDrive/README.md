@@ -90,6 +90,76 @@ the existing employee activation token. Put it in the
 are forwarded only to the configured SmartStock employee service. Use
 the store files page for direct image previews and a separate PDF viewer tab.
 
+## Cross-store offline copies
+
+Use the same SmartStock location IDs at every site. These setup fragments use
+illustrative IDs and hostnames. Replace them before generating each service
+configuration. Keep only locally owned stores in `storeIds`.
+
+Skeldon
+
+```json
+{
+  "storeIds": ["1"],
+  "storeNames": { "1": "Skeldon", "2": "Rosheall" },
+  "crossStore": {
+    "publish": ["1"],
+    "peers": [{ "store": "2", "origin": "https://rosheall-drive-origin.example.com" }]
+  }
+}
+```
+
+Rosheall
+
+```json
+{
+  "storeIds": ["2"],
+  "storeNames": { "1": "Skeldon", "2": "Rosheall" },
+  "crossStore": {
+    "publish": ["2"],
+    "peers": [{ "store": "1", "origin": "https://skeldon-drive-origin.example.com" }]
+  }
+}
+```
+
+1. Approve replication of the entire visible store tree to the receiving
+   server. Each publisher grants a trusted server read access to one store.
+   Assign employees the remote store in SmartStock only if they should have
+   access to that whole store. Removing a peer from the receiving configuration
+   and restarting hides its copy. Revoking tunnel credentials alone stops new
+   transfers and deliberately leaves offline reads available.
+2. Use each store's private HTTPS tunnel origin. Restrict the peer's Cloudflare
+   Access service token to `/internal/cross-store/*`. The employee Worker never
+   routes these endpoints. Keep SMB and database ports private.
+3. Set `SMARTDRIVE_SYNC_JSON` only in the protected service environment on
+   each server. For first install, supply it to Install-Service.ps1. Its JSON
+   object has a `publish` map from each local publishing ID to an independent
+   random 32-byte lowercase hex token and a `peers` map from each remote ID to
+   an object containing `token` (the corresponding publisher token), `clientId`
+   and `clientSecret` (that tunnel's Access service credentials). Keep these
+   values out of setup JSON, logs, workstations and Git.
+4. For internet outages, resolve the site's public SmartDrive hostname locally
+   to an approved LAN HTTPS reverse proxy with a trusted matching certificate.
+   Route only the employee web paths through it to the local origin, keep
+   authentication and origin checks enabled, and use a LAN-reachable HTTPS
+   SmartStock employee server. A tunnel-only browser URL needs internet.
+   Verify login and downloads with WAN disconnected at each store.
+
+The service starts a pull at startup and checks every five minutes, skipping
+overlapping runs. Open Stores to refresh sync status. The web app lets assigned
+employees browse, preview and download the local read-only copy. Edit originals
+at the owning site. Downloaded edits do not sync back. Mirrors stay outside
+Windows staff shares, SmartStudio indexing and backup selection.
+
+Each pass hashes visible files and transfers changed content. Allow space in
+private backup state for the current copy plus a full incoming tree and the
+configured free-space reserve. Test scan duration and disk load with the real
+library. Maximum 100,000 entries and 64 nested folders per peer, with a five
+minute timeout per request. A failed transfer keeps the last completed copy.
+Successful updates reflect source renames and deletions. Maintain independent
+versioned backups. Test both directions, access revocation, an interrupted
+transfer, restart and catch-up before enabling production use.
+
 ## Scanner intake
 
 Configure `scanners` as records with a safe machine `id`, string `storeId`,

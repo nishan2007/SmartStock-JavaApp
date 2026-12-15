@@ -433,6 +433,8 @@ class CustomOrdersLookupTabPanel extends JPanel {
         String item = CustomOrderDetailsPanel.text(request,"itemName");
         String variant = CustomOrderDetailsPanel.text(request,"variantName");
         String label = variant.isBlank()?item:item+" / "+variant;
+        String notes = CustomOrderDetailsPanel.text(request,"orderInstructions");
+        if (!notes.isBlank()) label+=" — "+notes.replace("\n"," / ");
         if (members.size()>1 && members.stream().allMatch(line -> line.get("editable").getAsBoolean())
                 && members.stream().map(line -> line.getAsJsonObject("request").get("printAddons")).distinct().count()==1) {
             var ids = members.stream().map(line -> line.get("id").getAsLong()).toList();

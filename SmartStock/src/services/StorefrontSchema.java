@@ -10,6 +10,7 @@ public final class StorefrontSchema {
     private StorefrontSchema() { }
     public static void ensure(Connection c) throws SQLException {
         CustomerWebSchema.ensure(c);
+        StudioIntakeSchema.ensure(c);
         int installed=0;
         try (var p=c.prepareStatement("SELECT to_regclass('storefront.schema_version') IS NOT NULL"); var r=p.executeQuery()) {
             r.next(); if(r.getBoolean(1)) {

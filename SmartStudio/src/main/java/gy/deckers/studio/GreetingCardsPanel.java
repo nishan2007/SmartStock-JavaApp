@@ -292,6 +292,11 @@ final class GreetingCardsPanel extends JPanel {
 
     private void chooseArtwork() {
         if (busy) return;
+        int source=StudioPhotoPicker.source(this);
+        if(source==2){var files=StudioDocumentQueuePanel.pick(this,DocumentQueueFiles.Item::image,false);
+            if(!files.isEmpty())loadArtwork(()->DocumentMedia.artwork(files,true).get(0));return;}
+        if(source==1){var photo=StudioPhotoPicker.queued(this);if(photo!=null)loadArtwork(()->new StudioImageFile.Loaded(photo.bytes(),photo.image(),photo.name()));return;}
+        if(source!=0)return;
         Path path = choose(false, "Artwork", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff");
         if (path != null) loadArtwork(() -> StudioImageFile.loadArtwork(path));
     }

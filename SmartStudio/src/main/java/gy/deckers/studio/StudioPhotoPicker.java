@@ -11,7 +11,7 @@ final class StudioPhotoPicker {
     static int source(Component owner) {
         return JOptionPane.showOptionDialog(owner,"Choose a photo source","Choose photo",
             JOptionPane.DEFAULT_OPTION,JOptionPane.PLAIN_MESSAGE,null,
-            new String[]{"Use from local PC","Use from Photo Queue","Cancel"},"Use from local PC");
+            new String[]{"Use from local PC","Use from Photo Queue","Document Queue","Cancel"},"Use from local PC");
     }
     static StudioPhotoQueuePanel.Photo queued(Component owner) {
         var photos=queued(owner,false);
@@ -30,9 +30,24 @@ final class StudioPhotoPicker {
         dialog.setLocationRelativeTo(owner);
         try{dialog.setVisible(true);return selected.get();}finally{queue.reset();dialog.dispose();}
     }
+    static StudioImageFile.Loaded document(Component owner){
+        var selected=StudioDocumentQueuePanel.pick(owner,DocumentQueueFiles.Item::image,false);
+        if(selected.isEmpty())return null;
+        JDialog wait=new JDialog(SwingUtilities.getWindowAncestor(owner),"Preparing image",Dialog.ModalityType.APPLICATION_MODAL);
+        wait.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        wait.add(new JLabel("  Reading uploaded image…  ",SwingConstants.CENTER));wait.setSize(320,120);wait.setLocationRelativeTo(owner);
+        var worker=new SwingWorker<StudioImageFile.Loaded,Void>(){
+            protected StudioImageFile.Loaded doInBackground()throws Exception{return DocumentMedia.artwork(selected,false).get(0);}
+            protected void done(){wait.dispose();}
+        };
+        worker.execute();wait.setVisible(true);
+        try{return worker.get();}catch(Exception e){JOptionPane.showMessageDialog(owner,"Unable to read this image. Use Open with app in Document Queue.");return null;}
+        finally{DocumentQueueFiles.release(selected.get(0));}
+    }
     static BufferedImage photo(Component owner,java.util.concurrent.Callable<BufferedImage> local)throws Exception {
         int source=source(owner);
         if(source==0)return local.call();
+        if(source==2){var file=document(owner);return file==null?null:file.image();}
         if(source==1){var photo=queued(owner);return photo==null?null:photo.image();}
         return null;
     }

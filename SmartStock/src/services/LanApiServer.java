@@ -83,6 +83,7 @@ public final class LanApiServer implements AutoCloseable {
     private final CrossStoreOrderViews crossStoreOrderViews = new CrossStoreOrderViews();
     private final QuotationExpiry quotationExpiry = new QuotationExpiry();
     private final StudioImageGeneration studioImageGeneration = new StudioImageGeneration();
+    private final StudioDocumentService documentService = new StudioDocumentService();
     private volatile HealthReadiness cachedHealthReadiness;
     private final Map<String,String> webCommands=new LinkedHashMap<>();
 
@@ -116,6 +117,8 @@ public final class LanApiServer implements AutoCloseable {
         api.restoreEmployeeRegistrationWeb();
         try {
             try (Connection c=DB.getConnection()) { StorefrontSchema.ensure(c); }
+            if(DatabaseConfig.load().mode()==DatabaseMode.SERVER&&!Boolean.getBoolean("smartstock.remote.gateway"))
+                api.documentService.start();
             api.storefrontRuntime=StorefrontRuntime.startIfConfigured();
         }
         catch(Exception e) { WebStatusService.failed("website",e);System.err.println("Storefront startup failed: "+e.getClass().getSimpleName()); }
@@ -291,6 +294,7 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/studio/phone-capture", exchange -> handle(exchange, this::studioPhoneCapture));
         server.createContext("/v1/printers/labels", exchange -> handle(exchange, this::sharedLabelPrinter));
         server.createContext("/v1/studio/photo-queue", exchange -> handle(exchange, this::studioPhotoQueue));
+        server.createContext(StudioDocumentQueue.PATH, exchange -> handle(exchange, this::studioDocumentQueue));
         StudioTemplateStore.current(); // Resume durable OneDrive retries even before a client connects.
         server.createContext("/v1/studio/remove-background", exchange -> handle(exchange, this::studioRemoveBackground));
         server.createContext(StudioPdfOcrService.PATH, exchange -> handle(exchange, this::studioPdfOcr));
@@ -2639,6 +2643,29 @@ public final class LanApiServer implements AutoCloseable {
         } catch (IllegalArgumentException ex) {
             throw new ApiException(400, "IMAGE_GEN_INVALID", ex.getMessage(), false);
         }
+    }
+
+    private ApiResult studioDocumentQueue(RequestContext context)throws Exception{
+        requireMethod(context.exchange(),"POST");
+        DevicePrincipal device=authenticateDevice(context.exchange());
+        SessionPrincipal session=authenticateSession(context.exchange(),device,true);
+        if(!device.studio()||device.remoteAdmin()||!java.util.Objects.equals(device.locationId(),session.locationId())
+            ||session.locationId()!=DatabaseConfig.load().locationId())
+            throw new ApiException(403,"STUDIO_STORE_REQUIRED","Sign in with SmartStudio at the receiving store.",false);
+        try(Connection c=DB.getConnection()){
+            StudioDeviceEnrollmentService.requireAllowed(c,device.deviceId());
+            if(StorefrontService.rows(c,"SELECT 1 FROM user_locations WHERE user_id=? AND location_id=?",session.userId(),session.locationId()).isEmpty())
+                throw new ApiException(403,"STUDIO_STORE_DENIED","Your store assignment does not permit this queue.",false);
+            c.setAutoCommit(false);
+            try{
+                StorefrontRuntime.requirePrimary();
+                var response=documentService.request(c,session.locationId(),session.userId(),context.body());
+                StorefrontRuntime.requirePrimary();c.commit();
+                return ApiResult.ok(response);
+            }catch(Exception error){c.rollback();throw error;}
+        }catch(IllegalArgumentException ex){throw new ApiException(400,"DOCUMENT_INVALID","Check the file, reference or search and retry.",false);}
+        catch(IllegalStateException ex){throw new ApiException(409,"DOCUMENT_UNAVAILABLE",ex.getMessage(),false);}
+        catch(IOException ex){throw new ApiException(503,"DOCUMENT_IO","The store could not load this document or QR code. Please retry.",true);}
     }
 
     private ApiResult studioPhotoQueue(RequestContext context)throws Exception{
@@ -6119,6 +6146,14 @@ public final class LanApiServer implements AutoCloseable {
         }
     }
 
+    private static ProductAdDraftStore.Reviewer adReviewer(JsonObject body,SessionPrincipal session) throws ApiException {
+        try {
+            return new ProductAdDraftStore.Reviewer(session.sessionId(),UUID.fromString(required(body,"reviewClaim",36)));
+        } catch(IllegalArgumentException invalid) {
+            throw new ApiException(400,"INVALID_CLAIM","Refresh the ad review.",false);
+        }
+    }
+
     private ApiResult adDraft(RequestContext context) throws Exception {
         requireMethod(context.exchange(), "POST");
         DevicePrincipal device=authenticateDevice(context.exchange());
@@ -6126,6 +6161,20 @@ public final class LanApiServer implements AutoCloseable {
         String action=required(context.body(),"action",16);
         try(Connection c=DB.getConnection()) {
             requireAnyPermission(c,session.userId(),"EDIT_ITEM");
+            if("batch".equals(action)||"releaseBatch".equals(action)) {
+                var owner=adReviewer(context.body(),session);
+                c.setAutoCommit(false);
+                try {
+                    ProductAdDraftStore.Batch result;
+                    if("releaseBatch".equals(action)) {
+                        ProductAdDraftStore.releaseBatch(c,owner);
+                        result=new ProductAdDraftStore.Batch(List.of(),false);
+                    } else result=ProductAdDraftStore.batch(c,owner);
+                    c.commit();
+                    return ApiResult.ok(Map.of("drafts",result.drafts(),"waiting",result.waiting()));
+                } catch(Exception error) {c.rollback();throw error;}
+                finally {c.setAutoCommit(true);}
+            }
             if("list".equals(action)) {
                 String decision=required(context.body(),"decision",16);
                 if(!Set.of("pending","approved","rejected").contains(decision))throw new ApiException(400,"INVALID_DRAFT","Choose a review status.",false);
@@ -6136,13 +6185,33 @@ public final class LanApiServer implements AutoCloseable {
             c.setAutoCommit(false);
             try {
                 ProductAdDraftStore.lockProduct(c,id);
-                if("save".equals(action)) {
+                if("release".equals(action)) {
+                    ProductAdDraftStore.release(c,id,kind,adReviewer(context.body(),session));
+                    c.commit();
+                    return ApiResult.ok(Map.of("released",true));
+                }
+                boolean claim="claim".equals(action);
+                boolean save="save".equals(action);
+                var reviewer="load".equals(action)?null:adReviewer(context.body(),session);
+                if("reject".equals(action))ProductAdDraftStore.requireClaim(c,id,kind,reviewer);
+                if(save) {
+                    ProductAdDraftStore.checkProductOwner(c,id,reviewer);
                     byte[] png=ProductAdDraftStore.canonical(kind,Base64.getDecoder().decode(required(context.body(),"bytesBase64",MAX_CLOUD_FILE_BODY_BYTES)));
                     ProductAdDraftStore.save(c,id,kind,requiredNonNegativeLong(context.body(),"revision"),session.userId(),png);
                 } else if("reject".equals(action)) {
                     ProductAdDraftStore.decide(c,id,kind,requiredNonNegativeLong(context.body(),"revision"),session.userId(),"rejected",required(context.body(),"rejectionReason",2000));
-                } else if(!"load".equals(action)) throw new IllegalArgumentException("Unknown draft action.");
+                } else if(!claim && !"load".equals(action)) throw new IllegalArgumentException("Unknown draft action.");
                 var draft=ProductAdDraftStore.load(c,id,kind);
+                long expected=claim?requiredNonNegativeLong(context.body(),"revision"):0;
+                if(expected>0) {
+                    ProductAdDraftStore.check(draft,expected,true);
+                    ProductAdDraftStore.requireClaim(c,id,kind,reviewer);
+                } else if(draft!=null && "pending".equals(draft.decision())) {
+                    if(!claim && !save)
+                        throw new ApiException(409,"AD_RESERVED","Open this pending ad with an updated review window.",false);
+                    if(!ProductAdDraftStore.claim(c,id,kind,draft.revision(),reviewer))
+                        throw new ApiException(409,"AD_RESERVED","Another reviewer has this ad.",false);
+                }
                 c.commit();
                 return ApiResult.ok(draft==null?Map.of("decision","missing","revision",0,"bytesBase64",""):
                         Map.of("decision",draft.decision(),"revision",draft.revision(),"bytesBase64",Base64.getEncoder().encodeToString(draft.png()),"rejectionReason",draft.rejectionReason()==null?"":draft.rejectionReason()));
@@ -6184,7 +6253,10 @@ public final class LanApiServer implements AutoCloseable {
                 byte[] uploaded;
                 if(sharedDraft) {
                     var stored=ProductAdDraftStore.load(c,productId,kind);
-                    try {ProductAdDraftStore.check(stored,context.body().get("draftRevision").getAsLong(),true);}
+                    try {
+                        ProductAdDraftStore.check(stored,context.body().get("draftRevision").getAsLong(),true);
+                        ProductAdDraftStore.requireClaim(c,productId,kind,adReviewer(context.body(),session));
+                    }
                     catch(IllegalStateException e){throw new ApiException(409,"DRAFT_CHANGED",e.getMessage(),false);}
                     uploaded=stored.png();
                 } else uploaded = ProductAdDraftStore.canonical(kind,Base64.getDecoder().decode(required(context.body(), "bytesBase64", MAX_CLOUD_FILE_BODY_BYTES)));
@@ -7985,6 +8057,7 @@ public final class LanApiServer implements AutoCloseable {
 
     @Override
     public void close() {
+        documentService.close();
         customOrderMediaMaintenance.close();
         crossStoreOrderViews.close();
         quotationExpiry.close();

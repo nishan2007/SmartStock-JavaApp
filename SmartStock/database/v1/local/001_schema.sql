@@ -16244,6 +16244,10 @@ LANGUAGE sql STABLE AS $$
    AND fk.confrelid='public.products'::regclass AND array_length(fk.conkey,1)=1 AND fk.conkey[1]=a.attnum))
 $$;
 ALTER TABLE public.product_ad_drafts ADD COLUMN IF NOT EXISTS rejection_reason text CHECK (char_length(rejection_reason) <= 2000);
+ALTER TABLE public.product_ad_drafts
+ ADD COLUMN IF NOT EXISTS review_session uuid,
+ ADD COLUMN IF NOT EXISTS review_claim uuid,
+ ADD COLUMN IF NOT EXISTS review_until timestamptz;
 
 -- Store-owned custom stock. Catalog quantities are retained only as legacy migration evidence.
 CREATE TABLE IF NOT EXISTS public.custom_item_inventory (

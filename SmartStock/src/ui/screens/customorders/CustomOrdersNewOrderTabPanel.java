@@ -335,7 +335,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         addField(rightColumn, rightGbc, 0, "Design Placement:", buildDesignPlacementPanel(addPlacementButton));
         JScrollPane notesScroll = new JScrollPane(lineNotesArea);
         notesScroll.setPreferredSize(new Dimension(360, 96));
-        addField(rightColumn, rightGbc, 1, "Line Notes:", notesScroll);
+        addField(rightColumn, rightGbc, 1, "Description / notes", notesScroll);
         addField(rightColumn, rightGbc, 2, "Quantity:", lineQuantityField);
         JPanel lineButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         lineButtons.setOpaque(false);
@@ -529,6 +529,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         }
         JPanel actions=new JPanel(new GridLayout(1,0,6,0));actions.setOpaque(false);
         actions.add(shortcut("Item details",()->showDetails(true)));
+        actions.add(shortcut("Edit notes",()->pieces.editNotes(handler::replaceCart)));
         actions.add(shortcut("Edit piece",()->handler.editPiece(pieces.highlighted())));
         actions.add(shortcut("Files",()->handler.pieceFiles(pieces.highlighted())));
         actions.add(shortcut("Remove checked",()->handler.deletePieces(pieces.checked())));

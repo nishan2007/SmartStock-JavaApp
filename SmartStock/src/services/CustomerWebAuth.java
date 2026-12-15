@@ -70,9 +70,63 @@ final class CustomerWebAuth {
     }
     void validateSession(JsonObject session)throws Exception {
         if(!"store-v1".equals(text(session,"provider")))throw new EmploymentPortalCloud.AuthFailure("Please activate or sign in to your store-hosted account.");
-        var identity=store.read(email(text(session,"email"))).identity();
-        if(!identity.has("verified")||!identity.get("verified").getAsBoolean()||!text(identity,"id").equals(text(session,"id"))||!text(identity,"epoch").equals(text(session,"epoch"))||!text(identity,"customerUuid").equals(text(session,"customerUuid")))throw new EmploymentPortalCloud.AuthFailure("Your account changed. Sign in again.");
+        String email=email(text(session,"email"));
+        var record=store.read(email);
+        requireCurrent(session,record.identity());
+        session.addProperty("identityKey",store.key(email));
+        session.addProperty("identityRevision",record.revision());
+    }
+    private static void requireCurrent(JsonObject session,JsonObject identity)throws Exception{
+        if(!identity.has("verified")||!identity.get("verified").getAsBoolean()||"REJECTED".equals(text(identity,"linkReview"))||!text(identity,"id").equals(text(session,"id"))||!text(identity,"epoch").equals(text(session,"epoch"))||!text(identity,"customerUuid").equals(text(session,"customerUuid")))throw new EmploymentPortalCloud.AuthFailure("Your account changed. Sign in again.");
         if(identity.has("revokedSessions"))for(var id:identity.getAsJsonArray("revokedSessions"))if(id.getAsString().equals(text(session,"sessionId")))throw new EmploymentPortalCloud.AuthFailure("Sign in again.");
+        for(String field:List.of("displayName","contactEmail","contactPhone"))if(identity.has(field))session.add(field,identity.get(field));
+    }
+    // Contact preferences are separate from the phone claim and login email used to link sales.
+    JsonObject manage(String action,JsonObject current,JsonObject body,String ip)throws Exception{
+        String email=email(text(current,"email"));
+        store.rate(email,ip);
+        var record=store.read(email);
+        var identity=record.identity().deepCopy();
+        requireCurrent(current,identity);
+        if(action.equals("profile-confirm")){
+            var change=identity.getAsJsonObject("profileChallenge");
+            if(change==null||change.get("expires").getAsLong()<=Instant.now().getEpochSecond()
+                ||change.get("attempts").getAsInt()>=5||!text(change,"session").equals(text(current,"sessionId")))
+                throw new IllegalArgumentException("Request a new confirmation code.");
+            if(!LanSecurity.constantTimeEquals(text(change,"hash"),store.key("profile:"+email+":"+text(body,"code")))){
+                change.addProperty("attempts",change.get("attempts").getAsInt()+1);
+                store.write(email,record,identity,false);
+                throw new IllegalArgumentException("Incorrect confirmation code.");
+            }
+            for(String field:List.of("displayName","contactEmail","contactPhone"))identity.add(field,change.get(field));
+            identity.remove("profileChallenge");
+            store.write(email,record,identity,false);
+            return JSON.toJsonTree(Map.of("ok",true)).getAsJsonObject();
+        }
+        if(!CustomerWebPassword.verify(text(body,"currentPassword"),text(identity,"passwordHash")))
+            throw new IllegalArgumentException("Check your current password.");
+        if(action.equals("password")){
+            CustomerWebPassword.validate(text(body,"password"));
+            identity.addProperty("passwordHash",CustomerWebPassword.hash(text(body,"password")));
+            identity.addProperty("epoch",identity.get("epoch").getAsLong()+1);
+            identity.remove("challenge");identity.remove("profileChallenge");
+            store.write(email,record,identity,false);
+            return session(identity);
+        }
+        if(!action.equals("profile"))throw new IllegalArgumentException("Unknown account change.");
+        String name=text(body,"displayName").strip(),contact=email(text(body,"contactEmail"));
+        if(name.isBlank()||name.length()>150||name.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Enter your name (up to 150 characters).");
+        var change=new JsonObject();
+        change.addProperty("displayName",name);change.addProperty("contactPhone",phone(text(body,"contactPhone")));
+        change.addProperty("contactEmail",contact);change.addProperty("session",text(current,"sessionId"));
+        String code=String.format(Locale.ROOT,"%06d",new java.security.SecureRandom().nextInt(1_000_000));
+        change.addProperty("hash",store.key("profile:"+email+":"+code));change.addProperty("attempts",0);
+        change.addProperty("expires",Instant.now().getEpochSecond()+600);
+        identity.add("profileChallenge",change);
+        store.write(email,record,identity,false);
+        sender.send(contact,code,"profile");
+        return JSON.toJsonTree(Map.of("ok",true)).getAsJsonObject();
     }
     void logout(JsonObject session)throws Exception {
         String email=email(text(session,"email"));var old=store.read(email);var identity=old.identity().deepCopy();var revoked=identity.has("revokedSessions")?identity.getAsJsonArray("revokedSessions"):new JsonArray();
@@ -125,7 +179,8 @@ final class CustomerWebAuth {
     }
     private void sendCode(String recipient,String code,String action)throws Exception {
         String address,name;try(var c=data.DB.getConnection();var p=c.prepareStatement("SELECT email_sender_address,email_sender_name FROM locations WHERE location_id=?")){p.setInt(1,data.DatabaseConfig.load().locationId());try(var r=p.executeQuery()){if(!r.next()||r.getString(1)==null||r.getString(1).isBlank())throw new IllegalStateException("The store email sender is not configured.");address=r.getString(1);name=r.getString(2);}}
-        String text="Your Deckers "+(action.equals("recover")?"password reset":"account verification")+" code is "+code+". It expires in 10 minutes. If you did not request this, ignore this email.";
+        String purpose=switch(action){case "recover"->"password reset";case "profile"->"contact email verification";default->"account verification";};
+        String text="Your Deckers "+purpose+" code is "+code+". It expires in 10 minutes. If you did not request this, ignore this email.";
         GmailOAuthService.send(new GmailOAuthService.GmailMessage(address,name,recipient,"","Deckers account verification",text,null,null,null,null));
     }
 }

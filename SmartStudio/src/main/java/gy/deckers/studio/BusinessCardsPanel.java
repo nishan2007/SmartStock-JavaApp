@@ -605,11 +605,24 @@ final class BusinessCardsPanel extends JPanel {
         status.setText("Set the design size in Layout or add names in Merge.");
     }
 
+    void signedOut(){
+        clearFileHistory();previewDocument=null;previewRenderer=null;
+        pendingArtwork=List.of();
+        if(designSpace){resetDesignSpace();return;}
+        if(invitations){resetInvitations();return;}
+        if(sublimation()){resetSublimation();return;}
+        resetFields();shell.closeRecords();
+        document=banners?BannerDocuments.create(20,4,"FT"):billBooks?BillBookDocuments.create():labels?labelTemplate():builtin();
+        document.displayUnit="IN";pageIndex=0;
+        restoreSheetSize(document.print);refreshPages();configureDesign();resetHistory();dirty=false;
+        status.setText("Choose a design.");
+    }
+
     void installStudioTools(java.util.function.Consumer<String> open){
         JPanel tools=DeckersSwing.panel();
         StudioWorkspaceShell.stack(tools);
         for(String name:StudioWorkspaceChooser.NAMES){
-            if(!DESIGN_SPACE.equals(name))tools.add(StudioWorkspaceShell.button("Open "+name,()->{
+            if(!DESIGN_SPACE.equals(name)&&!StudioWorkspaceChooser.PICTURE_PRINT.equals(name))tools.add(StudioWorkspaceShell.button("Open "+name,()->{
                 if(SwingUtilities.getWindowAncestor(tools) instanceof JDialog dialog)dialog.dispose();
                 SwingUtilities.invokeLater(()->open.accept(name));
             }));
@@ -1072,9 +1085,9 @@ final class BusinessCardsPanel extends JPanel {
 
                 case CURRENT->{return true;}
 
-                case BLANK->{newCard();return true;}
+                case BLANK->{Publication before=document;newCard();return before!=document;}
 
-                case IMPORT->{openTemplate();return true;}
+                case IMPORT->{openTemplate();return working;}
 
                 case FILE->{if(discard()){openTemplate(choice.file());return true;}return false;}
 
@@ -2143,6 +2156,10 @@ final class BusinessCardsPanel extends JPanel {
     private void artwork()throws Exception{
         int source=StudioPhotoPicker.source(this);
         if(source==0){Path path=choose(false,"Image","png","jpg","jpeg");if(path!=null)loadImageLayer(()->banners||designSpace?StudioImageFile.loadArtwork(path):StudioImageFile.load(path));}
+        else if(source==2){
+            var files=StudioDocumentQueuePanel.pick(this,DocumentQueueFiles.Item::image,true);
+            if(!files.isEmpty())receiveQueued(files);
+        }
         else if(source==1){
             var photos=StudioPhotoPicker.queued(this,true);
             if(photos.isEmpty())return;
@@ -2309,7 +2326,14 @@ final class BusinessCardsPanel extends JPanel {
             var size=CanvasImageInsert.fit(image.sourceWidth(),image.sourceHeight(),cellWidth,cellHeight);
             double x=(index%columns)*cellWidth+(cellWidth-size[0])/2;
             double y=(index/columns)*cellHeight+(cellHeight-size[1])/2;
-            if(encoded&&image.bytes()!=null)PublicationImport.addEncodedImage(next,page,image.bytes(),x,y,size[0],size[1]);
+            if(encoded&&image.queuedSource()!=null){
+                String key=java.util.UUID.randomUUID().toString();
+                next.assetFiles.put(key,image.queuedSource());
+                var layer=new Publication.Element();
+                layer.type="IMAGE";layer.asset=key;layer.text="Image";
+                layer.x=x;layer.y=y;layer.width=size[0];layer.height=size[1];page.objects.add(layer);
+            }
+            else if(encoded&&image.bytes()!=null)PublicationImport.addEncodedImage(next,page,image.bytes(),x,y,size[0],size[1]);
             else PublicationImport.addImage(next,page,image.image(),x,y,size[0],size[1]);
         }
         next.validate();
@@ -2320,6 +2344,40 @@ final class BusinessCardsPanel extends JPanel {
         int[] inserted=java.util.stream.IntStream.range(first,currentPage().objects.size()).toArray();
         changed(inserted);
         design.requestFocusInWindow();
+    }
+
+    boolean startQueueBanner(){
+        if(!banners||working||productionBusy())return false;
+        var before=document;newCard();return before!=document;
+    }
+
+    private List<DocumentQueueFiles.Local> pendingArtwork=List.of();
+    void receiveQueuedAfterPicker(List<DocumentQueueFiles.Local> files){
+        // The picker can start an asynchronous template import. Insert only after it succeeds.
+        if(working)pendingArtwork=List.copyOf(files);
+        else receiveQueued(files);
+    }
+    void receiveQueued(List<DocumentQueueFiles.Local> files){
+        if(working||productionBusy()){status.setText("Wait for the current operation before adding artwork.");return;}
+        commit();
+        Publication target=document,original=target.copy(),next=original.copy();
+        int targetPage=pageIndex,first=next.pages.get(targetPage).objects.size();
+        boolean encoded=largeTemplate();
+        run("Adding uploaded artwork…",()->{
+            try{
+                var images=DocumentMedia.artwork(files,encoded);
+                placeImageLayers(next,targetPage,images,encoded);
+                return next;
+            }finally{if(!encoded)files.forEach(DocumentQueueFiles::release);}
+        },result->{
+            commit();
+            if(document!=target||pageIndex!=targetPage||design.gestureActive()||!sameDesign(original,document)){
+                status.setText("The design changed. Select the upload again to insert it.");return;
+            }
+            applyImageLayers(result,first);
+            shell.closeRecords();shell.ribbon().select("Home");
+            status.setText((files.size()==1?"1 image layer added.":files.size()+" image layers added.")+" Save the design to keep a copy.");
+        });
     }
 
     void receiveArtwork(StudioImageFile.Loaded image)throws Exception{
@@ -2679,10 +2737,21 @@ final class BusinessCardsPanel extends JPanel {
             protected void done(){
                 working=false;
                 if(generation!=sessionGeneration)return;
-                try{done.accept(get());}
+                var images=pendingArtwork;pendingArtwork=List.of();
+                var before=document;
+                boolean inserted=false;
+                try{
+                    done.accept(get());
+                    if(!images.isEmpty()&&document!=before&&generation==sessionGeneration){
+                        receiveQueued(images);inserted=true;
+                    }
+                }
                 catch(java.util.concurrent.ExecutionException ex){failed.accept(ex.getCause());}
                 catch(Exception ex){failed.accept(ex);}
-                finally{if(previewPending){previewPending=false;refresh.restart();}}
+                finally{
+                    if(!inserted)images.forEach(DocumentQueueFiles::release);
+                    if(previewPending){previewPending=false;refresh.restart();}
+                }
             }
         }.execute();
     }

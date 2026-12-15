@@ -25,12 +25,32 @@ final class ProductAdDialog extends JDialog {
     private String decision="missing";
     private final LanApiClient.StudioProduct product;
     private final Runnable saved;
+    private final String borrowedClaim;
+    private String claim,claimedKind;
+
+    private void releaseClaim() {
+        String token=claim,formatKind=claimedKind;
+        claim=null;
+        if(token==null||token.equals(borrowedClaim))return;
+        java.util.concurrent.CompletableFuture.runAsync(()->{
+            try{LanApiClient.adDraft(product.productId(),formatKind,"release",0,null,null,token);}
+            catch(Exception ignored){ /* The server also expires abandoned reviews. */ }
+        });
+    }
+    @Override public void dispose() {
+        releaseClaim();
+        super.dispose();
+    }
 
     ProductAdDialog(Window owner,LanApiClient.StudioProduct product,Runnable saved) {
         this(owner,product,saved,"ad_square");
     }
     ProductAdDialog(Window owner,LanApiClient.StudioProduct product,Runnable saved,String initialKind) {
+        this(owner,product,saved,initialKind,null);
+    }
+    ProductAdDialog(Window owner,LanApiClient.StudioProduct product,Runnable saved,String initialKind,String parentClaim) {
         super(owner,"Ad review · "+product.name(),ModalityType.APPLICATION_MODAL);
+        borrowedClaim=parentClaim;
         this.product=product;this.saved=saved;headline.setText(product.name());
         for(int i=0;i<kinds.length;i++)if(kinds[i].equals(initialKind))format.setSelectedIndex(i);
         JPanel controls=new JPanel(new GridLayout(3,1,0,6));
@@ -88,12 +108,19 @@ final class ProductAdDialog extends JDialog {
         draft=shared.bytesBase64().isEmpty()?null:ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(shared.bytesBase64())));
         rejectionReason.setText(shared.rejectionReason()==null?"":shared.rejectionReason());
         revision=shared.revision();decision=shared.decision();dirty=false;loaded=true;showPreview();
-        status.setText("Shared draft: "+decision+" · Revision "+revision+" · Available from any authorized register · Refresh for changes");
+        status.setText("Shared draft: "+decision+" · Revision "+revision+("pending".equals(decision)?" · Reserved for 5 minutes":" · Refresh for changes"));
     }
     private void load() {
-        String kind=kind();preview.setFormat(kind);preview.setIcon(null);busy(true);status.setText("Loading shared draft from the store…");
+        String kind=kind();
+        if(!kind.equals(claimedKind)){
+            releaseClaim();
+            claimedKind=kind;
+            claim=borrowedClaim!=null?borrowedClaim:java.util.UUID.randomUUID().toString();
+        }
+        String token=claim;
+        preview.setFormat(kind);preview.setIcon(null);busy(true);status.setText("Loading shared draft from the store…");
         new SwingWorker<LanApiClient.AdDraft,Void>() {
-            protected LanApiClient.AdDraft doInBackground() throws Exception {return LanApiClient.adDraft(product.productId(),kind,"load",0,null);}
+            protected LanApiClient.AdDraft doInBackground() throws Exception {return LanApiClient.adDraft(product.productId(),kind,"claim",0,null,null,token);}
             protected void done(){try{accept(get());}catch(Exception e){loaded=false;status.setText("Could not load: "+message(e));}busy(false);}
         }.execute();
     }
@@ -107,7 +134,7 @@ final class ProductAdDialog extends JDialog {
     private void save() {
         String kind=kind();BufferedImage image=draft;long expected=revision;busy(true);status.setText("Saving shared draft…");
         new SwingWorker<LanApiClient.AdDraft,Void>() {
-            protected LanApiClient.AdDraft doInBackground() throws Exception {var bytes=new ByteArrayOutputStream();ImageIO.write(image,"png",bytes);return LanApiClient.adDraft(product.productId(),kind,"save",expected,bytes.toByteArray());}
+            protected LanApiClient.AdDraft doInBackground() throws Exception {var bytes=new ByteArrayOutputStream();ImageIO.write(image,"png",bytes);return LanApiClient.adDraft(product.productId(),kind,"save",expected,bytes.toByteArray(),null,claim);}
             protected void done(){try{accept(get());saved.run();}catch(Exception e){status.setText("Save failed; local draft retained: "+message(e));}busy(false);}
         }.execute();
     }
@@ -119,8 +146,8 @@ final class ProductAdDialog extends JDialog {
         String kind=kind();long expected=revision;busy(true);status.setText("Saving review decision…");
         new SwingWorker<LanApiClient.AdDraft,Void>() {
             protected LanApiClient.AdDraft doInBackground() throws Exception {
-                if(approving){LanApiClient.approveSharedAdDraft(product.productId(),kind,expected);return LanApiClient.adDraft(product.productId(),kind,"load",0,null);}
-                return LanApiClient.adDraft(product.productId(),kind,"reject",expected,null,reason);
+                if(approving){LanApiClient.approveSharedAdDraft(product.productId(),kind,expected,claim);return LanApiClient.adDraft(product.productId(),kind,"load",0,null);}
+                return LanApiClient.adDraft(product.productId(),kind,"reject",expected,null,reason,claim);
             }
             protected void done(){try{accept(get());saved.run();}catch(Exception e){loaded=false;decision="unknown";status.setText("Review failed: "+message(e)+" · Refresh before reviewing again.");}busy(false);}
         }.execute();

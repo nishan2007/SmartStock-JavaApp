@@ -16,13 +16,20 @@ import java.util.List;
 final class ProductAdReviewPanel extends JPanel {
     interface Gateway {
         List<LanApiClient.AdReviewItem> list(String decision) throws Exception;
-        LanApiClient.AdDraft load(LanApiClient.AdReviewItem item) throws Exception;
+        LanApiClient.AdDraft load(LanApiClient.AdReviewItem item,String claim) throws Exception;
+        LanApiClient.AdBatch batch(String claim) throws Exception;
+        void release(String claim) throws Exception;
         default byte[] photo(LanApiClient.AdReviewItem item,String kind) throws Exception {return null;}
-        void decide(LanApiClient.AdReviewItem item,boolean approve,String reason) throws Exception;
+        void decide(LanApiClient.AdReviewItem item,boolean approve,String reason,String claim) throws Exception;
     }
     static final Gateway SERVER=new Gateway() {
         public List<LanApiClient.AdReviewItem> list(String decision) throws Exception {return LanApiClient.adReviewQueue(decision);}
-        public LanApiClient.AdDraft load(LanApiClient.AdReviewItem item) throws Exception {return LanApiClient.adDraft(item.productId(),item.kind(),"load",0,null);}
+        public LanApiClient.AdDraft load(LanApiClient.AdReviewItem item,String claim) throws Exception {
+            return claim==null?LanApiClient.adDraft(item.productId(),item.kind(),"load",0,null)
+                    :LanApiClient.adDraft(item.productId(),item.kind(),"claim",item.revision(),null,null,claim);
+        }
+        public LanApiClient.AdBatch batch(String claim) throws Exception {return LanApiClient.adBatch(claim,false);}
+        public void release(String claim) throws Exception {LanApiClient.adBatch(claim,true);}
         public byte[] photo(LanApiClient.AdReviewItem item,String kind) throws Exception {
             if("original".equals(kind)) {
                 try{return LanApiClient.studioReviewPhoto(item.productId(),kind);}
@@ -30,9 +37,9 @@ final class ProductAdReviewPanel extends JPanel {
             }
             return LanApiClient.studioReviewPhoto(item.productId(),kind);
         }
-        public void decide(LanApiClient.AdReviewItem item,boolean approve,String reason) throws Exception {
-            if(approve)LanApiClient.approveSharedAdDraft(item.productId(),item.kind(),item.revision());
-            else LanApiClient.adDraft(item.productId(),item.kind(),"reject",item.revision(),null,reason);
+        public void decide(LanApiClient.AdReviewItem item,boolean approve,String reason,String claim) throws Exception {
+            if(approve)LanApiClient.approveSharedAdDraft(item.productId(),item.kind(),item.revision(),claim);
+            else LanApiClient.adDraft(item.productId(),item.kind(),"reject",item.revision(),null,reason,claim);
         }
     };
     final DefaultListModel<LanApiClient.AdReviewItem> model=new DefaultListModel<>();
@@ -48,10 +55,33 @@ final class ProductAdReviewPanel extends JPanel {
     private final JButton edit=new JButton("Import / replace selected ad…");
     private LanApiClient.AdReviewItem loaded;
     private long previewRequest;
-    private boolean working;
+    private boolean working,closed;
+    private final String claim=java.util.UUID.randomUUID().toString();
+    private final Timer retry=new Timer(10000,e->reload(null,0));
+    private final Timer expiry=new Timer(300000,e->{
+        if(!working) {
+            previewRequest++;
+            loaded=null;
+            model.clear();
+            controls();
+            status.setText("Batch expired. Refresh to get available products.");
+        }
+    });
+
+    private void release() {
+        try {api.release(claim);}catch(Exception ignored){ /* Server timeout recovers disconnected registers. */ }
+    }
+    @Override public void removeNotify() {
+        closed=true;
+        retry.stop();expiry.stop();
+        previewRequest++;
+        java.util.concurrent.CompletableFuture.runAsync(this::release);
+        super.removeNotify();
+    }
 
     ProductAdReviewPanel(Gateway api,Runnable changed) {
         super(new BorderLayout(12,12));this.api=api;this.changed=changed;
+        retry.setRepeats(false);expiry.setRepeats(false);
         setBorder(BorderFactory.createEmptyBorder(14,14,14,14));setBackground(DeckersPalette.background());
         JPanel header=new JPanel(new BorderLayout(0,8));
         header.add(new JLabel("Review shared ad previews. Approve adds the image to the gallery; Reject keeps existing approved coverage."),BorderLayout.NORTH);
@@ -78,9 +108,11 @@ final class ProductAdReviewPanel extends JPanel {
         bindReviewShortcut(KeyEvent.VK_DELETE,"reject-ad",reject,"Ctrl+Delete");
         edit.addActionListener(e->{
             var item=list.getSelectedValue();if(item==null)return;
+            expiry.stop();
             new ProductAdDialog(SwingUtilities.getWindowAncestor(this),
                     new LanApiClient.StudioProduct(item.productId(),item.name(),null,List.of()),
-                    ()->{changed.run();reload(item,list.getSelectedIndex());},item.kind()).setVisible(true);
+                    changed,item.kind(),"pending".equals(item.decision())?claim:null).setVisible(true);
+            reload(item,list.getSelectedIndex());
         });
         reload(null,0);
     }
@@ -104,40 +136,65 @@ final class ProductAdReviewPanel extends JPanel {
         rejectionReason.setEditable(!working&&loaded!=null&&"pending".equals(loaded.decision()));
         list.setEnabled(!working);refresh.setEnabled(!working);filter.setEnabled(!working);
         boolean ready=!working&&loaded!=null&&loaded.equals(list.getSelectedValue())&&"pending".equals(loaded.decision());
-        approve.setEnabled(ready);reject.setEnabled(ready);edit.setEnabled(!working&&list.getSelectedValue()!=null);
-        count.setText(model.size()+" "+filter.getSelectedItem().toString().toLowerCase());
+        approve.setEnabled(ready);reject.setEnabled(ready);edit.setEnabled(!working&&loaded!=null);
+        long products=java.util.Collections.list(model.elements()).stream().mapToLong(LanApiClient.AdReviewItem::productId).distinct().count();
+        count.setText(products+" products · "+model.size()+" ads");
     }
     private void reload(LanApiClient.AdReviewItem keep,int index) {
-        if(working)return;
-        working=true;loaded=null;previewRequest++;clearPhotos("Loading product photos…");controls();status.setText("Loading shared ad reviews…");String decision=decision();
-        new SwingWorker<List<LanApiClient.AdReviewItem>,Void>() {
-            protected List<LanApiClient.AdReviewItem> doInBackground() throws Exception {return api.list(decision);}
+        if(working||closed)return;
+        retry.stop();expiry.stop();
+        var previous=java.util.Collections.list(model.elements());
+        working=true;loaded=null;previewRequest++;preview.setIcon(null);preview.setText("Loading shared reviews…");clearPhotos("Loading product photos…");controls();status.setText("Loading shared ad reviews…");String decision=decision();
+        new SwingWorker<LanApiClient.AdBatch,Void>() {
+            protected LanApiClient.AdBatch doInBackground() throws Exception {
+                if("pending".equals(decision))return api.batch(claim);
+                release();
+                return new LanApiClient.AdBatch(api.list(decision),false);
+            }
             protected void done() {
                 try {
-                    var items=get();model.clear();for(var item:items)model.addElement(item);
+                    if(closed){java.util.concurrent.CompletableFuture.runAsync(ProductAdReviewPanel.this::release);return;}
+                    var batch=get();
+                    model.clear();
+                    // Keep unfinished products first even when released lower IDs become available.
+                    var items=new java.util.LinkedHashSet<>(batch.drafts());
+                    if("pending".equals(decision)) {
+                        for(var item:previous)if(items.remove(item))model.addElement(item);
+                        if(!batch.drafts().isEmpty())expiry.restart();
+                    }
+                    for(var item:items)model.addElement(item);
                     working=false;
                     int select=-1;
                     if(keep!=null)for(int i=0;i<model.size();i++)if(sameSlot(keep,model.get(i)))select=i;
-                    if(!model.isEmpty())list.setSelectedIndex(select>=0?select:Math.min(Math.max(0,index),model.size()-1));
+                    if(!model.isEmpty()) {
+                        list.setSelectedIndex(select>=0?select:Math.min(Math.max(0,index),model.size()-1));
+                        list.ensureIndexIsVisible(list.getSelectedIndex());
+                    }
+                    else if(batch.waiting()) {
+                        preview.setIcon(null);preview.setText("All remaining ads are in review.");
+                        status.setText("Waiting for an available ad. Checking again in 10 seconds…");
+                        retry.restart();
+                    }
                     else {clearPhotos("No ad selected");preview.setIcon(null);preview.setText("pending".equals(decision)?"All shared ads reviewed. No pending ads.":"No "+decision+" ads.");status.setText(preview.getText());}
-                }catch(Exception e){status.setText("Could not load reviews: "+message(e));}
+                }catch(Exception e){model.clear();preview.setText("Refresh shared reviews to retry.");status.setText("Could not load reviews: "+message(e));}
                 finally{working=false;controls();}
             }
         }.execute();
     }
     private static boolean sameSlot(LanApiClient.AdReviewItem a,LanApiClient.AdReviewItem b){return a.productId()==b.productId()&&a.kind().equals(b.kind());}
     private void showSelected() {
-        long request=++previewRequest;loaded=null;rejectionReason.setText("");preview.setIcon(null);controls();
+        loaded=null;
+        if(closed)return;
+        long request=++previewRequest;rejectionReason.setText("");preview.setIcon(null);controls();
         clearPhotos("Loading product photos…");
         var item=list.getSelectedValue();if(item==null){clearPhotos("Select an ad to compare photos");preview.setText("Select an ad");return;}
         preview.setFormat(item.kind());
-        loadPhoto(item,"original",originalPhoto,request);
-        loadPhoto(item,"preview",aiPhoto,request);
+        String token="pending".equals(item.decision())?claim:null;
         preview.setText("Loading shared preview…");status.setText(item.toString());
         new SwingWorker<ImageIcon,Void>() {
             private String reason;
             protected ImageIcon doInBackground() throws Exception {
-                var draft=api.load(item);reason=draft.rejectionReason();
+                var draft=api.load(item,token);reason=draft.rejectionReason();
                 if(draft.revision()!=item.revision()||!item.decision().equals(draft.decision()))
                     throw new IllegalStateException("This ad changed on another register. Refresh shared reviews.");
                 var source=ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(draft.bytesBase64())));
@@ -146,8 +203,19 @@ final class ProductAdReviewPanel extends JPanel {
             }
             protected void done() {
                 if(request!=previewRequest||!item.equals(list.getSelectedValue()))return;
-                try {preview.setIcon(get());preview.setText("");loaded=item;rejectionReason.setText(reason==null?"":reason);rejectionReason.setCaretPosition(0);status.setText(item+" · "+item.decision()+" · Revision "+item.revision());}
-                catch(Exception e){preview.setText("Preview unavailable");status.setText(message(e));}
+                try {
+                    preview.setIcon(get());
+                    loadPhoto(item,"original",originalPhoto,request);
+                    loadPhoto(item,"preview",aiPhoto,request);
+                    preview.setText("");loaded=item;rejectionReason.setText(reason==null?"":reason);rejectionReason.setCaretPosition(0);status.setText(item+" · "+item.decision()+" · Revision "+item.revision()+(token==null?"":" · Assigned to you"));
+                } catch(Exception e) {
+                    if(token!=null && e.getCause() instanceof LanApiClient.LanApiException error
+                            && ("AD_RESERVED".equals(error.code())||"DRAFT_CHANGED".equals(error.code()))) {
+                        reload(null,list.getSelectedIndex());
+                        return;
+                    }
+                    preview.setText("Preview unavailable");status.setText(message(e));
+                }
                 controls();
             }
         }.execute();
@@ -176,16 +244,19 @@ final class ProductAdReviewPanel extends JPanel {
         if(working||loaded==null||!loaded.equals(item)||!"pending".equals(item.decision()))return;
         String reason=approving?null:rejectionReason.getText().trim();
         if(!approving&&(reason.isEmpty()||reason.length()>2000)){status.setText("Enter a rejection reason (1–2000 characters) before rejecting.");rejectionReason.requestFocusInWindow();return;}
-        int index=list.getSelectedIndex();working=true;controls();status.setText(approving?"Approving ad…":"Rejecting ad…");
+        int index=list.getSelectedIndex();String token=claim;working=true;controls();status.setText(approving?"Approving ad…":"Rejecting ad…");
         new SwingWorker<Void,Void>() {
-            protected Void doInBackground() throws Exception {api.decide(item,approving,reason);return null;}
+            protected Void doInBackground() throws Exception {api.decide(item,approving,reason,token);return null;}
             protected void done() {
                 try {
-                    get();loaded=null;rejectionReason.setText("");previewRequest++;model.remove(index);working=false;changed.run();
-                    if(model.isEmpty()){clearPhotos("No ad selected");preview.setIcon(null);preview.setText("All shared ads reviewed. No pending ads.");status.setText("All ads in this queue reviewed. Refresh to check for newly imported ads.");}
-                    else {list.setSelectedIndex(Math.min(index,model.size()-1));list.ensureIndexIsVisible(list.getSelectedIndex());}
-                }catch(Exception e){loaded=null;status.setText("Review not confirmed: "+message(e)+" · Refresh before reviewing again.");}
-                finally{working=false;controls();}
+                    get();
+                    loaded=null;working=false;
+                    changed.run();
+                    reload(null,index);
+                }catch(Exception e){
+                    loaded=null;working=false;controls();
+                    status.setText("Review not confirmed: "+message(e)+" · Refresh before reviewing again.");
+                }
             }
         }.execute();
     }

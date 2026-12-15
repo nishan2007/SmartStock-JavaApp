@@ -5,7 +5,7 @@ import { originTlsSettings } from './origin-tls.js';
 
 export function installationConfig(input) {
     const allowed = new Set(['installationName', 'displayName', 'dataParent', 'serverName', 'storeIds',
-        'publicOrigin', 'employeeOrigin', 'employeeServer', 'minimumFreeBytes', 'port', 'office', 'scanners', 'defenderScanner', 'oneDrive', 'originTls']);
+        'publicOrigin', 'employeeOrigin', 'employeeServer', 'minimumFreeBytes', 'port', 'office', 'scanners', 'defenderScanner', 'oneDrive', 'originTls', 'storeNames', 'crossStore']);
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowed.has(key))) {
         throw new Error('Use setup inputs, without previously generated storage paths.');
     }
@@ -35,6 +35,22 @@ export function installationConfig(input) {
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
         !Number.isSafeInteger(config.minimumFreeBytes) || config.minimumFreeBytes < 0) throw new Error('Invalid service port or storage reserve.');
     if (input.originTls !== undefined) config.originTls = originTlsSettings(input.originTls);
+    if (input.crossStore !== undefined) {
+        const { publish = [], peers = [] } = input.crossStore;
+        const ids = new Set(input.storeIds);
+        if (!Array.isArray(publish) || !Array.isArray(peers) || new Set(publish).size !== publish.length ||
+            !publish.every(id => ids.has(id))) throw new Error('Publish local stores only.');
+        config.crossStore = { publish, peers: peers.map(({ store, origin: address }) => {
+            if (typeof store !== 'string' || !/^[1-9]\d{0,8}$/u.test(store) || ids.has(store)) throw new Error('Duplicate or invalid remote store.');
+            ids.add(store);
+            return { store, origin: origin(address) };
+        }) };
+    }
+    if (input.storeNames !== undefined) {
+        if (!Object.entries(input.storeNames).every(([id, name]) => /^[1-9]\d{0,8}$/u.test(id) &&
+            typeof name === 'string' && name.trim() && name.length <= 100)) throw new Error('Invalid store name.');
+        config.storeNames = input.storeNames;
+    }
     if (input.office !== false) {
         const office = input.office ?? {};
         if (!office || typeof office !== 'object' || Array.isArray(office) || Object.keys(office).some(key => !['converter', 'maxCacheBytes'].includes(key))) {

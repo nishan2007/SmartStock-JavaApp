@@ -1,4 +1,7 @@
 import {identityOperation,identityRoute,rankIdentityOrigins} from './customer-auth.js';
+import {accountPath,dashboard} from './customer-dashboard.js';
+import {customerUpload,uploadRoute,internalDocuments,enabled as uploadsEnabled,destinations} from './document-routes.js';
+export {DocumentInbox} from './document-inbox.js';
 import {templateSubmissionRoute} from './template-submit.js';
 import {captureRoute,StudioCapture} from './studio-capture.js';
 import {queueRoute} from './studio-photo-queue.js';
@@ -111,7 +114,7 @@ async function healthy(env, selected, identity=false) {
   const list=origins(env), health={};
   await Promise.all(list.map(async o=>{const start=Date.now();try{
     const r=await fetch(o.url+'/shop/health',{headers:originHeaders(env,o),signal:AbortSignal.timeout(2500)});
-    const b=await r.json();health[o.storeId]=originHealth(o,selected,b,Date.now()-start);if(!r.ok||identity&&b.customerAuthVersion!==2)health[o.storeId].ok=false;
+    const b=await r.json();health[o.storeId]=originHealth(o,selected,b,Date.now()-start);if(!r.ok||identity&&(b.customerAuthVersion!==2||env.CUSTOMER_ACCOUNTS==='true'&&!b.customerDashboard))health[o.storeId].ok=false;
   }catch{health[o.storeId]={ok:false};}}));
   return identity?rankIdentityOrigins(list,health):rankOrigins(list,selected,health);
 }
@@ -130,7 +133,7 @@ async function proxy(request, origin, env, body) {
     const route=url.pathname.split('/auth/')[1],registry=stub(env,'session-revocations');
     const cookieHash=await digest(sessionCookie(request.headers.get('Cookie')));
     if(route==='logout')await registry.fetch('https://coordinator/revoke',{method:'POST',body:JSON.stringify({cookieHash})});
-    if(['reset','verify'].includes(route)){
+    if(['reset','verify','password'].includes(route)){
       const session=await response.clone().json();
       await registry.fetch('https://coordinator/revoke',{method:'POST',body:JSON.stringify({id:session.id,before:session.issuedAt})});
     }
@@ -150,13 +153,15 @@ export default {
       if(url.protocol==='http:'||(env.REDIRECT_HOST&&url.hostname===env.REDIRECT_HOST&&env.CANONICAL_HOST)){
         // Redirect navigation only; never forward account/order POST bodies across hosts.
         if(!['GET','HEAD'].includes(request.method))return json({message:'Use the main website address.'},421);
-        const destination=new URL('https://'+(env.PHOTO_HOST&&url.hostname===env.PHOTO_HOST?env.PHOTO_HOST:(env.CANONICAL_HOST||url.host)));
+        const destination=new URL('https://'+(url.hostname==='upload.deckers.gy'||env.PHOTO_HOST&&url.hostname===env.PHOTO_HOST?url.hostname:(env.CANONICAL_HOST||url.host)));
         destination.pathname=url.pathname;destination.search=url.search;
         return Response.redirect(destination.toString(),308);
       }
       const syncStoreId=url.pathname==='/shop/internal/sync'?Number(url.searchParams.get('storeId')):undefined;
       env=await storefrontEnvironment(env,syncStoreId);
       const configured=origins(env);
+      if(url.hostname==='upload.deckers.gy')return await uploadRoute(request,env,configured,readBoundedBody,
+        async id=>(await stub(env,id).fetch('https://coordinator/meta')).json());
       if(['/photo.webmanifest','/photo-qr.js','/photo-icon-180.png','/photo-icon-192.png','/photo-icon-512.png'].includes(url.pathname))return await queueRoute(request,env,configured);
       if(env.PHOTO_HOST&&url.hostname===env.PHOTO_HOST){
         if(url.pathname==='/'){
@@ -177,10 +182,13 @@ export default {
         return stub(env,'sync:'+id).fetch(request);
       }
       if(url.pathname==='/shop/internal/customer-auth')return identityRoute(request,env,configured,stub,readBoundedBody);
+      if(url.pathname==='/shop/internal/documents'&&uploadsEnabled(env))return await internalDocuments(request,env,configured,readBoundedBody);
       // Internal origin endpoints are never available through the public proxy.
       if(url.pathname.startsWith('/shop/internal/'))return json({message:'Not found'},404);
       if(!url.pathname.startsWith('/shop'))return Response.redirect(url.origin+'/shop/',302);
-      if(browseOnly&&url.pathname.startsWith('/shop/api/v1/')&&!['/shop/api/v1/stores','/shop/api/v1/catalog','/shop/api/v1/custom-order-private'].includes(url.pathname))return json({message:'Online accounts and requests are not available yet. Browse the Deckers website or contact a store.'},503);
+      const accounts=env.CUSTOMER_ACCOUNTS==='true';
+      if(browseOnly&&url.pathname.startsWith('/shop/api/v1/')&&!['/shop/api/v1/stores','/shop/api/v1/catalog','/shop/api/v1/custom-order-private'].includes(url.pathname)
+          &&!(accounts&&accountPath(url.pathname)))return json({message:'Online accounts and requests are not available yet. Browse the Deckers website or contact a store.'},503);
       if(url.pathname==='/shop/api/v1/stores'){
         const stores=[];for(const o of configured){const meta=await(await stub(env,o.storeId).fetch('https://coordinator/meta')).json();if(meta.store)stores.push({...meta.store,capturedAt:meta.capturedAt});}return json({stores});
       }
@@ -189,6 +197,30 @@ export default {
       let data=body?parseObject(body):{};for(const key of Object.keys(data))if(key.startsWith('_'))delete data[key];
       const selected=selectedStoreId(data,url,configured);
       if(!configured.some(x=>x.storeId===selected))return json({message:'Choose a store'},400);
+      if(['/shop/api/v1/upload-pass','/shop/api/v1/upload-receipts'].includes(url.pathname)){
+        if(!uploadsEnabled(env)||request.method!=='POST'||url.hostname!==(env.CANONICAL_HOST||'www.deckers.gy'))
+          return json({message:'Document uploads are unavailable.'},503);
+        destinations(env,configured);
+        const sessionRequest=new Request(new URL('/shop/api/v1/auth/session',url),{method:'POST',headers:request.headers});
+        for(const origin of await healthy(env,selected,true)){
+          try{
+            const session=await proxy(sessionRequest,origin,env,JSON.stringify({_upload:true}));
+            if(session.ok)return await customerUpload(env,await session.json(),url.pathname.endsWith('receipts'));
+            if(session.status<500)return session;
+          }catch{}
+        }
+        return json({message:'Sign-in verification is temporarily unavailable.'},503);
+      }
+      if(accounts&&url.pathname==='/shop/api/v1/account'){
+        if(request.method!=='POST')return json({message:'Use your account page.'},405);
+        if(data.beforeReceipt!==undefined){
+          if(!Number.isInteger(data.beforeReceipt)||data.beforeReceipt<1||data.beforeReceipt>2147483647)
+            return json({message:'Choose a valid receipt.'},400);
+          return await dashboard(configured.filter(o=>o.storeId===selected),selected,
+            (origin,body)=>proxy(request,origin,env,body),json,data.beforeReceipt);
+        }
+        return await dashboard(configured,selected,(origin,body)=>proxy(request,origin,env,body),json);
+      }
       if(['/shop/api/v1/shirt-estimate','/shop/api/v1/shirt-finalize','/shop/api/v1/custom-quote','/shop/api/v1/custom-quote-file','/shop/api/v1/quote-template','/shop/api/v1/proof-file','/shop/api/v1/proof-decision','/shop/api/v1/favorite','/shop/api/v1/favorite-state','/shop/api/v1/custom-order-private'].includes(url.pathname)){
         const primary=configured.find(x=>x.storeId===selected);
         for(const origin of await healthy(env,selected))if(origin.storeId===primary.storeId){
@@ -197,7 +229,12 @@ export default {
         return json({message:'This store is temporarily unavailable for custom requests. Please retry shortly.'},503);
       }
       if(url.pathname.endsWith('/checkout')||url.pathname.endsWith('/quote'))return stub(env,selected).fetch(new Request(request,{body:JSON.stringify(data)}));
-      for(const origin of await healthy(env,selected,url.pathname.startsWith('/shop/api/v1/auth/')||url.pathname==='/shop/api/v1/account')){try{const response=await proxy(request,origin,env,body?JSON.stringify(data):undefined);if(response.status<500){if(browseOnly&&url.pathname==='/shop/api/v1/catalog'&&response.ok){const catalog=await response.json();catalog.browseOnly=true;if(catalog.settings)catalog.settings.enabled=false;catalog.products=(catalog.products||[]).map(product=>({...product,canOrder:false}));if(catalog.campaign?.topic==='3D Printing')catalog.campaign={...catalog.campaign,description:'Discover what Deckers can create with 3D printing. Ask your store about current availability.',steps:'Bring your idea · Discuss the details · Plan the print',primary:'Find your store',primaryAction:'START'};return json(catalog);}return response;}}catch{}}
+      for(const origin of await healthy(env,selected,url.pathname.startsWith('/shop/api/v1/auth/')||url.pathname==='/shop/api/v1/account')){try{const response=await proxy(request,origin,env,body?JSON.stringify(data):undefined);if(response.status<500){if((browseOnly||accounts)&&url.pathname==='/shop/api/v1/catalog'&&response.ok){
+          const catalog=await response.json();
+          catalog.accountsEnabled=accounts;
+          catalog.uploadsEnabled=uploadsEnabled(env);
+          if(!browseOnly)return json(catalog);
+          catalog.browseOnly=true;if(catalog.settings)catalog.settings.enabled=false;catalog.products=(catalog.products||[]).map(product=>({...product,canOrder:false}));if(catalog.campaign?.topic==='3D Printing')catalog.campaign={...catalog.campaign,description:'Discover what Deckers can create with 3D printing. Ask your store about current availability.',steps:'Bring your idea · Discuss the details · Plan the print',primary:'Find your store',primaryAction:'START'};return json(catalog);}return response;}}catch{}}
       return json({message:'Stores are temporarily unavailable. Your bag is saved.'},503);
     }catch(error){if(error instanceof RequestFailure)return json({message:error.message},error.status);return json({message:'The request could not be completed. Please retry.'},503);}
   }

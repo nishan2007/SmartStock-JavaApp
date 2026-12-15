@@ -5,13 +5,14 @@ param(
     [string]$VMName = 'DeckersDrive',
     [string]$PilotPath = 'D:\SmartDrive\DeckersDrive-data.vhdx',
     [string]$MirrorPath,
+    [ValidateRange(1,64000)][int]$PilotGB = 300,
     # Optional decimal-byte capacity after moving to the mirror. Guest partition
     # expansion remains a separate, explicit operation inside Windows.
     [ValidateRange(0, 64000000000000L)][long]$ExpandToBytes = 0
 )
 
 $ErrorActionPreference = 'Stop'
-$pilotBytes = 300000000000L
+$pilotBytes = $PilotGB * 1000000000L
 
 function Get-LocalDiskPath([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($Path) -ne '.vhdx') {
@@ -45,12 +46,12 @@ if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
 if ($Action -eq 'CreatePilot') {
     $volume = Get-Volume -DriveLetter $PilotPath[0]
     if ($volume.FileSystem -notin 'NTFS', 'ReFS' -or $volume.SizeRemaining -lt ($pilotBytes + 5GB)) {
-        throw 'The pilot needs an NTFS or ReFS host volume with room for the full 300 GB disk and 5 GiB headroom.'
+        throw "The pilot needs an NTFS or ReFS host volume with room for the full $PilotGB GB disk and 5 GiB headroom."
     }
     if (Test-Path -LiteralPath $PilotPath) {
         throw "A file already exists at $PilotPath."
     }
-    if ($PSCmdlet.ShouldProcess($PilotPath, 'Create dynamic pilot data disk capped at 300 GB')) {
+    if ($PSCmdlet.ShouldProcess($PilotPath, "Create dynamic pilot data disk capped at $PilotGB GB")) {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($PilotPath))
         New-VHD -Path $PilotPath -Dynamic -SizeBytes $pilotBytes
     }

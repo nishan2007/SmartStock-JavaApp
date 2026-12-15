@@ -17,10 +17,15 @@ authentication call is required. Employee authentication is unchanged.
 
 Every login and authenticated request checks current coordinator state. A store
 never authorizes from its cached identity when the coordinator is unavailable.
-Account/password changes use compare-and-set revisions; a conflict requires a
+Account/password changes use compare-and-set revisions. A conflict requires a
 retry. Password reset invalidates earlier sessions, and logout revocations apply
-across serving stores. Account routes choose the lowest measured latency among
-healthy servers supporting customer authentication and the selected store data.
+across serving stores. Authentication uses a healthy, compatible server.
+The account dashboard fetches purchases and balances from each store for the
+verified customer UUID. A missing store is marked unavailable. The dashboard
+loads 50 receipts per store at a time and uses a store- and customer-scoped
+cursor to request older purchases. It shows the shared loyalty balance once.
+Contact preferences require the current password and verification of the new
+contact email. Staff still manage the customer link and sign-in address.
 
 ## Activation and linking
 
@@ -75,8 +80,10 @@ store rather than being recreated with another ID.
 
 ## Rollout and verification
 
-Keep customer features disabled with the existing browse-only controls until
-every store and the gateway run the compatible code.
+Leave `CUSTOMER_ACCOUNTS` on the Worker and `SMARTSTOCK_CUSTOMER_ACCOUNTS` on
+the servers disabled until every store and the gateway run compatible code.
+They can be enabled separately from ordering while browse-only mode remains
+on. See [Document Queue](document-queue.md) for store uploads and verification.
 Customer authentication routes require capability version 2 so an older server
 cannot bypass review rejection through its password-reset handler. Configure each origin's
 individual key/instance authorization and the same securely managed session key.

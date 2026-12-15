@@ -21,6 +21,7 @@ export async function identityOperation(storage,body,now=Date.now()){
     return reply({allowed});
   }
   const old=await storage.get(key)||{revision:0,payload:null,phoneKey:null};
+  if(body.action==='REVISION')return reply({revision:old.revision});
   if(body.action==='READ')return reply(old);
   if(body.action!=='WRITE'||!Number.isSafeInteger(body.revision)||body.revision!==old.revision||typeof body.payload!=='string'||body.payload.length>32768||body.payload.length<40)return reply({message:'Identity changed; retry the request'},409);
   const phoneKey=body.phoneKey||null;

@@ -98,9 +98,18 @@ function showPreview(file, control) {
     element('filename').textContent = file.name;
     const content = element('previewContent');
     content.append(button('Back to files', hidePreview));
+    if (folders[0]?.mirror) {
+        const link = document.createElement('a');
+        link.href = './api/download?id=' + encodeURIComponent(file.id);
+        link.download = file.name;
+        link.textContent = 'Download local copy';
+        const row = document.createElement('p');
+        row.append(link);
+        content.append(row);
+    }
     if (!file.preview) {
         const note = document.createElement('p');
-        note.textContent = 'Preview unavailable. Open this file on the shared drive.';
+        note.textContent = folders[0]?.mirror ? 'Download this file to open it.' : 'Preview unavailable. Open this file on the shared drive.';
         content.append(note);
         return;
     }
@@ -140,11 +149,19 @@ async function browse(next = []) {
     });
     element('entries').replaceChildren();
     for (const entry of entries) {
-        const file = folder ? entry : { ...entry, name: (entry.manage === false ? 'Shared from store ' : 'Store ') + entry.store, folder: true };
+        const file = folder ? entry : { ...entry, name: entry.name || (entry.mirror ? 'Store ' : entry.manage === false ? 'Shared from store ' : 'Store ') + entry.store, folder: true };
         const row = document.createElement('li');
         const control = button(file.name + (file.folder ? ' ›' : ''), () => file.folder
             ? browse([...folders, file]) : showPreview(file, control));
         if (!file.folder) control.setAttribute('aria-pressed', 'false');
+        if (file.mirror) {
+            const details = document.createElement('small');
+            details.className = 'fileDetails';
+            details.textContent = ['Read-only local copy', file.lastSync ? 'Last synced ' + new Date(file.lastSync).toLocaleString() : 'Waiting for first sync',
+                file.state === 'retrying' ? 'Sync failed, will retry' : file.state === 'syncing' ? 'Syncing' : ''].filter(Boolean).join(' · ');
+            control.disabled = !file.lastSync;
+            control.append(details);
+        }
         if (file.modifiedAt) {
             const details = document.createElement('small');
             const size = file.sizeBytes == null ? '' : file.sizeBytes >= 1e9 ? (file.sizeBytes / 1e9).toFixed(1) + ' GB' :

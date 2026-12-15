@@ -1,5 +1,10 @@
 # SmartStock website
 
+For customer login, verified contact preferences, receipts, rewards and the
+handoff to `upload.deckers.gy`, see [Accounts](../docs/customer-online-accounts.md)
+and [Document Queue](../docs/document-queue.md). Upload-host pages and API
+handlers live in `../cloudflare/smartstock-storefront/src`.
+
 This is the editable React/TypeScript website source, moved from `storefront`
 into the existing `website` directory. Run `pnpm install --frozen-lockfile`,
 `pnpm build`, and `pnpm test` here.

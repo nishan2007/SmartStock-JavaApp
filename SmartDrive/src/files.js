@@ -15,26 +15,28 @@ const types = new Map([
     ['.sspub', 'image/png'],
     ['.sstbadge', 'image/png']
 ]);
-const safeName = name => typeof name === 'string' && name.length > 0 &&
+export const safeName = name => typeof name === 'string' && name.length > 0 &&
     !/[\\/:*?"<>|\x00-\x1f]/u.test(name) && !/[ .]$/u.test(name) &&
     !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(name);
 
 export class FileUnavailable extends Error {}
 
-export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolders = [], migrationRecords = [] }) {
+export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolders = [], migrationRecords = [], mirrors = {} }) {
     if (!Buffer.isBuffer(fileIdKey) || fileIdKey.length < 32) {
         throw new Error('fileIdKey must contain at least 32 bytes.');
     }
     const roots = new Map(Object.entries(storeRoots));
+    const indexRoots = new Map(roots);
+    for (const [store, mirror] of Object.entries(mirrors)) roots.set(store, mirror.root);
     for (const [id, root] of roots) {
         if (!/^[1-9]\d*$/u.test(id) || typeof root !== 'string' || !isAbsolute(root)) {
             throw new Error('Store roots must map numeric store IDs to absolute directories.');
         }
     }
     for (const folder of sharedFolders) {
-        if (!roots.has(folder.store) || !Array.isArray(folder.parts) || !folder.parts.length ||
+        if (!indexRoots.has(folder.store) || !Array.isArray(folder.parts) || !folder.parts.length ||
             !folder.parts.every(safeName) || !Array.isArray(folder.storeIds) ||
-            !folder.storeIds.length || !folder.storeIds.every(id => roots.has(id))) {
+            !folder.storeIds.length || !folder.storeIds.every(id => indexRoots.has(id))) {
             throw new Error('Invalid shared library folder assignment.');
         }
     }
@@ -43,7 +45,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
         const key = record.legacy;
         if (!key || !isStudioTemplateKind(key.kind) ||
             !/^[1-9]\d*$/u.test(key.storageStoreId) || !/^[a-f0-9-]{36}$/u.test(key.id) ||
-            !roots.has(record.store) || !Array.isArray(record.parts) || !record.parts.length ||
+            !indexRoots.has(record.store) || !Array.isArray(record.parts) || !record.parts.length ||
             !record.parts.every(safeName)) throw new Error('Invalid migrated template identity.');
         const identity = JSON.stringify([key.kind, key.storageStoreId, key.id]);
         if (legacy.has(identity)) throw new Error('Duplicate migrated template identity.');
@@ -97,7 +99,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
         return resolved;
     }
 
-    const indexTemplates = templateIndex({ roots, legacy, accessible, locate, safeName });
+    const indexTemplates = templateIndex({ roots: indexRoots, legacy, accessible, locate, safeName });
     async function templateHead(identity, storageStoreId, templateId) {
         const record = (await indexTemplates(identity, 'BADGE')).get(JSON.stringify(['BADGE', storageStoreId, templateId]));
         if (!record) throw new FileUnavailable('File unavailable.');
@@ -165,19 +167,21 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
         },
         async folder(identity, id) {
             const [store, ...parts] = decode(id);
-            if (!identity.storeIds.includes(store)) throw new FileUnavailable('Only the owner store can manage this backup folder.');
+            if (mirrors[store] || !identity.storeIds.includes(store)) throw new FileUnavailable('Only the owner store can manage this backup folder.');
             const path = await locate(identity, [store, ...parts]);
             if (!(await lstat(path)).isDirectory()) throw new FileUnavailable('Folder unavailable.');
             return { store, parts };
         },
         stores(identity) {
             return [...roots.keys()].filter(store => accessible(identity, store, [])).map(store => ({
-                store, id: encode(store, []), manage: identity.storeIds.includes(store)
+                store, id: encode(store, []), manage: !mirrors[store] && identity.storeIds.includes(store),
+                ...(mirrors[store] ? { mirror: true, ...mirrors[store].status } : {})
             }));
         },
 
-        async list(identity, id) {
+        async list(identity, id, strict = false) {
             const [store, ...parts] = decode(id);
+            if (strict && store !== identity.storeIds[0]) throw new FileUnavailable();
             const path = await locate(identity, [store, ...parts]);
             const entries = await readdir(path, { withFileTypes: true });
             const visible = entries.filter(entry => safeName(entry.name) && !entry.name.startsWith('~$') &&
@@ -196,19 +200,21 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
                         sizeBytes: info.isFile() ? info.size : null, modifiedAt: info.mtime.toISOString(),
                         preview: info.isFile() && (types.has(extension) || !!officePreview && ['.docx', '.pptx'].includes(extension)) };
                 } catch (error) {
-                    if (error instanceof FileUnavailable || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) return null;
+                    if (!strict && (error instanceof FileUnavailable || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code))) return null;
                     throw error;
                 }
             }));
             return details.filter(Boolean).sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
         },
 
-        async preview(identity, id) {
+        async preview(identity, id, original = false) {
             const entry = decode(id);
+            if (original && !identity.storeIds.includes(entry[0])) throw new FileUnavailable();
+            if (original === 'mirror' && !mirrors[entry[0]]) throw new FileUnavailable();
             const path = await locate(identity, entry);
             const office = ['.docx', '.pptx'].includes(extname(path).toLowerCase()) && officePreview;
             const contentType = office ? 'application/pdf' : types.get(extname(path).toLowerCase());
-            if (!contentType) throw new FileUnavailable('Preview unavailable.');
+            if (!original && !contentType) throw new FileUnavailable('Preview unavailable.');
             const expected = await lstat(path);
             if (!expected.isFile() || expected.nlink !== 1) {
                 throw new FileUnavailable('Preview unavailable.');
@@ -221,6 +227,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
                     throw new FileUnavailable('Preview unavailable.');
                 }
                 const extension = extname(path).toLowerCase();
+                if (original) return { handle, size: info.size, contentType: 'application/octet-stream', name: basename(path) };
                 if (office) {
                     const bytes = await officePreview(handle, extension, info.size);
                     return { handle, bytes, size: bytes.length, contentType, name: basename(path) };

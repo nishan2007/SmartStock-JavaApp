@@ -15,6 +15,8 @@ record StorefrontConfig(String origin,String edgeKey,byte[] sessionKey,int port,
     private static final String MANAGED_ORIGIN="https://www.deckers.gy";
     private static final Path LEGACY_SETTINGS=Path.of(System.getProperty("user.home"),".smartstock","storefront-tunnel","website-config.dpapi");
     static boolean browseOnly(String value){return !"false".equals(value);}
+    boolean accountsEnabled(){return !browseOnly||"true".equals(System.getenv("SMARTSTOCK_CUSTOMER_ACCOUNTS"));}
+    boolean uploadsEnabled(){return "true".equals(System.getenv("SMARTSTOCK_DOCUMENT_UPLOADS"));}
     static String managedCredential(){return EnvironmentProfile.active().secretKey("managed-storefront-registration");}
     static boolean hasExplicitSettings(){
         String origin=System.getenv("SMARTSTOCK_STOREFRONT_ORIGIN");

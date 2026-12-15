@@ -157,7 +157,8 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261113120000_product_image_coverage.sql"
             ,"database/migrations/v1_after/20261113150000_product_merges.sql"
             ,"database/migrations/v1_after/20261115120000_product_ad_drafts.sql"
-,"database/migrations/v1_after/20261115130000_product_ad_rejection_reason.sql"
+            ,"database/migrations/v1_after/20261115130000_product_ad_rejection_reason.sql"
+            ,"database/migrations/v1_after/20261215120000_product_ad_review_claims.sql"
             ,"database/migrations/v1_after/20261119120000_shared_mobile_management.sql"
             ,"database/migrations/v1_after/20261119130000_mobile_home_screen_links.sql"
             ,"database/migrations/v1_after/20261121120000_employee_photo_framing.sql"
@@ -964,6 +965,7 @@ public final class SchemaContractService {
         ensureCrossStoreEgressUpgrade(connection);
         ensureProductMergesUpgrade(connection);
         ensureProductAdDraftsUpgrade(connection);
+        ensureLocalColumnUpgrade(connection, "product_ad_drafts", "review_until", "database/migrations/v1_after/20261215120000_product_ad_review_claims.sql");
         ensureProductTagsUpgrade(connection);
         ensureSharedMobileManagementUpgrade(connection);
         ensureMobileHomeScreenLinksUpgrade(connection);

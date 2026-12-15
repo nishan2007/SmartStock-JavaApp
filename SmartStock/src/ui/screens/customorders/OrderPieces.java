@@ -34,8 +34,12 @@ final class OrderPieces {
         }
     }
     record Variation(Product product,Long variantId,Integer inventoryId,String size,String variant,
-                     BigDecimal base,String details) {
-        String label(){return !size.isBlank()?size:!variant.isBlank()?variant:"Standard";}
+                     BigDecimal base,String details,String notes) {
+        String label(){
+            String type=!size.isBlank()?size:variant;
+            if(notes.isBlank())return type.isBlank()?"Standard":type;
+            return (type.isBlank()?"":type+" — ")+notes.replace("\n"," / ");
+        }
     }
     static Variation variation(CartLine line) {
         var r=line.request();
@@ -43,7 +47,7 @@ final class OrderPieces {
                 r.inventoryProductId()!=null?"Inventory":r.customItemId()!=null?"Custom":"Manual";
         Product p=new Product(source,r.customItemId(),Objects.toString(r.itemName(),""),clean(r.itemColor()));
         return new Variation(p,r.customVariantId(),r.inventoryProductId(),clean(r.itemSize()),clean(r.variantName()),
-                r.baseItemPrice(),r.customizationDetails());
+                r.baseItemPrice(),r.customizationDetails(),clean(r.orderInstructions()));
     }
     static Map<Product,Map<Variation,List<CartLine>>> group(List<CartLine> lines){
         Map<Product,Map<Variation,List<CartLine>>> result=new LinkedHashMap<>();
@@ -66,6 +70,23 @@ final class OrderPieces {
         return positions;
     }
     static String clean(String s){return Objects.toString(s,"").strip();}
+    static List<CartLine> withNotes(List<CartLine> lines,Set<String> ids,String notes){
+        String description=clean(notes);
+        return lines.stream().map(line->{
+            if(!ids.contains(line.identity().id()))return line;
+            var r=line.request();
+            var updated=new OrderLineRequest(r.customItemId(),r.customVariantId(),r.itemName(),r.variantName(),
+                    r.pricingType(),r.unitPrice(),r.customizationDetails(),description,r.widthValue(),r.lengthValue(),
+                    r.dimensionUnit(),r.areaValue(),r.areaUnit(),r.areaPrice(),r.baseItemPrice(),r.printMaterialId(),
+                    r.printMaterialName(),r.printSizePresetId(),r.printSizeName(),r.printCharge(),r.printLineCount(),
+                    r.originalLineTotal(),r.lineDiscountPercent(),r.lineDiscountAmount(),r.lineDiscountByUserId(),
+                    r.lineDiscountByName(),r.lineDiscountReason(),r.minimumDepositPercent(),r.originalBasePrice(),
+                    r.priceOverridePrice(),r.priceOverrideReason(),r.priceOverrideByUserId(),r.priceOverrideByName(),
+                    r.printAddons(),r.lineDiscountApprovalToken(),r.priceOverrideApprovalToken(),r.itemSize(),
+                    r.itemColor(),r.customerItem(),r.inventoryProductId(),r.quickPick());
+            return new CartLine(updated,line.pendingFiles(),line.item(),line.variant(),line.setId(),line.personalization(),line.identity());
+        }).toList();
+    }
     static List<PrintAddonRequest> addons(OrderLineRequest r){return r.printAddons()==null?List.of():r.printAddons();}
     static int quantity(CartLine l){return l.request().quickPick()==null?1:l.request().quickPick().quantity();}
     static boolean editable(CartLine l){return l.request().quickPick()==null;}

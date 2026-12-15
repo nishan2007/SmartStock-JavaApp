@@ -4,6 +4,7 @@ import services.BarcodeNormalizer;
 import services.CustomOrderDataService.CustomItemOption;
 import services.CustomOrderDataService.ItemSearchOption;
 import ui.design.DeckersSwing;
+import ui.design.DeckersPalette;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
@@ -17,10 +18,22 @@ final class OrderProductSearch extends JPanel {
     interface Lookup { List<ItemSearchOption> find(String term) throws Exception; }
     interface Add { void accept(CustomItemOption item,Long variant,boolean scan) throws Exception; }
 
-    final JTextField query=new JTextField();
+    final JTextField query=new JTextField(){
+        @Override protected void paintComponent(Graphics g){
+            super.paintComponent(g);
+            if(getText().isEmpty()){
+                g.setColor(DeckersPalette.muted());
+                var fm=g.getFontMetrics();
+                g.drawString("Search by name, SKU or barcode",getInsets().left+2,
+                        (getHeight()-fm.getHeight())/2+fm.getAscent());
+            }
+        }
+    };
     final DefaultListModel<ItemSearchOption> results=new DefaultListModel<>();
     private final JList<ItemSearchOption> items=new JList<>(results);
     private final JButton add=new JButton("Add selected products");
+    private final JButton browseButton=new JButton("Hide list");
+    private final JPanel matchesPanel=new JPanel(new BorderLayout(0,6));
     private final JLabel status=new JLabel();
     private final Map<Long,CustomItemOption> catalog=new LinkedHashMap<>();
     private final Lookup lookup;
@@ -29,21 +42,48 @@ final class OrderProductSearch extends JPanel {
     private int generation;
 
     OrderProductSearch(List<CustomItemOption> products,Lookup lookup,Add append){
-        super(new BorderLayout());
+        super(new BorderLayout(0,8));
+        setOpaque(false);
         this.lookup=lookup;
         this.append=append;
         for(var product:products)if(product.customItemId()!=null)catalog.put(product.customItemId(),product);
-        items.setVisibleRowCount(5);
+        items.setVisibleRowCount(4);
+        items.setFixedCellHeight(29);
+        items.setFont(new Font("Segoe UI",Font.PLAIN,15));
+        items.setBackground(DeckersPalette.surface());
+        items.setForeground(DeckersPalette.text());
+        items.setSelectionBackground(DeckersPalette.tilePressed(DeckersPalette.PURPLE));
+        items.setSelectionForeground(DeckersPalette.text());
         DeckersSwing.styleField(query);
-        var caption=new JLabel("Search by name, SKU or barcode · Scan or press Enter");
+        var caption=DeckersSwing.totalLabel("Custom items",true);
+        caption.setIcon(OrdersIcons.icon("file",DeckersPalette.PURPLE,23));
+        caption.setIconTextGap(10);
         caption.setLabelFor(query);
-        add(OrderWorkspaceLayout.stack(caption,query,new JScrollPane(items),add,status));
+        query.setToolTipText("Search by name, SKU or barcode");
+        query.getAccessibleContext().setAccessibleName(query.getToolTipText());
+        var top=new JPanel(new BorderLayout(16,0));top.setOpaque(false);
+        top.add(caption,BorderLayout.WEST);top.add(query);
+        DeckersSwing.styleUtilityButton(browseButton,DeckersPalette.PURPLE);
+        browseButton.addActionListener(e->showMatches(!matchesPanel.isVisible()));
+        top.add(browseButton,BorderLayout.EAST);
+        add(top,BorderLayout.NORTH);
+        var list=new JScrollPane(items);
+        list.setBorder(BorderFactory.createLineBorder(DeckersPalette.border()));
+        matchesPanel.setOpaque(false);
+        matchesPanel.add(list);
+        var actions=new JPanel(new BorderLayout(8,0));actions.setOpaque(false);
+        status.setForeground(DeckersPalette.muted());
+        DeckersSwing.styleUtilityButton(add,DeckersPalette.PURPLE);
+        actions.add(status);actions.add(add,BorderLayout.EAST);
+        matchesPanel.add(actions,BorderLayout.SOUTH);
+        add(matchesPanel);
         delay.setRepeats(false);
         query.getDocument().addDocumentListener(new DocumentListener(){
             public void insertUpdate(DocumentEvent e){changed();}
             public void removeUpdate(DocumentEvent e){changed();}
             public void changedUpdate(DocumentEvent e){changed();}
             private void changed(){
+                showMatches(true);
                 generation++;
                 delay.stop();
                 results.clear();
@@ -62,6 +102,12 @@ final class OrderProductSearch extends JPanel {
         browse();
     }
 
+    private void showMatches(boolean visible){
+        matchesPanel.setVisible(visible);
+        browseButton.setText(visible?"Hide list":"Browse");
+        revalidate();repaint();
+    }
+
     @Override public void addNotify(){
         super.addNotify();
         SwingUtilities.invokeLater(()->query.requestFocusInWindow());
@@ -76,13 +122,14 @@ final class OrderProductSearch extends JPanel {
         results.clear();
         for(var item:catalog.values())results.addElement(new ItemSearchOption(item.customItemId(),null,item.toString()));
         add.setEnabled(!results.isEmpty());
-        status.setText("Ctrl or Shift to select multiple products. Enter quantities below. Zero skips a size.");
+        status.setText("Double-click to add. Use Ctrl or Shift to select several products.");
     }
 
     private void search(boolean enter){
         delay.stop();
         String term=query.getText().strip();
         if(term.isEmpty())return;
+        showMatches(true);
         int request=++generation;
         status.setText("Searching…");
         add.setEnabled(false);
@@ -137,8 +184,9 @@ final class OrderProductSearch extends JPanel {
                 append.accept(item,option.customVariantId(),scan);
             }
             query.setText("");
-            status.setText("Check quantities below. Scan again to increase a quantity, or enter sizes for a product.");
+            showMatches(false);
         }catch(Exception e){
+            showMatches(true);
             status.setText(Objects.toString(e.getMessage(),"Could not add this item."));
             query.selectAll();
         }

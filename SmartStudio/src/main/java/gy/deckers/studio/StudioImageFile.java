@@ -8,7 +8,8 @@ import java.nio.file.*;
 
 /** Streams network files into bounded local memory; does not require remote size/attribute access. */
 final class StudioImageFile {
-    record Loaded(byte[] bytes,BufferedImage image,String name,int sourceWidth,int sourceHeight) {
+    record Loaded(byte[] bytes,BufferedImage image,String name,int sourceWidth,int sourceHeight,Path queuedSource) {
+        Loaded(byte[] bytes,BufferedImage image,String name,int width,int height){this(bytes,image,name,width,height,null);}
         Loaded(byte[] bytes,BufferedImage image,String name){this(bytes,image,name,image.getWidth(),image.getHeight());}
     }
     static final int PHOTO_MAX_BYTES=20*1024*1024;

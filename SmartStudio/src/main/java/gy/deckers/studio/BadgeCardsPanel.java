@@ -280,6 +280,14 @@ final class BadgeCardsPanel extends JPanel {
     }
 
     void clearFileHistory(){if(fileView!=null)fileView.clearRecent();}
+    void signedOut(){
+        clearFileHistory();
+        resetFields();
+        currentFile=null;currentFingerprint=null;
+        try{template=BadgeTemplate.builtin();}catch(IOException missing){template=new BadgeTemplate();}
+        changedTemplate();
+        message.setText("Choose a template.");
+    }
     void resetFields(){shell.closeRecords();submissions.clear();permitNumber=null;pendingPermit=null;recordFields.values().forEach(f->f.setText(""));photo=null;personalPhotos.clear();photoFrames.clear();if(template!=null)template.allElements().forEach(e->{e.personalPhoto=null;e.photoFraming=null;});generation++;preview.repaint();refresh.restart();}
     boolean discard(){
         if(!dirty)return true;
@@ -959,6 +967,11 @@ final class BadgeCardsPanel extends JPanel {
         personalPhotos.put(slot.photoId,slot.personalPhoto);photoFrames.put(slot.photoId,framed);
     }
     private void insertImageFile(){
+        int source=StudioPhotoPicker.source(this);
+        if(source==2){var files=StudioDocumentQueuePanel.pick(this,DocumentQueueFiles.Item::image,false);
+            if(!files.isEmpty())loadImageLayer(()->DocumentMedia.artwork(files,false).get(0));return;}
+        if(source==1){var photo=StudioPhotoPicker.queued(this);if(photo!=null)loadImageLayer(()->new StudioImageFile.Loaded(photo.bytes(),photo.image(),photo.name()));return;}
+        if(source!=0)return;
         JFileChooser file=chooser("PNG and JPEG images","png","jpg","jpeg");if(file.showOpenDialog(this)!=JFileChooser.APPROVE_OPTION)return;
         loadImageLayer(()->StudioImageFile.load(file.getSelectedFile().toPath()));
     }

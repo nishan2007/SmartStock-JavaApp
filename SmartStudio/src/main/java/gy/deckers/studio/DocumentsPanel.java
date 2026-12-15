@@ -72,6 +72,7 @@ final class DocumentsPanel extends JPanel implements WordCanvas.Host {
         actions.add(StudioRibbon.button("Open shared document",this::browse));
         actions.add(StudioRibbon.button("Recent documents",()->browse(true)));
         actions.add(StudioRibbon.button("Import Word file…",this::importWord));
+        actions.add(StudioRibbon.button("Document Queue…",this::chooseQueued));
         actions.add(StudioRibbon.button("Recover local draft",this::recover));
         welcome.add(actions);
         body.add(welcome,"start");body.add(scroll,"edit");add(body);
@@ -210,6 +211,7 @@ final class DocumentsPanel extends JPanel implements WordCanvas.Host {
         tool("File","Documents","Open shared",this::browse);
         tool("File","Documents","Recent",()->browse(true));
         tool("File","Documents","Import Word",this::importWord);
+        tool("File","Documents","Document Queue",this::chooseQueued);
         tool("File","Library","Save",()->save(false));
         tool("File","Library","Save As",()->save(true));
         tool("File","Library","History",this::history);
@@ -577,7 +579,14 @@ final class DocumentsPanel extends JPanel implements WordCanvas.Host {
         chooser.setAcceptAllFileFilterUsed(false);
         chooser.setFileFilter(new FileNameExtensionFilter("Word documents","doc","docx"));
         if(chooser.showOpenDialog(this)!=JFileChooser.APPROVE_OPTION)return;
-        Path file=chooser.getSelectedFile().toPath();
+        openWordCopy(chooser.getSelectedFile().toPath());
+    }
+    private void chooseQueued(){
+        var files=StudioDocumentQueuePanel.pick(this,DocumentQueueFiles.Item::word,false);
+        if(!files.isEmpty())importQueued(files.get(0).path());
+    }
+    void importQueued(Path file){if(discard())openWordCopy(file);}
+    private void openWordCopy(Path file){
         String name=file.getFileName().toString();
         if(!name.matches("(?i).+\\.docx?")){error(new IOException("Choose a DOC or DOCX file."));return;}
         if(!confirm("Import a copy","Word layout and review features can change during conversion.\nKeep the original and review the preview before printing."))return;

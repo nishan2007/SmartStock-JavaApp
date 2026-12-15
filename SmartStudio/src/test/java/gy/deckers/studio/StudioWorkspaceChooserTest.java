@@ -20,7 +20,15 @@ class StudioWorkspaceChooserTest {
     }
     if(screen==1366&&scale==1){var image=new java.awt.image.BufferedImage(chooser.getWidth(),chooser.getHeight(),1);var g=image.createGraphics();chooser.printAll(g);g.dispose();javax.imageio.ImageIO.write(image,"png",java.nio.file.Path.of("target/workspace-chooser-redesign.png").toFile());}
    }
-   var cards=(Container)((Container)chooser.getComponent(0)).getComponent(1);for(Component item:cards.getComponents())((JButton)item).doClick();assertEquals(java.util.List.of(StudioWorkspaceChooser.NAMES),opened);
+   var cards=(Container)((Container)chooser.getComponent(0)).getComponent(1);for(Component item:cards.getComponents()){
+    JButton button=(JButton)item;
+    if(button.getText().equals("Picture Print")){
+      assertFalse(button.isEnabled());assertTrue(button.getToolTipText().contains("Coming soon"));
+    }
+    button.doClick();
+   }
+   assertTrue(opened.contains("Document Queue"));
+   assertEquals(java.util.Arrays.stream(StudioWorkspaceChooser.NAMES).filter(n->!n.equals("Picture Print")).toList(),opened);
   }catch(Exception e){throw new RuntimeException(e);}});
  }
  private static void layout(Container c){c.doLayout();for(Component child:c.getComponents())if(child instanceof Container n)layout(n);}

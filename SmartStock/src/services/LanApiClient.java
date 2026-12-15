@@ -890,24 +890,32 @@ public final class LanApiClient {
         }
         @Override public String toString(){return productId+" · "+name+" · "+formatLabel();}
     }
+    public record AdBatch(List<AdReviewItem> drafts,boolean waiting) {}
+    public static AdBatch adBatch(String claim,boolean release) throws Exception {
+        JsonObject request=new JsonObject();
+        request.addProperty("action",release?"releaseBatch":"batch");
+        request.addProperty("reviewClaim",claim);
+        return GSON.fromJson(post("/v1/products/ad-draft",request,true,true),AdBatch.class);
+    }
     public static List<AdReviewItem> adReviewQueue(String decision) throws Exception {
         JsonObject request=new JsonObject();request.addProperty("action","list");request.addProperty("decision",decision);
         AdReviewItem[] rows=GSON.fromJson(post("/v1/products/ad-draft",request,true,true).getAsJsonArray("drafts"),AdReviewItem[].class);
         return rows==null?List.of():List.of(rows);
     }
     public static AdDraft adDraft(long productId,String kind,String action,long revision,byte[] png) throws Exception {
-        return adDraft(productId,kind,action,revision,png,null);
+        return adDraft(productId,kind,action,revision,png,null,null);
     }
-    public static AdDraft adDraft(long productId,String kind,String action,long revision,byte[] png,String rejectionReason) throws Exception {
+    public static AdDraft adDraft(long productId,String kind,String action,long revision,byte[] png,String rejectionReason,String claim) throws Exception {
         JsonObject request=new JsonObject();request.addProperty("productId",productId);
         request.addProperty("kind",kind);request.addProperty("action",action);request.addProperty("revision",revision);
         if(png!=null)request.addProperty("bytesBase64",java.util.Base64.getEncoder().encodeToString(png));
         if(rejectionReason!=null)request.addProperty("rejectionReason",rejectionReason);
+        if(claim!=null)request.addProperty("reviewClaim",claim);
         return GSON.fromJson(post("/v1/products/ad-draft",request,true,true),AdDraft.class);
     }
-    public static void approveSharedAdDraft(long productId,String kind,long revision) throws Exception {
+    public static void approveSharedAdDraft(long productId,String kind,long revision,String claim) throws Exception {
         JsonObject request=new JsonObject();request.addProperty("productId",productId);
-        request.addProperty("kind",kind);request.addProperty("draftRevision",revision);
+        request.addProperty("kind",kind);request.addProperty("draftRevision",revision);request.addProperty("reviewClaim",claim);
         post("/v1/products/image-coverage-assign",request,true,true);
     }
 
@@ -1916,6 +1924,7 @@ public final class LanApiClient {
     }
 
     public static JsonObject studioPhotoQueue(JsonObject request)throws Exception{return post("/v1/studio/photo-queue",request,true,true);}
+    public static JsonObject studioDocumentQueue(JsonObject request)throws Exception{return post(StudioDocumentQueue.PATH,request,true,true);}
 
     public static JsonObject studioBranding() throws Exception {
         return post("/v1/studio/branding", new JsonObject(), true, RemoteAdminPolicy.isRemoteAdminClient());

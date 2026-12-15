@@ -35,6 +35,10 @@ public final class StorefrontWebServer implements AutoCloseable {
     }
     private synchronized boolean allow(String key){long now=System.currentTimeMillis();attempts.entrySet().removeIf(e->e.getValue()[0]<now);if(attempts.size()>4096)return false;long[] a=attempts.computeIfAbsent(key,k->new long[]{now+600000,0});return ++a[1]<=40;}
     static boolean browseOnlyAllows(String route){return "catalog".equals(route);}
+    static boolean accountRoute(String route){
+        return Set.of("account","auth/session","auth/activate","auth/verify","auth/recover","auth/reset",
+            "auth/login","auth/logout","auth/password","auth/profile","auth/profile-confirm").contains(route);
+    }
     static void markBrowseOnly(JsonObject publicCatalog){
         publicCatalog.addProperty("browseOnly",true);
         if(publicCatalog.has("settings")&&publicCatalog.get("settings").isJsonObject())
@@ -121,7 +125,7 @@ public final class StorefrontWebServer implements AutoCloseable {
             }
             if(path.equals("/shop/health")){
                 Map<String,Long> snapshots=new HashMap<>();try(Connection c=DB.getConnection()){for(var e:rows(c,"SELECT location_id,captured_at FROM storefront.snapshots")){var s=e.getAsJsonObject();snapshots.put(text(s,"location_id"),Instant.parse(text(s,"captured_at")).toEpochMilli());}}
-                send(x,200,Map.of("ok",true,"version",1,"customerAuthVersion",2,"instanceId",config.instanceId(),"locationId",DatabaseConfig.load().locationId(),"snapshots",snapshots));return;
+                send(x,200,Map.of("ok",true,"version",1,"customerAuthVersion",2,"customerDashboard",config.accountsEnabled(),"instanceId",config.instanceId(),"locationId",DatabaseConfig.load().locationId(),"snapshots",snapshots));return;
             }
             if(path.equals("/shop/api/v1/custom-order-private")){
                 privateOrderApi(x);return;
@@ -131,9 +135,19 @@ public final class StorefrontWebServer implements AutoCloseable {
                 if(!config.origin().equals(x.getRequestHeaders().getFirst("Origin"))||!"same-origin".equals(x.getRequestHeaders().getFirst("X-Storefront-Request"))){send(x,403,Map.of("message","Refresh the website before continuing."));return;}
                 byte[] bytes=x.getRequestBody().readNBytes(8*1024*1024+1);if(bytes.length>8*1024*1024){send(x,413,Map.of("message","Request too large."));return;}
                 JsonObject body=JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();String route=path.substring("/shop/api/v1/".length());
-                if(config.browseOnly()&&!browseOnlyAllows(route)){send(x,503,Map.of("message","Online accounts and requests are not available yet. Contact your Deckers store."));return;}
+                if(config.browseOnly()&&!browseOnlyAllows(route)&&!(config.accountsEnabled()&&accountRoute(route))){send(x,503,Map.of("message","Online accounts and requests are not available yet. Contact your Deckers store."));return;}
                 if(route.startsWith("auth/")){auth(x,route.substring(5),body);return;}
                 int location=integer(body,"storeId");
+                if(route.equals("account")&&body.has("_dashboard")){
+                    if(location!=DatabaseConfig.load().locationId())throw new IllegalArgumentException("Check the account store.");
+                    var identity=session(x,true);
+                    try(Connection c=DB.getConnection()){
+                        c.setAutoCommit(false);
+                        try{send(x,200,CustomerDashboard.read(c,location,identity,integer(body,"beforeReceipt")));}
+                        finally{c.rollback();}
+                    }
+                    return;
+                }
                 try(Connection c=DB.getConnection()){
                     JsonObject s=body.has("_snapshot")?body.getAsJsonObject("_snapshot"):cached(c,location);
                     if(integer(s,"locationId")!=location)throw new IllegalArgumentException("Store selection does not match the catalog.");
@@ -302,13 +316,30 @@ public final class StorefrontWebServer implements AutoCloseable {
     }
     private void auth(HttpExchange x,String route,JsonObject body)throws Exception{
         var authentication=new CustomerWebAuth(config);
-        if(route.equals("session")){JsonObject s=session(x,false);send(x,200,Map.of("csrf",text(s,"csrf"),"email",text(s,"email"),"id",text(s,"id"),"issuedAt",s.get("issuedAt").getAsLong()));return;}
+        if(route.equals("session")){
+            boolean upload=body.has("_upload");
+            JsonObject s=session(x,upload);
+            var details=new JsonObject();
+            for(String key:List.of("csrf","email","id","issuedAt"))
+                if(s.has(key))details.add(key,s.get(key));
+            if(upload)for(String key:List.of("identityKey","identityRevision","expires","name","phone","displayName","contactPhone","contactEmail"))
+                if(s.has(key))details.add(key,s.get(key));
+            send(x,200,details);return;
+        }
         if(route.equals("logout")){JsonObject s=session(x,true);authentication.logout(s);cookie(x,"",0);send(x,200,Map.of("ok",true));return;}
         String ip=Objects.toString(x.getRequestHeaders().getFirst("X-Real-IP"),"gateway");
         if(!allow("customer-auth-ip:"+ip)){send(x,429,Map.of("message","Too many attempts. Try again in ten minutes."));return;}
+        if(Set.of("profile","profile-confirm","password").contains(route)){
+            var changed=authentication.manage(route,session(x,true),body,ip);
+            if(route.equals("password")){
+                cookie(x,StorefrontSession.seal(changed,config.sessionKey()),3600);
+                send(x,200,Map.of("csrf",text(changed,"csrf"),"email",text(changed,"email"),"id",text(changed,"id"),"issuedAt",changed.get("issuedAt").getAsLong()));
+            }else send(x,200,changed);
+            return;
+        }
         JsonObject result=authentication.execute(route,body,ip);
         if(result.has("message")){send(x,200,result);return;}
-        int location=integer(body,"storeId");
+        int location=config.browseOnly()?DatabaseConfig.load().locationId():integer(body,"storeId");
         try(Connection c=DB.getConnection()){
             cached(c,location);c.setAutoCommit(false);
             try{StorefrontRuntime.requirePrimary();CustomerWebEnrollment.enroll(c,location,result,DatabaseConfig.load().locationId());StorefrontRuntime.requirePrimary();c.commit();}

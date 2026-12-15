@@ -8,7 +8,7 @@ class OrdersAddonInstructionsTest {
   @Test void itemDescriptionsShowWorkTypeAndOnlyTheirOwnAddOns() {
     JsonObject data = fixture();
     JsonObject shirt = data.getAsJsonArray("lines").get(0).getAsJsonObject();
-    assertEquals("Customer shirt\nEMB · Small chest · Left chest: Deckers logo in white",
+    assertEquals("Customer shirt\nFold individually\nEMB · Small chest · Left chest: Deckers logo in white",
         OrdersDetailWorkspace.itemDescription(data, shirt));
     JsonObject polo = data.getAsJsonArray("lines").get(2).getAsJsonObject();
     assertEquals("Polo\nVINYL · A4 · Back: STAFF", OrdersDetailWorkspace.itemDescription(data, polo));

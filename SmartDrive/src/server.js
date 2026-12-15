@@ -3,6 +3,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { FileUnavailable } from './files.js';
+import { servePeer } from './cross-store.js';
 import { timingSafeEqual } from 'node:crypto';
 import { backupOverview } from './management-overview.js';
 
@@ -15,7 +16,7 @@ const assets = new Map([
 ]);
 
 export function driveServer({ library, employeeSession, auth, branding = { displayName: 'SmartDrive' }, status, backups, selections, audit, scannerControl,
-    workstations, publicOrigin, studioBridge, scannerCredentialControl, scannerEnrollmentControl, settings, tls, originPeer }) {
+    workstations, publicOrigin, studioBridge, scannerCredentialControl, scannerEnrollmentControl, settings, tls, originPeer, syncExports, storeNames = {} }) {
     if (tls && typeof originPeer !== 'function') throw new Error('HTTPS origin requires explicit peer authorization.');
     if (studioBridge && (!/^[a-f0-9]{64}$/u.test(studioBridge.token) ||
         !/^[A-Za-z][A-Za-z0-9-]{0,14}$/u.test(studioBridge.server) ||
@@ -30,9 +31,26 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
             response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
             response.end(JSON.stringify(body));
         };
+        async function sendFile(file, download = false) {
+            try {
+                if (download) response.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" +
+                    encodeURIComponent(file.name).replace(/'/gu, '%27'));
+                response.writeHead(200, {
+                    'Content-Type': file.contentType, 'Content-Length': file.size,
+                    'Content-Security-Policy': "sandbox; default-src 'none'"
+                });
+                if (file.bytes) response.end(file.bytes);
+                else await pipeline(file.handle.createReadStream({ autoClose: false }), response);
+            } finally { await file.handle.close(); }
+        }
         try {
             if (originPeer && !originPeer(request.socket.remoteAddress)) return json(403, { error: 'Origin client unavailable.' });
             const url = new URL(request.url, 'http://localhost');
+            if (url.pathname.startsWith('/internal/cross-store/')) {
+                const file = await servePeer(library, syncExports, request, url, json);
+                if (file) await sendFile(file, true);
+                return;
+            }
             if (['/internal/studio/catalog', '/internal/studio/template'].includes(url.pathname)) {
                 const token = request.headers['x-smartdrive-service'];
                 if (!studioBridge || typeof token !== 'string' || !/^[a-f0-9]{64}$/u.test(token) ||
@@ -113,7 +131,7 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
             const scannerCredentialWrite = ['/api/management/scanner-disable', '/api/management/scanner-enable', '/api/management/scanner-rotate'].includes(route);
             const backupWrite = scannerCredentialWrite || workstationWrite || ['/api/management/retry', '/api/management/restore', '/api/management/select',
                 '/api/management/scanner-processing', '/api/management/scanner-enroll'].includes(route);
-            if (!['/api/stores', '/api/files', '/api/template', '/api/preview', '/api/session', '/api/management/status',
+            if (!['/api/stores', '/api/files', '/api/template', '/api/preview', '/api/download', '/api/session', '/api/management/status',
                 '/api/management/versions', '/api/management/selections', '/api/management/activity',
                 '/api/management/scanners', '/api/management/workstations', '/api/management/settings'].includes(route) && !backupWrite) {
                 return json(404, { error: 'Not found.' });
@@ -266,22 +284,13 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
                 if (!status) return json(503, { error: 'Management status is unavailable.' });
                 return json(200, { ...await status(identity), backups: await backupOverview(identity, backups, selections) });
             }
-            if (route === '/api/stores') return json(200, library.stores(identity));
+            if (route === '/api/stores') return json(200, library.stores(identity).map(item =>
+                storeNames[item.store] ? { ...item, name: storeNames[item.store] } : item));
             const id = url.searchParams.get('id');
             if (route === '/api/files') return json(200, await library.list(identity, id));
 
-            const preview = await library.preview(identity, id);
-            try {
-                response.writeHead(200, {
-                    'Content-Type': preview.contentType,
-                    'Content-Length': preview.size,
-                    'Content-Security-Policy': "sandbox; default-src 'none'"
-                });
-                if (preview.bytes) response.end(preview.bytes);
-                else await pipeline(preview.handle.createReadStream({ autoClose: false }), response);
-            } finally {
-                await preview.handle.close();
-            }
+            const download = route === '/api/download';
+            await sendFile(await library.preview(identity, id, download && 'mirror'), download);
         } catch (error) {
             if (response.headersSent) return response.destroy();
             if (error instanceof FileUnavailable || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) {

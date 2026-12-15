@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { smartStockEmployees } from './employee-session.js';
 import { resolveBranding } from './branding.js';
 import { fileLibrary } from './files.js';
+import { crossStore } from './cross-store.js';
 import { driveServer } from './server.js';
 import { scanIntake } from './scans.js';
 import { windowsScanOperations } from './windows-scans.js';
@@ -49,7 +50,8 @@ const officePreview = config.office ? officePreviews({
     minimumFreeBytes: config.minimumFreeBytes,
     convert: windowsOffice(config.office.converter)
 }) : undefined;
-const library = fileLibrary({ storeRoots: config.storeRoots, fileIdKey: Buffer.from(key, 'hex'), officePreview, sharedFolders, migrationRecords });
+const sync = await crossStore(config, process.env.SMARTDRIVE_SYNC_JSON);
+const library = fileLibrary({ storeRoots: config.storeRoots, fileIdKey: Buffer.from(key, 'hex'), officePreview, sharedFolders, migrationRecords, mirrors: sync.mirrors });
 const employees = smartStockEmployees(config);
 const branding = resolveBranding(config);
 const origin = Object.hasOwn(config, 'originTls') ? await loadOriginTls(config.originTls, config.storeRoots) : { host: '127.0.0.1' };
@@ -119,11 +121,15 @@ if (config.oneDrive) {
     }, 60000);
 }
 driveServer({ library, employeeSession: employees.session, auth: employees.auth, branding, status, backups, selections, audit, scannerControl, scannerCredentialControl, scannerEnrollmentControl,
-    tls: origin.tls, originPeer: origin.originPeer,
+    tls: origin.tls, originPeer: origin.originPeer, syncExports: sync.exports, storeNames: config.storeNames,
     settings: identity => effectiveSettings(config, identity),
     studioBridge: process.env.SMARTDRIVE_STUDIO_BRIDGE_TOKEN ? {
         token: process.env.SMARTDRIVE_STUDIO_BRIDGE_TOKEN, server: config.serverName, share: branding.shareName
     } : undefined,
     workstations, publicOrigin: config.publicOrigin }).listen(port, origin.host, () => {
     process.stdout.write(`SmartDrive listening on ${origin.host}:${port} (${origin.tls ? 'HTTPS' : 'local HTTP'})\n`);
+    if (Object.keys(sync.mirrors).length) {
+        void sync.sync();
+        setInterval(sync.sync, 300000);
+    }
 });

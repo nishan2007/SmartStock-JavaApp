@@ -802,6 +802,8 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
   static String itemDescription(JsonObject data, JsonObject line) {
     StringBuilder result = new StringBuilder(text(line, "item_name"));
     if (!text(line, "variant_name").isBlank()) result.append(" / ").append(text(line, "variant_name"));
+    String notes = text(line, "order_instructions");
+    if (!notes.isBlank()) result.append('\n').append(notes);
     String id = text(line, "custom_order_line_id");
     if (!id.isBlank()) for (JsonElement element : array(data, "addons")) {
       JsonObject addon = element.getAsJsonObject();

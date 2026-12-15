@@ -13,6 +13,10 @@ import static services.StorefrontService.*;
 /** Public listener and store-to-store snapshots/order handoff share the installed service lifetime. */
 public final class StorefrontRuntime implements AutoCloseable {
     private static volatile StorefrontRuntime active;
+    static StorefrontConfig uploadConfig(){
+        var runtime=active;
+        return runtime!=null&&runtime.running&&runtime.config.uploadsEnabled()?runtime.config:null;
+    }
     private volatile long lastSuccess;
     private volatile long lastAttempt;
     private volatile String lastError="";

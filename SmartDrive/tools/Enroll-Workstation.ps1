@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$PublicOrigin,
     [ValidatePattern('^[D-Z]$')][string]$DriveLetter,
+    [Security.SecureString]$EnrollmentCode,
     [switch]$ReplaceCredential
 )
 $ErrorActionPreference = 'Stop'
@@ -10,11 +11,11 @@ if (-not [uri]::TryCreate($PublicOrigin,[UriKind]::Absolute,[ref]$origin) -or
     $origin.Scheme -ne 'https' -or $origin.UserInfo -or $origin.AbsolutePath -ne '/' -or $origin.Query -or $origin.Fragment) {
     throw 'Supply the DeckersDrive HTTPS origin.'
 }
-$secret = Read-Host 'One-time workstation setup code' -AsSecureString
+$secret = if ($EnrollmentCode) { $EnrollmentCode } else { Read-Host 'One-time workstation setup code' -AsSecureString }
 $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
 try {
     $code = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-    $result = Invoke-RestMethod -Method Post -Uri ($origin.GetLeftPart([UriPartial]::Authority) + '/employees/drive/api/enroll') -Headers @{Origin=$origin.GetLeftPart([UriPartial]::Authority)} -ContentType 'application/json' -Body (@{code=$code} | ConvertTo-Json) -TimeoutSec 30
+    $result = Invoke-RestMethod -Method Post -Uri ($origin.GetLeftPart([UriPartial]::Authority) + '/employees/drive/api/enroll') -Headers @{Origin=$origin.GetLeftPart([UriPartial]::Authority)} -ContentType 'application/json' -Body (@{code=$code} | ConvertTo-Json) -TimeoutSec 30 -MaximumRedirection 0
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
     $code = $null

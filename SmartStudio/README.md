@@ -9,6 +9,15 @@ Publish it only to the Studio update feed; keep the public first-install selecti
 pointed at a full installer. Validate by applying it to an isolated copy of the
 previous release and launching that updated copy before publication.
 
+## Document Queue
+
+Open **Document Queue** on a paired workstation to receive customer uploads at
+that store. **Guest QR** displays a rotating link. Select multiple images and
+use **Send to workspace → Large Format Printing** to create individual banner
+layers. Save the project or archive the originals before they expire. See
+[the staff workflow and rollout guide](../SmartStock/docs/document-queue.md)
+for storage, scanning, permissions and the 14-day retention rule.
+
 ## Documents
 
 Sign in and choose **Documents** to create a letter, import a Word file, or

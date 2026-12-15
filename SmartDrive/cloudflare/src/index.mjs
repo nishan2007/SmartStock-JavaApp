@@ -1,7 +1,7 @@
 const prefix = '/employees/drive';
 const reads = new Set([
     '/', '/app.js', '/navigation.js', '/app.css', '/storage-icon.png', '/api/branding', '/api/session', '/api/stores',
-    '/api/files', '/api/template', '/api/preview', '/api/management/status', '/api/management/versions',
+    '/api/files', '/api/template', '/api/preview', '/api/download', '/api/management/status', '/api/management/versions',
     '/api/management/selections', '/api/management/activity', '/api/management/scanners', '/api/management/workstations', '/api/management/settings'
 ]);
 const writes = new Set([

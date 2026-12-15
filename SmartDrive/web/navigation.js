@@ -5,7 +5,7 @@ export async function resumeBrowsing(saved, api) {
     const stores = await api('stores');
     const root = stores.find(store => store.id === saved.folders[0]?.id);
     if (!root) return null;
-    const folders = [{ ...root, name: (root.manage === false ? 'Shared from store ' : 'Store ') + root.store, folder: true }];
+    const folders = [{ ...root, name: root.name || (root.mirror ? 'Store ' : root.manage === false ? 'Shared from store ' : 'Store ') + root.store, folder: true }];
     for (const previous of saved.folders.slice(1)) {
         const entries = await api('files?id=' + encodeURIComponent(folders.at(-1).id));
         const folder = entries.find(entry => entry.id === previous?.id && entry.folder === true);

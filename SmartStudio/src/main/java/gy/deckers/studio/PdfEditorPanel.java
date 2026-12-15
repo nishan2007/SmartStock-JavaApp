@@ -57,6 +57,10 @@ public final class PdfEditorPanel extends JPanel {
     toolbar.setLayout(new FlowLayout(FlowLayout.LEFT));
     toolbar.add(button("Open…", () -> chooseImport(true)));
     toolbar.add(button("Add Files…", () -> chooseImport(false)));
+    toolbar.add(button("Document Queue…", () -> {
+      var selected=StudioDocumentQueuePanel.pick(this,DocumentQueueFiles.Item::pdf,true);
+      if(!selected.isEmpty())importFiles(selected.stream().map(DocumentQueueFiles.Local::path).toList(),!canInsertArtwork());
+    }));
     undo =
         button(
             "Undo",
@@ -565,7 +569,7 @@ public final class PdfEditorPanel extends JPanel {
 
   private record Input(Path file, String password, boolean signed) {}
 
-  private void importFiles(List<Path> files, boolean replace) {
+  void importFiles(List<Path> files, boolean replace) {
     if (files.isEmpty() || (replace && !discard())) return;
     DefaultListModel<Path> order = new DefaultListModel<>();
     files.forEach(order::addElement);

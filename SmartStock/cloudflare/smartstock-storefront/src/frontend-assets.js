@@ -3,6 +3,7 @@ export function withFrontendAssets(gateway,scriptPath){
  if(!/^\/shop\/assets\/index-[\w-]+\.js$/.test(scriptPath))throw new Error('Invalid frontend script path');
  return {async fetch(request,env,ctx){
   const url=new URL(request.url),read=request.method==='GET'||request.method==='HEAD';
+  if(url.hostname==='upload.deckers.gy')return gateway.fetch(request,env,ctx);
   if(read&&(url.pathname.startsWith('/shop/assets/')||url.pathname.startsWith('/shop/fonts/')||/^\/shop\/shirt-[^/]+\.png$/.test(url.pathname))){
    const asset=await env.FRONTEND_ASSETS.fetch(request);if(asset.status!==404)return asset;
   }

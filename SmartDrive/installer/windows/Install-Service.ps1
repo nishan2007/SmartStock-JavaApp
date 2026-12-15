@@ -16,6 +16,9 @@ if (Get-Service SmartDrive -ErrorAction SilentlyContinue) {
 $ConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path
 $NodePath = (Resolve-Path -LiteralPath $NodePath).Path
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+if (($config.crossStore.publish -or $config.crossStore.peers) -and !$env:SMARTDRIVE_SYNC_JSON) {
+    throw 'Supply server-only SMARTDRIVE_SYNC_JSON before installing cross-store sync.'
+}
 foreach ($path in @($InstallRoot, $StateRoot, $NodePath, $ConfigPath)) {
     if ($path -notmatch '^[A-Za-z]:\\' -or $path -match '["\r\n]') { throw 'Use absolute local paths.' }
 }
@@ -107,6 +110,9 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install SmartDrive service with Local
     }
     if ($env:SMARTDRIVE_STUDIO_BRIDGE_TOKEN) {
         $environment.SMARTDRIVE_STUDIO_BRIDGE_TOKEN = $env:SMARTDRIVE_STUDIO_BRIDGE_TOKEN
+    }
+    if ($config.crossStore -and $env:SMARTDRIVE_SYNC_JSON) {
+        $environment.SMARTDRIVE_SYNC_JSON = $env:SMARTDRIVE_SYNC_JSON
     }
     $installedConfig = Join-Path $StateRoot 'installation.json'
     Copy-Item -LiteralPath $ConfigPath -Destination $installedConfig

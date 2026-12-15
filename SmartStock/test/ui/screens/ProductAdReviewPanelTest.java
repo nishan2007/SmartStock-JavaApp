@@ -22,9 +22,11 @@ class ProductAdReviewPanelTest {
             for(String kind:List.of("ad_square","ad_portrait","ad_story","ad_landscape"))rows.add(new LanApiClient.AdReviewItem(1,"Test product",kind,"pending",7));
         }
         public synchronized List<LanApiClient.AdReviewItem> list(String decision){return rows.stream().filter(x->x.decision().equals(decision)).toList();}
-        public LanApiClient.AdDraft load(LanApiClient.AdReviewItem item){return new LanApiClient.AdDraft(item.decision(),stale?item.revision()+1:item.revision(),png);}
+        public LanApiClient.AdDraft load(LanApiClient.AdReviewItem item,String claim){return new LanApiClient.AdDraft(item.decision(),stale?item.revision()+1:item.revision(),png);}
+        public LanApiClient.AdBatch batch(String claim){return new LanApiClient.AdBatch(list("pending"),false);}
+        public void release(String claim) {}
         public byte[] photo(LanApiClient.AdReviewItem item,String kind) {if(photoUnavailable)throw new IllegalStateException("Unavailable");return Base64.getDecoder().decode(png);}
-        public synchronized void decide(LanApiClient.AdReviewItem item,boolean approve,String reason) {
+        public synchronized void decide(LanApiClient.AdReviewItem item,boolean approve,String reason,String claim) {
             if(fail)throw new IllegalStateException("Connection lost");
             if(!approve)assertEquals("Fix the product text",reason);assertEquals(7,item.revision());decisions.add(item.kind()+":"+approve);rows.remove(item);
         }
@@ -44,6 +46,51 @@ class ProductAdReviewPanelTest {
         assertTrue(SwingUtilities.notifyAction(action,key,new KeyEvent(component,KeyEvent.KEY_PRESSED,
                 0,KeyEvent.CTRL_DOWN_MASK,keyCode,KeyEvent.CHAR_UNDEFINED),component,KeyEvent.CTRL_DOWN_MASK));
     }
+    @Test void topUpAppendsReleasedProductsAndUsesOneClaimUntilLeavingPending() throws Exception {
+        var owner=new AtomicReference<String>();
+        var released=new AtomicReference<String>();
+        var fake=new Fake(){
+            @Override public synchronized LanApiClient.AdBatch batch(String claim){
+                owner.compareAndSet(null,claim);
+                assertEquals(owner.get(),claim);
+                if(decisions.size()==1)rows.add(0,new LanApiClient.AdReviewItem(1,"Earlier","ad_square","pending",7));
+                return super.batch(claim);
+            }
+            @Override public void release(String claim){released.set(claim);}
+            @Override public synchronized void decide(LanApiClient.AdReviewItem item,boolean approve,String reason,String claim){
+                assertEquals(owner.get(),claim);
+                super.decide(item,approve,reason,claim);
+            }
+        };
+        fake.rows.clear();
+        for(long id=51;id<=61;id++)fake.rows.add(new LanApiClient.AdReviewItem(id,"Test","ad_square","pending",7));
+        var panel=panel(fake);
+        await(()->panel.approve.isEnabled());
+        SwingUtilities.invokeAndWait(()->panel.approve.doClick());
+        await(()->panel.approve.isEnabled()&&panel.list.getSelectedValue().productId()==52);
+        SwingUtilities.invokeAndWait(()->{
+            assertEquals(1,panel.model.lastElement().productId());
+            assertEquals("11 products · 11 ads",panel.count.getText());
+            panel.filter.setSelectedIndex(1);
+        });
+        await(()->!panel.isWorking()&&panel.model.isEmpty());
+        assertNotNull(owner.get());assertEquals(owner.get(),released.get());
+    }
+
+    @Test void waitingForAnotherReviewerIsDifferentFromAnEmptyQueue() throws Exception {
+        var fake=new Fake(){
+            @Override public LanApiClient.AdBatch batch(String claim){return new LanApiClient.AdBatch(List.of(),true);}
+        };
+        var panel=panel(fake);
+        await(()->panel.status.getText().contains("Waiting for an available ad"));
+        SwingUtilities.invokeAndWait(()->{
+            assertFalse(panel.approve.isEnabled());
+            assertFalse(panel.reject.isEnabled());
+            panel.filter.setSelectedIndex(2);
+        });
+        await(()->!panel.isWorking());
+    }
+
     @Test void approveAndRejectAdvanceAcrossEveryFormatUntilTheQueueIsEmpty() throws Exception {
         var fake=new Fake();var panel=panel(fake);
         for(String kind:List.of("ad_square","ad_portrait","ad_story","ad_landscape")) {
