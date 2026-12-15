@@ -84,6 +84,7 @@ public final class LanApiServer implements AutoCloseable {
     private final QuotationExpiry quotationExpiry = new QuotationExpiry();
     private final StudioImageGeneration studioImageGeneration = new StudioImageGeneration();
     private final StudioDocumentService documentService = new StudioDocumentService();
+    private RemoteAdminConnection remoteConnection;
     private volatile HealthReadiness cachedHealthReadiness;
     private final Map<String,String> webCommands=new LinkedHashMap<>();
 
@@ -108,6 +109,7 @@ public final class LanApiServer implements AutoCloseable {
         api.installRoutes();
         https.start();
         api.startStoreKeyRelayListener();
+        api.remoteConnection = RemoteAdminConnection.start(api);
         if(DatabaseConfig.load().mode()==DatabaseMode.SERVER)LoyaltyWorker.start();
         WebRuntimeMetrics.started("lan");
         api.customOrderMediaMaintenance.start();
@@ -186,6 +188,62 @@ public final class LanApiServer implements AutoCloseable {
 
     public String certificateFingerprint() {
         return tlsIdentity.fingerprint();
+    }
+
+    private static boolean remoteGateway(HttpExchange exchange) {
+        return exchange instanceof RemoteAdminExchange || Boolean.getBoolean("smartstock.remote.gateway");
+    }
+
+    // Deliberately independent of the register route table. A new LAN handler is private by default.
+    void remoteRequest(RemoteAdminExchange request) throws IOException {
+        if (ServerRoleGuard.state() != ServerRoleGuard.State.PRIMARY) {
+            send(request, 503, failure("SERVER_NOT_PRIMARY", ServerRoleGuard.safeMessage(), true));
+            return;
+        }
+        String path = request.getRequestURI().getPath();
+        if ("/v1/health".equals(path)) {
+            List<String> proofs = tlsIdentity.pairingProofs();
+            send(request, 200, success(Map.of("status", "ok", "localSchemaReady", healthReadiness().ready(),
+                    "certificateFingerprint", tlsIdentity.fingerprint(), "pairingProof", proofs.get(0),
+                    "previousPairingProof", proofs.get(1))));
+            return;
+        }
+        Operation operation = switch (path) {
+            case "/v1/devices/enroll" -> this::enroll;
+            case "/v1/devices/claim" -> this::claim;
+            case "/v1/devices/metadata" -> this::updateDeviceMetadata;
+            case "/v1/devices/auto-launch" -> this::deviceAutoLaunch;
+            case "/v1/devices/rotate" -> this::rotate;
+            case "/v1/sessions/login" -> this::login;
+            case "/v1/sessions/wallet-login" -> this::walletLogin;
+            case "/v1/sessions/badge-status" -> this::badgeStatus;
+            case "/v1/sessions/refresh" -> this::refresh;
+            case "/v1/sessions/policy" -> this::sessionPolicy;
+            case "/v1/sessions/logout" -> this::logout;
+            case "/v1/sessions/stores" -> this::sessionStores;
+            case "/v1/sessions/switch-store" -> this::switchSessionStore;
+            case "/v1/remote/commands" -> this::remoteCommands;
+            case "/v1/session/permissions" -> this::permissions;
+            case "/v1/configuration/read" -> this::companyCustomizationRead;
+            case "/v1/cloud/update/latest" -> this::latestAppRelease;
+            case "/v1/cloud/update/sign" -> this::signAppRelease;
+            case "/v1/reports/options" -> this::reportOptions;
+            case "/v1/reports/load" -> this::loadReports;
+            case "/v1/reports/orders" -> this::orderReport;
+            case "/v1/reports/invoices" -> this::invoiceReport;
+            case "/v1/studio/branding" -> this::studioBranding;
+            case "/v1/studio/models/status" -> x -> studioModels(x, "status");
+            case "/v1/sync/status" -> this::syncStatus;
+            case "/v1/locations/list" -> this::locationList;
+            case "/v1/catalog/search" -> this::searchCatalog;
+            case "/v1/catalog/identifier" -> this::catalogIdentifier;
+            default -> null;
+        };
+        if (operation == null) {
+            send(request, 403, failure("REMOTE_OPERATION_DENIED", "Unavailable through Remote Admin.", false));
+            return;
+        }
+        handle(request, operation);
     }
 
     private void installRoutes() {
@@ -896,7 +954,7 @@ public final class LanApiServer implements AutoCloseable {
         String appVersion = optional(body, "appVersion", 100);
         String requestedMode = optional(body, "accessMode", 30);
         String accessMode = "DISPLAY".equals(requestedMode) ? "DISPLAY" : "REMOTE_ADMIN".equals(requestedMode) ? "REMOTE_ADMIN" : "CLIENT";
-        if (Boolean.getBoolean("smartstock.remote.gateway") && (!"REMOTE_ADMIN".equals(accessMode)
+        if (remoteGateway(context.exchange()) && (!"REMOTE_ADMIN".equals(accessMode)
                 || context.exchange().getRequestURI().getPath().startsWith("/v1/studio/"))) {
             throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "This gateway only enrolls Remote Admin devices.", false);
         }
@@ -1042,7 +1100,7 @@ public final class LanApiServer implements AutoCloseable {
         String pairingChallenge = required(body, "pairingChallenge", 256);
 
         if ("/v1/studio/devices/claim".equals(context.exchange().getRequestURI().getPath())) {
-            if (Boolean.getBoolean("smartstock.remote.gateway"))
+            if (remoteGateway(context.exchange()))
                 throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "Use the store server for Studio pairing.", false);
             try(Connection c=DB.getConnection()) {
                 c.setAutoCommit(false);
@@ -1077,7 +1135,7 @@ public final class LanApiServer implements AutoCloseable {
                         approved = rs.getBoolean(2);
                         blocked = rs.getBoolean(3);
                         registeredKey = rs.getString(4);
-                        if (Boolean.getBoolean("smartstock.remote.gateway") && !"REMOTE_ADMIN".equals(rs.getString("access_mode")))
+                        if (remoteGateway(context.exchange()) && !"REMOTE_ADMIN".equals(rs.getString("access_mode")))
                             throw new ApiException(403, "REMOTE_ADMIN_REQUIRED", "Use the store server to pair this device.", false);
                         challengeHash = rs.getString("api_pairing_challenge_hash");
                         challengeExpiresAt = rs.getTimestamp("api_pairing_challenge_expires_at");
@@ -7464,7 +7522,7 @@ public final class LanApiServer implements AutoCloseable {
         String token = bearer(exchange.getRequestHeaders(), "X-SmartStock-Device");
         if (token == null) throw new ApiException(401, "DEVICE_CREDENTIAL_REQUIRED", "This register is not paired.", false);
         String hash = LanSecurity.sha256(token);
-        boolean gateway = Boolean.getBoolean("smartstock.remote.gateway");
+        boolean gateway = remoteGateway(exchange);
         if (!gateway) {
             try (Connection c = DB.getConnection()) {
                 var studio = StudioDeviceEnrollmentService.authenticate(c, hash, exchange.getRequestURI().getPath());
@@ -8133,6 +8191,7 @@ public final class LanApiServer implements AutoCloseable {
 
     @Override
     public void close() {
+        if (remoteConnection != null) remoteConnection.close();
         documentService.close();
         customOrderMediaMaintenance.close();
         crossStoreOrderViews.close();

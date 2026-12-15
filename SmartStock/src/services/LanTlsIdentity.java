@@ -104,6 +104,21 @@ public final class LanTlsIdentity {
         return fingerprint;
     }
 
+    static String signRemoteChallenge(java.util.UUID nonce) throws Exception {
+        char[] password = SecureCredentialStore.read(PASSWORD_SECRET).toCharArray();
+        try (InputStream input = Files.newInputStream(KEYSTORE)) {
+            KeyStore store = KeyStore.getInstance("PKCS12");
+            store.load(input, password);
+            var signature = java.security.Signature.getInstance("SHA256withRSA");
+            signature.initSign((java.security.PrivateKey) store.getKey(ALIAS, password));
+            signature.update(("SmartStock Remote Admin v1\nremote.deckers.gy\n1\n" + nonce)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.Base64.getEncoder().encodeToString(signature.sign());
+        } finally {
+            java.util.Arrays.fill(password, '\0');
+        }
+    }
+
     /** DNS name embedded in the generated certificate and safe for HTTPS verification. */
     public static String tlsHostName() throws Exception {
         String hostname = InetAddress.getLocalHost().getHostName().replaceAll("[^A-Za-z0-9.-]", "");

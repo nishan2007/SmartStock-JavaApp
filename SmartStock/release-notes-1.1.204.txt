@@ -1,0 +1,8 @@
+SmartStock 1.1.204
+
+Update the active Windows store server first, then the desktops. The server update fixes Remote Admin store switching for both the normal SmartStock service and the standalone gateway.
+
+- Switch between assigned stores without changing the device's enrollment store. A denied switch keeps the current session active.
+- The gateway requires the primary store's local PostgreSQL database. Physical register actions and the receiving store's SmartStudio document queue remain unavailable to Remote Admin.
+- The primary at location 1 connects outbound to remote.deckers.gy. Choose Remote Admin, enter that hostname on HTTPS port 443 and enroll the device. An administrator must approve it in Device Management before sign-in.
+- The hosted gateway supports sign-in, store switching, reports, catalog lookup, status and update checks. Other management workflows still require a local connection.

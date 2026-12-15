@@ -1,6 +1,30 @@
 # Windows handoff for Remote Admin store switching
 
-**15 December 2026 · Integrated into Windows 1.1.203. Live rollout pending.**
+**15 December 2026 · Windows 1.1.204 · Server installation pending**
+
+The published 1.1.203 was built before the Mac merge. Install **1.1.204
+(101204)** on the active Windows server first. The hosted Remote Admin
+endpoint is **remote.deckers.gy** on HTTPS port **443**. Until the primary
+connects, its health check returns 503.
+
+### Hosted connection
+
+The production primary at location 1 opens an outbound WebSocket over TLS.
+The Worker verifies a new signed challenge against the approved server's
+public key in its protected `PRIMARY_SPKI` binding. A change of server key
+requires operator verification of the replacement key and binding update.
+Never upload a private key. The Worker holds pending requests in memory,
+and the server checks its primary role on every call. No inbound firewall
+change, separate Windows service or public register listener is needed.
+Set the service JVM option `-Dsmartstock.remote.disabled=true` to disable
+the connector on restart. Remove the Worker binding to disable new connections.
+
+The hosted route list covers device enrollment, employee sign-in, store
+switching, reports, catalog lookup, status and update checks. Local-only
+actions and routes outside that list stay unavailable. Run the tests in
+`cloudflare/smartstock-remote-admin/test` with the sibling update Worker's
+Wrangler dependencies installed. Validate the live endpoint after installing
+the server update, then use the Mac acceptance steps below.
 
 The Mac desktop was upgraded from 1.0.79 to the published 1.1.202
 (build 101202, Mac release 480). Its existing profile and background service
@@ -49,7 +73,7 @@ $pgBin = 'C:\Program Files\PostgreSQL\17\bin'
 mvn -q -f SmartStock/pom.xml "-Dsmartstock.test.remoteAdminPgBin=$pgBin" test
 if ($LASTEXITCODE -ne 0) { throw "SmartStock tests failed" }
 [xml]$report = Get-Content -Raw SmartStock/target/surefire-reports/TEST-services.RemoteAdminHttpsIntegrationTest.xml
-if ($report.testsuite.tests -ne 2 -or $report.testsuite.skipped -ne 0) { throw "Both HTTPS cases must run" }
+if ($report.testsuite.tests -ne 3 -or $report.testsuite.skipped -ne 0) { throw "All three HTTPS cases must run" }
 mvn -q -f SmartStock/pom.xml "-Djava.awt.headless=false" "-Dtest=RemoteAdminMenuTest" test
 if ($LASTEXITCODE -ne 0) { throw "Remote Admin menu test failed" }
 git diff --check
@@ -57,7 +81,7 @@ git diff --check
 
 Run `SmartStock/tools/security-check.sh` from Git Bash or WSL. Use JDK 17+
 and the actual PostgreSQL **binary directory** on the test workstation.
-The HTTPS report must show **two tests run, zero failed, zero errors and
+The HTTPS report must show **three tests run, zero failed, zero errors and
 zero skipped**. Without an opt-in setting, this suite is skipped.
 The test starts a temporary, password-protected PostgreSQL cluster on
 loopback and uses synthetic stores, a private test certificate and separate

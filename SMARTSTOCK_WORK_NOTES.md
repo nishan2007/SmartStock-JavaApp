@@ -2,13 +2,20 @@
 
 **15 December 2026** · [Windows handoff for Remote Admin](SmartStock/docs/windows-remote-admin-handoff.md)
 
-Branch `codex/v1-schema-baseline` · Windows 1.1.203 source integrated · Live rollout pending
+Branch `codex/v1-schema-baseline` · Windows 1.1.204 · Live server installation pending
 
 ## Purpose
 
 This file is the handoff log for SmartStock work performed across computers and Codex chats. Read it before starting work, update it after meaningful changes, and commit/push the branch before moving to another computer.
 
 Do not add credentials, tokens, pairing codes, private keys, database dumps, or production recovery evidence to this file.
+
+## 2026-12-15 · Remote Admin gateway
+
+Windows 1.1.203 was already published before the merge. Use 1.1.204 for
+the primary server and the matching SmartStudio client dependency. The Mac
+connects to `remote.deckers.gy` on 443 after the primary is updated. See
+the [Windows handoff](SmartStock/docs/windows-remote-admin-handoff.md).
 
 ## 2026-12-15 · Windows and Mac changes combined
 

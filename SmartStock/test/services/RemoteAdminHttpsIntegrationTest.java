@@ -37,14 +37,14 @@ class RemoteAdminHttpsIntegrationTest {
         return System.getProperty(PG_BIN) != null || System.getProperty(TEST_JDBC) != null;
     }
 
-    @ParameterizedTest(name = "Remote Admin over HTTPS, standalone = {0}")
-    @ValueSource(booleans = {true, false})
-    void gatewayPairingSessionsAndStoreBoundaries(boolean standalone, @TempDir Path folder) throws Exception {
+    @ParameterizedTest(name = "Remote Admin over HTTPS, mode = {0}")
+    @ValueSource(strings = {"standalone", "normal", "relay"})
+    void gatewayPairingSessionsAndStoreBoundaries(String mode, @TempDir Path folder) throws Exception {
         String bin = System.getProperty(PG_BIN);
         if (bin == null) {
             String admin = System.getProperty(TEST_JDBC);
             assertTrue(admin.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/smartstock_remote_test"));
-            runFixture(folder, standalone, admin, "");
+            runFixture(folder, mode, admin, "");
             return;
         }
         // Windows and Mac release checks can run without any installed database service.
@@ -64,7 +64,7 @@ class RemoteAdminHttpsIntegrationTest {
             runPg(folder, pgCtl, "-D", cluster.toString(), "-l", folder.resolve("postgres.log").toString(),
                     "-o", "-h 127.0.0.1 -p " + port + " -F -c unix_socket_directories= -c max_locks_per_transaction=512",
                     "-w", "-t", "30", "start");
-            runFixture(folder, standalone, "jdbc:postgresql://127.0.0.1:" + port + "/postgres", password);
+            runFixture(folder, mode, "jdbc:postgresql://127.0.0.1:" + port + "/postgres", password);
         } finally {
             if (Files.exists(cluster.resolve("postmaster.pid"))) {
                 runPg(folder, pgCtl, "-D", cluster.toString(), "-m", "fast", "-w", "-t", "30", "stop");
@@ -86,13 +86,13 @@ class RemoteAdminHttpsIntegrationTest {
         }
     }
 
-    private static void runFixture(Path folder, boolean standalone, String admin, String password) throws Exception {
+    private static void runFixture(Path folder, String mode, String admin, String password) throws Exception {
         String name = "remote_fixture_" + UUID.randomUUID().toString().replace("-", "");
         try (Connection root = DriverManager.getConnection(admin, "postgres", password); Statement sql = root.createStatement()) {
             sql.execute("CREATE DATABASE " + name);
             try {
                 String url = admin.substring(0, admin.lastIndexOf('/') + 1) + name;
-                Process gateway = child(folder, "gateway", url, standalone)
+                Process gateway = child(folder, "gateway", url, mode)
                         .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT).start();
                 try {
                     try (var out = new PrintWriter(gateway.getOutputStream(), true)) {
@@ -110,14 +110,14 @@ class RemoteAdminHttpsIntegrationTest {
         }
     }
 
-    private static ProcessBuilder child(Path folder, String role, String target, boolean standalone) throws Exception {
+    private static ProcessBuilder child(Path folder, String role, String target, String mode) throws Exception {
         Path home = Files.createDirectories(folder.resolve("remote-test-" + role));
         String java = Files.isExecutable(Path.of(System.getProperty("java.home"), "bin", "java.exe"))
                 ? "java.exe" : "java";
         ProcessBuilder child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", java).toString(),
                 "-Duser.home=" + home, "-Djava.awt.headless=true", "-Dsmartstock.environment=development",
                 "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                RemoteAdminHttpsIntegrationTest.class.getName(), role, target, Boolean.toString(standalone));
+                RemoteAdminHttpsIntegrationTest.class.getName(), role, target, mode);
         child.environment().keySet().removeIf(k -> k.startsWith("SMARTSTOCK_") || k.startsWith("SUPABASE_")
                 || Set.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS").contains(k));
         return child;
@@ -129,14 +129,14 @@ class RemoteAdminHttpsIntegrationTest {
         Path home = Path.of(System.getProperty("user.home"));
         assertEquals("remote-test-" + args[0], home.getFileName().toString());
         IsolatedHttpsProfile.initialize();
-        boolean standalone = Boolean.parseBoolean(args[2]);
-        if ("gateway".equals(args[0])) gateway(home, args[1], standalone);
-        else desktop(home, Integer.parseInt(args[1]), standalone);
+        String mode = args[2];
+        if ("gateway".equals(args[0])) gateway(home, args[1], mode);
+        else desktop(home, Integer.parseInt(args[1]), mode);
     }
 
-    private static void gateway(Path home, String url, boolean standalone) throws Exception {
+    private static void gateway(Path home, String url, String mode) throws Exception {
         assertTrue(url.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/remote_fixture_[0-9a-f]{32}"));
-        System.setProperty("smartstock.remote.gateway", Boolean.toString(standalone));
+        System.setProperty("smartstock.remote.gateway", Boolean.toString(mode.equals("standalone")));
         String password = new BufferedReader(new InputStreamReader(System.in)).readLine();
         new DatabaseConfig(DatabaseMode.SERVER, url, "postgres", password, "127.0.0.1",
                 java.net.URI.create(url.substring(5)).getPort(), 901, 60).save();
@@ -167,10 +167,38 @@ class RemoteAdminHttpsIntegrationTest {
             constructor.setAccessible(true);
             var routes = LanApiServer.class.getDeclaredMethod("installRoutes");
             routes.setAccessible(true);
-            routes.invoke(constructor.newInstance(server, tls, null));
+            var api = (LanApiServer) constructor.newInstance(server, tls, null);
+            if (mode.equals("relay")) {
+                UUID nonce = UUID.randomUUID();
+                var verifier = java.security.Signature.getInstance("SHA256withRSA");
+                try (var file = Files.newInputStream(home.resolve(".smartstock/lan-api.cer"))) {
+                    verifier.initVerify(CertificateFactory.getInstance("X.509").generateCertificate(file));
+                }
+                verifier.update(("SmartStock Remote Admin v1\nremote.deckers.gy\n1\n" + nonce)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                assertTrue(verifier.verify(Base64.getDecoder().decode(LanTlsIdentity.signRemoteChallenge(nonce))));
+                var fenced = new RemoteAdminExchange("/v1/health", "", "", "");
+                ServerRoleGuard.update("FENCED");
+                api.remoteRequest(fenced);
+                assertEquals(503, fenced.getResponseCode());
+                ServerRoleGuard.update("PRIMARY");
+                server.createContext("/", exchange -> {
+                    var headers = exchange.getRequestHeaders();
+                    var remote = new RemoteAdminExchange(exchange.getRequestURI().getPath(),
+                            Objects.toString(headers.getFirst("X-SmartStock-Device"), ""),
+                            Objects.toString(headers.getFirst("Authorization"), ""),
+                            new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    api.remoteRequest(remote);
+                    byte[] bytes = remote.json().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(remote.getResponseCode(), bytes.length);
+                    try (var response = exchange.getResponseBody()) { response.write(bytes); }
+                });
+            } else {
+                routes.invoke(api);
+            }
             server.start();
             try {
-                var client = child(home.getParent(), "desktop", Integer.toString(server.getAddress().getPort()), standalone);
+                var client = child(home.getParent(), "desktop", Integer.toString(server.getAddress().getPort()), mode);
                 Files.copy(home.resolve(".smartstock/lan-api.cer"), home.resolveSibling("remote-test-desktop/gateway.cer"));
                 Process process = client.redirectError(ProcessBuilder.Redirect.INHERIT).start();
                 try (var out = new PrintWriter(process.getOutputStream(), true);
@@ -223,7 +251,7 @@ class RemoteAdminHttpsIntegrationTest {
         fail("Desktop exited before " + signal);
     }
 
-    private static void desktop(Path home, int port, boolean standalone) throws Exception {
+    private static void desktop(Path home, int port, String mode) throws Exception {
         var in = new BufferedReader(new InputStreamReader(System.in));
         String phrase = in.readLine();
         LanApiClient.saveConnectionSettings(
@@ -246,7 +274,7 @@ class RemoteAdminHttpsIntegrationTest {
         assertEquals("PHYSICAL_STORE_ACCESS_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
                 () -> LanApiClient.pairOnce(phrase, "Simulated register recovery")).code());
         DatabaseConfig remote = DatabaseConfig.load();
-        if (standalone) {
+        if (!mode.equals("normal")) {
             LanApiClient.saveConnectionSettings(remote.withMode(DatabaseMode.CLIENT));
             assertEquals("REMOTE_ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
                     () -> LanApiClient.pairOnce(phrase)).code());
@@ -293,13 +321,20 @@ class RemoteAdminHttpsIntegrationTest {
         assertThrows(IllegalStateException.class,
                 () -> RemoteAdminPolicy.requireClientOperationAllowed(StudioDocumentQueue.PATH));
         // Send directly over HTTPS to exercise the server independently of Swing and client guards.
-        denied(StudioDocumentQueue.PATH, switched, 403, "PHYSICAL_STORE_ACCESS_REQUIRED");
-        denied("/v1/cash/drawer/open", switched, 403, "PHYSICAL_STORE_ACCESS_REQUIRED");
-        denied("/v1/products/merge", switched, 409, "STORE_OFFLINE_CURRENT_STATE_REQUIRED");
+        if (mode.equals("relay")) {
+            for (String path : List.of(StudioDocumentQueue.PATH, "/v1/cash/drawer/open", "/v1/products/merge",
+                    "/v1/devices/local-claim", "/v1/studio/models/install", "/v1/devices/lan-support")) {
+                denied(path, switched, 403, "REMOTE_OPERATION_DENIED");
+            }
+        } else {
+            denied(StudioDocumentQueue.PATH, switched, 403, "PHYSICAL_STORE_ACCESS_REQUIRED");
+            denied("/v1/cash/drawer/open", switched, 403, "PHYSICAL_STORE_ACCESS_REQUIRED");
+            denied("/v1/products/merge", switched, 409, "STORE_OFFLINE_CURRENT_STATE_REQUIRED");
+        }
         assertEquals(2, LanApiClient.studioModels(false).getAsJsonArray("models").size());
         System.out.println("AWAIT_ROLE_CHANGE");
         assertEquals("ROLE_CHANGED", in.readLine());
-        assertEquals("ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
+        if (!mode.equals("relay")) assertEquals("ADMIN_REQUIRED", assertThrows(LanApiClient.LanApiException.class,
                 () -> LanApiClient.installStudioModel(StudioQuality.FAST)).code());
         assertCommandScope(902);
         System.out.println("AWAIT_REVOCATION");
