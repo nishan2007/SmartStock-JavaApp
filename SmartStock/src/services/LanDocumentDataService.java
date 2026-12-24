@@ -79,7 +79,10 @@ final class LanDocumentDataService {
                        co.payment_method,co.payment_reference,co.payment_status,co.total_amount,co.amount_paid,
                        co.balance_due,co.order_notes,col.item_name,
                        CONCAT_WS(' / ',NULLIF(col.variant_name,''),CASE WHEN NULLIF(col.item_size,'') IS NULL THEN NULL ELSE 'Size: '||col.item_size END,CASE WHEN NULLIF(col.item_color,'') IS NULL THEN NULL ELSE 'Color: '||col.item_color END),CONCAT_WS(E'\\n',NULLIF(col.customization_details,''),(SELECT string_agg(CONCAT_WS(' | ',a.print_material_name,NULLIF(a.print_size_name,''),NULLIF(a.print_description,''),CASE WHEN co.pricing_state='PENDING' THEN 'Price pending' ELSE 'Price: $'||a.print_charge::text END),E'\\n' ORDER BY a.sort_order,a.custom_order_line_print_addon_id) FROM custom_order_line_print_addons a WHERE a.custom_order_line_id=col.custom_order_line_id)),
-                       col.order_instructions,col.line_total
+                       col.order_instructions,col.line_total,
+                       (SELECT COALESCE(SUM(a.old_value::numeric-a.new_value::numeric),0)
+                          FROM custom_order_audit_log a WHERE a.custom_order_id=co.custom_order_id
+                           AND a.action_type='BALANCE_DISCOUNT' AND a.field_name='total_amount') AS balance_discount
                 FROM custom_orders co
                 LEFT JOIN customer_accounts ca ON ca.customer_id=co.customer_id
                 LEFT JOIN custom_order_lines col ON col.custom_order_id=co.custom_order_id AND COALESCE(col.return_status,'NONE')<>'FULL'
@@ -99,7 +102,7 @@ final class LanDocumentDataService {
                                 rows.getString(4),due==null?null:due.toLocalDate(),rows.getTimestamp(6),rows.getString(7),
                                 rows.getString(8),rows.getString(9),rows.getString(10),rows.getString(11),rows.getString(12),
                                 zero(rows.getBigDecimal(13)),zero(rows.getBigDecimal(14)),zero(rows.getBigDecimal(15)),
-                                rows.getString(16),lines);
+                                rows.getString(16),lines,"",rows.getBigDecimal("balance_discount"));
                     }
                     if (rows.getString(17) != null && !rows.getString(17).isBlank()) {
                         lines.add(new CustomOrderSlipData.Line(rows.getString(17),rows.getString(18),rows.getString(19),

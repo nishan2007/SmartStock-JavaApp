@@ -17,6 +17,24 @@ class OrdersAddonInstructionsTest {
     data.add("addons", new JsonArray());
     assertEquals("Polo", OrdersDetailWorkspace.itemDescription(data, polo));
   }
+  @Test void showsSavedBaseAndAddOnChargesWithoutChangingTheCombinedLineTotal() {
+    JsonObject data = JsonParser.parseString("""
+        {"summary":{"pricing_state":"FINAL"},
+         "lines":[{"custom_order_line_id":1,"item_name":"Photo slate","base_item_price":3500,"line_total":5500}],
+         "addons":[{"custom_order_line_id":1,"print_material_name":"Sublimation",
+                    "print_size_name":"Custom price","print_charge":2000}]}
+        """).getAsJsonObject();
+    var line = data.getAsJsonArray("lines").get(0).getAsJsonObject();
+    assertEquals("Photo slate\nBase G$3,500 each\nAdd-on G$2,000 each · Sublimation · Custom price",
+        OrdersDetailWorkspace.itemDescription(data, line));
+    assertEquals(5500, line.get("line_total").getAsInt());
+    line.remove("base_item_price");
+    assertEquals("Photo slate\nAdd-on G$2,000 each · Sublimation · Custom price",
+        OrdersDetailWorkspace.itemDescription(data, line));
+    data.getAsJsonObject("summary").addProperty("pricing_state","PENDING");
+    assertEquals("Photo slate\nSublimation · Custom price",OrdersDetailWorkspace.itemDescription(data,line));
+  }
+
   private JsonObject fixture(){return JsonParser.parseString("""
     {"summary":{"order_notes":"Keep sizes labelled."},"lines":[
       {"custom_order_line_id":1,"item_name":"Customer shirt","item_size":"2XL","item_color":"White","customization_details":"Customer supplied","order_instructions":"Fold individually"},

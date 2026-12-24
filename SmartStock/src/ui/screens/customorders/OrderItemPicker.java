@@ -13,7 +13,34 @@ import java.util.*;
 
 final class OrderItemPicker {
     private OrderItemPicker(){}
-    record Choice(CustomItemOption item,VariantOption variant,int quantity,BigDecimal price,String notes) {
+    record Design(BigDecimal width,BigDecimal length,String orientation,BigDecimal area) {
+        static Design read(DefaultTableModel model,int row,CustomItemOption item){
+            BigDecimal width=dimension(value(model,row,6)),length=dimension(value(model,row,7));
+            String orientation=value(model,row,8);
+            if(!List.of("Portrait","Landscape").contains(orientation))
+                throw new IllegalArgumentException("Select portrait or landscape.");
+            return new Design(width,length,orientation,CustomOrders.billableArea(width,length,item.maxWidth(),
+                    item.dimensionUnit(),item.areaPriceUnit()));
+        }
+        private static BigDecimal dimension(String text){
+            if(!text.matches("[0-9]*\\.?[0-9]+")||new BigDecimal(text).signum()<=0)
+                throw new IllegalArgumentException("Enter positive dimensions.");
+            return new BigDecimal(text);
+        }
+        BigDecimal base(BigDecimal rate){return area.multiply(rate).setScale(2,java.math.RoundingMode.HALF_UP);}
+        String charged(CustomItemOption item){
+            return CustomOrders.billingWidth(width,item.maxWidth())+" x "+length+" "+item.dimensionUnit()
+                    +" = "+area.stripTrailingZeros().toPlainString()+" "+item.areaPriceUnit();
+        }
+        String details(CustomItemOption item){
+            return "Orientation: "+orientation+" | Design: "+width+" x "+length+" "+item.dimensionUnit()
+                    +" | Charged area: "+charged(item);
+        }
+    }
+    record Choice(CustomItemOption item,VariantOption variant,int quantity,BigDecimal price,String notes,Design design) {
+        Choice(CustomItemOption item,VariantOption variant,int quantity,BigDecimal price,String notes){
+            this(item,variant,quantity,price,notes,null);
+        }
         Choice(CustomItemOption item,VariantOption variant,int quantity,BigDecimal price){
             this(item,variant,quantity,price,"");
         }
@@ -22,10 +49,14 @@ final class OrderItemPicker {
             String color=variant==null?item.color():variant.effectiveColor();
             BigDecimal zero=BigDecimal.ZERO;
             String details=item.customItemId()==null?"Manual entry | Color: "+OrderPieces.clean(color)+" | Size: "+OrderPieces.clean(size):"";
+            if("AREA".equals(item.pricingType())&&design==null)throw new IllegalArgumentException("Enter size and orientation.");
+            BigDecimal base=design==null?price:design.base(price);
+            if(design!=null)details=design.details(item);
             var request=new OrderLineRequest(item.customItemId(),variant==null?null:variant.variantId(),item.name(),
-                    variant==null?null:variant.name(),item.pricingType(),utils.CurrencyFormatter.normalize(price),details,notes,
-                    null,null,item.dimensionUnit(),null,item.areaPriceUnit(),price,price,null,null,null,null,
-                    zero,0,price,zero,zero,null,null,null,zero,price,null,null,null,null,List.of(),null,null,size,color,null,null);
+                    variant==null?null:variant.name(),item.pricingType(),utils.CurrencyFormatter.normalize(base),details,notes,
+                    design==null?null:design.width(),design==null?null:design.length(),item.dimensionUnit(),
+                    design==null?null:design.area(),item.areaPriceUnit(),price,base,null,null,null,null,
+                    zero,0,base,zero,zero,null,null,null,zero,price,null,null,null,null,List.of(),null,null,size,color,null,null);
             for(int n=0;n<quantity;n++)result.add(new CartLine(request,new ArrayList<>(),item,variant));
         }
     }
@@ -89,12 +120,15 @@ final class OrderItemPicker {
     }
 
     static List<Choice> read(DefaultTableModel model,List<Choice> choices,boolean manual,boolean pending){
+        return read(model,choices,manual,pending,false);
+    }
+    static List<Choice> read(DefaultTableModel model,List<Choice> choices,boolean manual,boolean pending,boolean editing){
         try{
             var result=new ArrayList<Choice>();
             for(int i=0;i<model.getRowCount();i++){
                 int n=Integer.parseInt(value(model,i,4));
                 if(!manual&&n==0){
-                    if(!value(model,i,5).isEmpty())throw new IllegalArgumentException("Enter a quantity or clear the notes for "+value(model,i,0)+" "+value(model,i,2)+".");
+                    if(!editing&&!value(model,i,5).isEmpty())throw new IllegalArgumentException("Enter a quantity or clear the notes for "+value(model,i,0)+" "+value(model,i,2)+".");
                     continue;
                 }
                 if(n<1||n>10000)throw new IllegalArgumentException("Enter 1 to 10,000 pieces on row "+(i+1));
@@ -105,20 +139,23 @@ final class OrderItemPicker {
                 if(price.signum()<0||manual&&price.stripTrailingZeros().scale()>0)throw new IllegalArgumentException("Check the price on row "+(i+1));
                 var item=manual?new CustomItemOption(null,name,value(model,i,2),value(model,i,1),null,
                         "SERVICE","FIXED",null,false,null,null,null,null,null):choices.get(i).item();
-                result.add(new Choice(item,manual?null:choices.get(i).variant(),n,price,value(model,i,5)));
+                var design="AREA".equals(item.pricingType())?Design.read(model,i,item):null;
+                result.add(new Choice(item,manual?null:choices.get(i).variant(),n,price,value(model,i,5),design));
             }
-            if(result.isEmpty())throw new IllegalArgumentException("Add products and enter at least one quantity.");
+            if(!editing&&result.isEmpty())throw new IllegalArgumentException("Add products and enter at least one quantity.");
             return result;
         }catch(NumberFormatException ex){throw new IllegalArgumentException("Enter valid prices and whole quantities.");}
     }
     static void addSet(List<Choice> choices,DefaultTableModel model,int row,boolean manual){
         Object[] copy=model.getDataVector().get(row).toArray();
         copy[5]="";
+        if(model instanceof OrderSetEdit)copy[OrderSetEdit.ORIGINAL]=false;
         if(!manual)choices.add(row+1,choices.get(row));
         model.insertRow(row+1,copy);
     }
     static int addProduct(List<Choice> choices,DefaultTableModel model,CustomItemOption item,
                           List<VariantOption> variants,Long variantId,boolean scan){
+        if("AREA".equals(item.pricingType())&&model.getColumnCount()<9)model.setColumnCount(9);
         int first=-1,target=-1;
         var variantsSeen=new HashSet<Long>();
         for(int i=0;i<choices.size();i++){
@@ -136,7 +173,8 @@ final class OrderItemPicker {
             for(var variant:variants){
                 variantsSeen.add(variant==null?null:variant.variantId());
                 if(variant!=null&&variant.variantId().equals(variantId))target=choices.size();
-                var price=variant!=null&&variant.fixedPrice()!=null?variant.fixedPrice():item.fixedPrice();
+                var price=variant!=null&&variant.fixedPrice()!=null?variant.fixedPrice():
+                        "AREA".equals(item.pricingType())?item.areaPrice():item.fixedPrice();
                 String label=variant==null?item.size():variant.effectiveSize();
                 if(variant!=null&&!OrderPieces.clean(variant.name()).isEmpty()&&!variant.name().equalsIgnoreCase(label))
                     label=OrderPieces.clean(label)+" "+variant.name();

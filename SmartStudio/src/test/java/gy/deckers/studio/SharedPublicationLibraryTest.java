@@ -11,6 +11,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SharedPublicationLibraryTest {
  @TempDir Path root;
+ @Test void largeSublimationTemplateCrossesTheStoreAndOpensOnAnotherWorkstation() throws Exception {
+  var server = services.StudioTemplateTestServer.sublimation(root.resolve("server"));
+  Gson gson = new Gson();
+  SharedPublicationLibrary.Transport transport = request ->
+          gson.toJsonTree(server.execute(request)).getAsJsonObject();
+  var first = new SharedPublicationLibrary(root.resolve("first"), "SUBLIMATION", transport);
+  first.refresh();
+  var draft = new Publication();
+  draft.title = "Flask";
+  draft.sublimationBleed = 2.0;
+  Path artwork = root.resolve("artwork");
+  try (var file = new RandomAccessFile(artwork.toFile(), "rw")) {
+   file.seek(PublicationFiles.MAX_BYTES);
+   file.write(99);
+  }
+  draft.assetFiles.put("picture", artwork);
+  var saved = first.save(draft, null, "", () -> true);
+  assertTrue(Files.size(saved.file()) > PublicationFiles.MAX_BYTES);
+  var second = new SharedPublicationLibrary(root.resolve("second"), "SUBLIMATION", transport);
+  second.refresh();
+  var reopened = PublicationLargeFiles.read(second.files().get(0), root.resolve("assets"));
+  assertEquals(draft.title, reopened.title);
+  assertEquals(-1, Files.mismatch(artwork, reopened.assetFiles.get("picture")));
+  assertEquals(PublicationTemplates.fingerprint(PublicationTemplates.clean(draft)),
+          PublicationTemplates.fingerprint(reopened));
+ }
  @Test void olderServerFingerprintRequiresExactArchiveReadBack()throws Exception{
   Server server=new Server();
   var library=new SharedPublicationLibrary(root.resolve("mismatch-cache"),"LABELS",request->{

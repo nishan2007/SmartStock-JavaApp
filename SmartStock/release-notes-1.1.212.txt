@@ -1,0 +1,7 @@
+SmartStock 1.1.212
+
+Cumulative Windows quick update. Update store servers first, then registers.
+
+Orders Dashboard now includes a daily management summary, order alerts, a seven-day workload forecast, and separate Overview, Production, Financials and Activity & Audit tabs. Select a reporting period to compare results and open alerts to review the affected orders.
+
+Includes the recent quotation, drawer, balance sheet, custom order, Overseas Orders and Store Keys changes. The network and storefront improvements are already active online.

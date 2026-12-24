@@ -40,6 +40,30 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class MainMenu extends JFrame {
     private static final Map<String, ImageIcon> MENU_ICON_CACHE = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean WARMING = new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile BufferedImage cachedRibbon;
+    private static volatile ImageIcon cachedLogo;
+    private final java.util.concurrent.CompletableFuture<Void> menuReady = new java.util.concurrent.CompletableFuture<>();
+
+    public void whenMenuReady(Runnable callback) {
+        menuReady.thenRun(callback);
+    }
+
+    // Only bundled artwork is shared. Permissions, company branding and controls are session-specific.
+    static void warmLoginAssets() {
+        if (!WARMING.compareAndSet(false, true)) return;
+        Thread worker = new Thread(() -> {
+            for (String name : List.of("MakeSale", "Returns", "Invoices", "Orders", "Customers",
+                    "BalanceDraw", "ViewInventory", "TimeClock", "Employees")) {
+                loadIcon("src/ICONS/MainMenu" + name + ".png");
+            }
+            cachedLogo = DeckersLogoManager.loadDeckersLogoIcon(MainMenu.class);
+            cachedRibbon = RibbonHeaderPanel.loadRibbonImage();
+        }, "smartstock-menu-artwork");
+        worker.setDaemon(true);
+        worker.setPriority(Thread.MIN_PRIORITY);
+        worker.start();
+    }
     private static boolean drawStartPromptShownThisAppSession;
     private static final int MENU_ICON_SIZE = 74;
     private static final ImageIcon FALLBACK_MENU_ICON = createFallbackIcon();
@@ -143,7 +167,7 @@ public class MainMenu extends JFrame {
         JPanel headerPanel = createHeaderPanel(mainGreetingLabel, subtitleLabel);
 
         makeSaleButton = createMenuButtonLazy("Make a Sale", "Create a new sale transaction", "src/ICONS/MainMenuMakeSale.png");
-        salesTasksButton = createMenuButtonLazy("Sales Tasks", "Copying, printing and service work for later pickup", "src/ICONS/MainMenuOrders.png");
+        salesTasksButton = createMenuButtonLazy("Sales Tasks", "Copying, printing and service work for later pickup", "src/ICONS/MainMenuInvoices.png");
         salesTasksButton.addActionListener(e->{if(PermissionManager.requirePermission("VIEW_SALES_TASKS",this,"Sales Tasks"))NavigationManager.openSalesTasks(this);});
         workQueueButton = createMenuButtonLazy("Work Queue", "Custom orders and sales tasks in production or ready for pickup", "src/ICONS/MainMenuOrders.png");
         workQueueButton.addActionListener(e->NavigationManager.openWorkQueue(this));
@@ -151,7 +175,7 @@ public class MainMenu extends JFrame {
         balanceDrawButton = createMenuButtonLazy("Balance Draw", "Start, count, and close the cash drawer", "src/ICONS/MainMenuBalanceDraw.png");
         changeBasketButton = createMenuButtonLazy("Change Basket", "Count the store change basket against its target", "src/ICONS/MainMenuBalanceDraw.png");
         balanceSheetButton = createMenuButtonLazy("Balance Sheet", "Review income, expenses, assets, and liabilities", "src/ICONS/MainMenuBalanceSheet.png");
-        ordersManagerDashboardButton = createMenuButtonLazy("Orders Dashboard", "Review order risk, refunds, balances, and audit activity", "src/ICONS/MainMenuOrdersDashboard.png");
+        ordersManagerDashboardButton = createMenuButtonLazy("Orders Dashboard", "Daily summary, production trends, collections and audit activity", "src/ICONS/MainMenuOrdersDashboard.png");
         reportsButton = createMenuButtonLazy("Reports", "Analyze sales, products, employees, cash flow, and expenses", "src/ICONS/MainMenuEndOfDay.png");
         enterInventoryButton = createMenuButtonLazy("Receiving Inventory", "Add received stock to inventory", "src/ICONS/MainMenuReceivingInventory.png");
         receivingHistoryButton = createMenuButtonLazy("Receiving History", "Review received inventory", "src/ICONS/MainMenuReceivingHistory.png");
@@ -159,7 +183,7 @@ public class MainMenu extends JFrame {
         customOrderItemsButton = createMenuButtonLazy("Custom Order Items", "Manage printable items and stock levels", "src/ICONS/MainMenuCustomOrderItems.png");
         departmentListButton = createMenuButtonLazy("Departments", "Manage item departments", "src/ICONS/MainMenuDepartments.png");
         vendorListButton = createMenuButtonLazy("Vendors", "Manage product vendors", "src/ICONS/MainMenuVendors.png");
-        onlineOrdersButton = createMenuButtonLazy("Online pickup orders", "Prepare and collect website orders", "src/ICONS/MainMenuOrders.png");
+        onlineOrdersButton = createMenuButtonLazy("Online pickup orders", "Prepare and collect website orders", "src/ICONS/MainMenuInvoices.png");
         viewSalesButton = createMenuButtonLazy("View Sales", "Review previous transactions", "src/ICONS/MainMenuViewSales.png");
         phoneMinutesButton = createMenuButtonLazy("Phone Minutes", "Record cash or credit phone minutes", "src/ICONS/MainMenuCustomers.png");
         customerAccountsButton = createMenuButtonLazy("Customers", "Manage customer credit accounts", "src/ICONS/MainMenuCustomers.png");
@@ -202,7 +226,7 @@ public class MainMenu extends JFrame {
         mainPanel.add(headerPanel, BorderLayout.NORTH);
         mainPanel.add(menuHostPanel, BorderLayout.CENTER);
 
-        Timer menuBuildTimer = new Timer(75, event -> {
+        Timer menuBuildTimer = new Timer(0, event -> {
             if (!isDisplayable()) return;
         setJMenuBar(AppMenuBar.create(this, "MainMenu"));
         JPanel leftSectionStackPanel = new JPanel() {
@@ -335,6 +359,9 @@ public class MainMenu extends JFrame {
         WindowHelper.configurePosWindow(this);
         menuHostPanel.revalidate();
         menuHostPanel.repaint();
+        SwingUtilities.invokeLater(() -> {
+            if (isShowing()) menuReady.complete(null);
+        });
         });
         menuBuildTimer.setRepeats(false);
 
@@ -377,12 +404,12 @@ public class MainMenu extends JFrame {
         return button;
     }
 
-    private ImageIcon loadIcon(String path) {
+    private static ImageIcon loadIcon(String path) {
         String fileName = new File(path).getName();
         ImageIcon cached = MENU_ICON_CACHE.get(fileName);
         if (cached != null) return cached;
         ImageIcon icon = null;
-        java.net.URL resource = getClass().getResource("/ICONS/" + fileName);
+        java.net.URL resource = MainMenu.class.getResource("/ICONS/" + fileName);
         if (resource != null) {
             icon = new ImageIcon(resource);
         }
@@ -460,8 +487,8 @@ public class MainMenu extends JFrame {
             for (MenuIconRequest request : requests) {
                 icons.computeIfAbsent(request.fileName(), ignored -> loadIcon(request.path()));
             }
-            return new MenuLocalAssets(icons, ribbonHeaderPanel.loadRibbonImage(),
-                    DeckersLogoManager.loadDeckersLogoIcon(getClass()));
+            return new MenuLocalAssets(icons, cachedRibbon != null ? cachedRibbon : RibbonHeaderPanel.loadRibbonImage(),
+                    cachedLogo != null ? cachedLogo : DeckersLogoManager.loadDeckersLogoIcon(MainMenu.class));
         }, assets -> {
             for (MenuIconRequest request : requests) {
                 ImageIcon icon = assets.icons().getOrDefault(request.fileName(), FALLBACK_MENU_ICON);
@@ -863,8 +890,8 @@ public class MainMenu extends JFrame {
             return scaledRibbonImage;
         }
 
-        private BufferedImage loadRibbonImage() {
-            java.net.URL resource = getClass().getResource("/Images/MainMenuRibbonFlow.png");
+        private static BufferedImage loadRibbonImage() {
+            java.net.URL resource = MainMenu.class.getResource("/Images/MainMenuRibbonFlow.png");
             if (resource != null) {
                 try {
                     return ImageIO.read(resource);
@@ -878,7 +905,7 @@ public class MainMenu extends JFrame {
             return readRibbonImage(new File("SmartStock/src/Images/MainMenuRibbonFlow.png"));
         }
 
-        private BufferedImage readRibbonImage(File imageFile) {
+        private static BufferedImage readRibbonImage(File imageFile) {
             if (!imageFile.isFile()) {
                 return null;
             }
@@ -1493,10 +1520,7 @@ public class MainMenu extends JFrame {
             }
             NavigationManager.openEditItem(this);
         });
-        storeKeysButton.addActionListener(e -> {
-            Integer location=managers.SessionManager.getCurrentLocationId();
-            if(location!=null)new StoreKeysDialog(this,location).setVisible(true);
-        });
+        storeKeysButton.addActionListener(e -> NavigationManager.openStoreKeys(this));
         timeClockButton.addActionListener(e -> {
             if (!PermissionManager.requirePermission("TIME_CLOCK", this, "Time Clock")) {
                 return;

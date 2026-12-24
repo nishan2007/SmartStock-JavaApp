@@ -1,5 +1,7 @@
 package ui.screens;
 
+import ui.helpers.ScanChoice;
+
 import managers.PermissionManager;
 import managers.SessionManager;
 import services.LanApiClient;
@@ -199,13 +201,8 @@ public class EnterInventory extends JFrame {
         searchBtn.addActionListener(e -> searchProducts());
         addBarcodeBtn.addActionListener(e -> addBarcodeToSelectedItem());
         searchField.addActionListener(e -> {
-            String searchText = searchField.getText().trim();
-            if (searchPopup != null && searchPopup.isVisible()
-                    && searchText.equals(displayedSearchText)) {
-                addSelectedSearchResultToInventory();
-            } else {
-                searchProducts(true, true);
-            }
+            if (searchDebounceTimer != null) searchDebounceTimer.stop();
+            searchProducts(true, true);
         });
         searchField.getDocument().addDocumentListener(new DocumentListener() {
             private void restartSearchDebounce() {
@@ -479,7 +476,7 @@ public class EnterInventory extends JFrame {
 
         UiTaskRunner.submit(this,"receiving.search",()->{
             java.util.List<Object[]> rows = new java.util.ArrayList<>();
-            for (LanApiClient.LookupItem item : LanApiClient.searchReceivingItems(searchText)) {
+            for (LanApiClient.LookupItem item : LanApiClient.searchReceivingItems(searchText, addSingleResult)) {
                 String labelName = item.labelName() == null || item.labelName().isBlank() ? item.name() : item.labelName();
                 PriceTagItem labelItem = new PriceTagItem(labelName, item.size(), item.color(),
                         item.description(), item.code(), item.barcode(), item.price(), item.brandName());
@@ -499,6 +496,13 @@ public class EnterInventory extends JFrame {
                     JOptionPane.showMessageDialog(this, "No matching products or custom items found.");
                 }
                 return;
+            }
+            if (addSingleResult && (rows.size()>1 || services.BarcodeNormalizer.reusedLabel(searchText))) {
+                closeSearchPopup();
+                var row = ScanChoice.select(this,searchText,rows,r->
+                        new ScanChoice.Row(r[0]+" · "+r[2],(String)r[9],(String)r[12],(String)r[4],r[8],r[5],(String)r[11]));
+                if (row==null || !searchText.equals(searchField.getText().trim())) return;
+                rows=java.util.Collections.singletonList(row);
             }
             showSearchResultsPopup(rows);
             if (addSingleResult && rows.size() == 1) {

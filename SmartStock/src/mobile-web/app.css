@@ -5,3 +5,5 @@
 #spoilConfirmation{display:grid;grid-template-columns:auto 1fr;gap:10px;margin-top:18px}
 #spoilConfirmation p{grid-column:1/-1;color:inherit;margin:0}
 #spoilSubmit:active,#spoilConfirmation button:active{opacity:.75}
+#itemForm [aria-invalid="true"]{border-color:#b91c1c;box-shadow:0 0 0 1px #b91c1c}
+#itemForm .item-field-error{display:block;color:#b91c1c;font-size:.9rem;font-weight:600;overflow-wrap:anywhere}

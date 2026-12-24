@@ -1,0 +1,5 @@
+SmartStock 1.1.213
+
+Update store servers first, then registers and SmartStudio.
+
+The shared Sublimation, Business Cards, Labels and Bill Books libraries now accept template files up to 10 GiB, including expanded artwork. Large files transfer in chunks. Allow extra server disk space for revisions and backups.

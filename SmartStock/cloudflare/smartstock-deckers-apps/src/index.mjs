@@ -25,6 +25,39 @@ async function storeNetworks(env){
   return [...stores.values()];
 }
 
+// These workspace reads check company approval before doing any session work.
+// Never replay a login, screen API operation, or an ambiguous transport failure.
+async function forwardStoreRequest(request,storeId,path,headers){
+  const url='https://store-'+storeId+'-web.deckers.gy'+path;
+  const send=body=>fetch(new Request(url,{
+    method:'POST',headers,body,redirect:'manual',duplex:'half'
+  }),{cf:{cacheTtl:0,cacheEverything:false}});
+  if(!['/employees/api/v1/auth/session',HOME+'state',HOME+'screen'].includes(path))
+    return send(request.body);
+
+  // Bound buffering to the store's workspace request limit, including chunked bodies.
+  const chunks=[];
+  let size=0;
+  if(request.body)for await(const chunk of request.body){
+    size+=chunk.byteLength;
+    if(size>8192)return new Response('Request too large',{status:413});
+    chunks.push(chunk);
+  }
+  const body=new Blob(chunks);
+  // Leave time for the store's own two 5s approval checks within the 25s browser timeout.
+  const deadline=Date.now()+14000;
+  let response=await send(body);
+  for(const delay of [1000,3000,7000]){
+    if(response.status!==503||Date.now()+delay>deadline)break;
+    const failure=await response.clone().json().catch(()=>null);
+    if(failure?.error?.code!=='DEVICE_APPROVAL_UNAVAILABLE')break;
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    if(request.signal.aborted)return response;
+    response=await send(body);
+  }
+  return response;
+}
+
 async function storeRequest(request,env,storeId,path){
   if(env.COMPANY_DEVICE_APPROVAL!=='true'||!(await storeNetworks(env)).some(store=>String(store.id)===storeId))
     return Response.json({ok:false,error:{code:'STORE_UNAVAILABLE',message:'This store is unavailable in the Deckers workspace.'}},{status:404});
@@ -48,9 +81,7 @@ async function storeRequest(request,env,storeId,path){
   const homeHash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(homeSession));
   headers.set(COMPANY_SESSION_HEADER,Array.from(new Uint8Array(homeHash),byte=>byte.toString(16).padStart(2,'0')).join(''));
   if(device||session)headers.set('Cookie',[device,session&&'ss_employee'+session.slice(sessionName.length)].filter(Boolean).join('; '));
-  const upstream=await fetch(new Request('https://store-'+storeId+'-web.deckers.gy'+path,{
-    method:'POST',headers,body:request.body,redirect:'manual',duplex:'half'
-  }),{cf:{cacheTtl:0,cacheEverything:false}});
+  const upstream=await forwardStoreRequest(request,storeId,path,headers);
   if(upstream.status>=300&&upstream.status<400)throw new Error('Unexpected store redirect');
   const result=new Headers(upstream.headers);
   result.delete('Set-Cookie');

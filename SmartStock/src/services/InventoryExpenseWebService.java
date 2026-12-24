@@ -49,7 +49,7 @@ final class InventoryExpenseWebService {
                     default -> throw new IllegalStateException("Unsupported stock type.");
                 },"itemId",item.get("itemId"),"name",item.get("name"),"code",item.get("code"),
                         "stock",item.get("quantityOnHand"),"hasPhoto",!item.get("imageUrl").toString().isBlank())).toList();
-        return Map.of("items",items);
+        return Map.of("items",items,"confirmScan",BarcodeNormalizer.reusedLabel(query));
     }
 
     private static Object photo(Connection c, JsonObject body) throws Exception {

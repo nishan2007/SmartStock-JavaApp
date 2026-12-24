@@ -54,6 +54,12 @@ final class CrossStoreRefreshCoordinator {
                         throw new SQLException("Store server role changed during the cross-store download.");
                     Result applied=apply(c,store,manifest,download);
                     stores++;inventory+=applied.inventoryRows();sales+=applied.salesRows();history+=applied.historyRows();
+                    try {
+                        ProductLifecycleSync.refresh(c,localLocation,store.locationId(),manifest,download);
+                    } catch (SQLException | RuntimeException failure) {
+                        if (c.isClosed() || !c.getAutoCommit()) throw failure;
+                        System.err.println("Product archive refresh pending for store "+store.locationId()+": "+safe(failure));
+                    }
                 } catch (Exception ex) { failures++;markFailure(c,store,safe(ex)); }
             }
             return new Result(stores,inventory,sales,history,failures);
@@ -135,7 +141,7 @@ final class CrossStoreRefreshCoordinator {
                     ? CrossStoreInventoryService.rebuild(c,store,source):count(c,"sync_cross_store_inventory_cache",store.locationId());
             int sales=affected(download,"products","sales","sale_items","sale_returns","sale_return_items")
                     ? CrossStoreSalesService.rebuild(c,store,source):count(c,"sync_cross_store_sales_cache",store.locationId());
-            int history=affected(download,"sales","customer_account_transactions","custom_orders","quotations","invoices","phone_minutes_sales")
+            int history=affected(download,"sales","customer_account_transactions","custom_orders","custom_order_lines","quotations","invoices","phone_minutes_sales")
                     ? CrossStoreCustomerHistoryService.rebuild(c,store,source):count(c,"sync_cross_store_customer_history_cache",store.locationId());
             mark(c,store,"inventory",inventory,"CURRENT",null,manifest.completedAt());
             mark(c,store,"sales",sales,"CURRENT",null,manifest.completedAt());

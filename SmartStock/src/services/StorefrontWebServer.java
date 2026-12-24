@@ -16,6 +16,7 @@ import static services.StorefrontService.*;
 public final class StorefrontWebServer implements AutoCloseable {
     private final HttpsServer server;private final ExecutorService pool;private final StorefrontConfig config;
     private final Map<String,long[]> attempts=new HashMap<>();
+    private final StorefrontBranchStock branchStock=new StorefrontBranchStock();
     private StorefrontWebServer(HttpsServer server,ExecutorService pool,StorefrontConfig config){this.server=server;this.pool=pool;this.config=config;}
     static StorefrontWebServer start(StorefrontConfig config)throws Exception{
         var server=HttpsServer.create(new InetSocketAddress("127.0.0.1",config.port()),32);
@@ -151,7 +152,14 @@ public final class StorefrontWebServer implements AutoCloseable {
                 try(Connection c=DB.getConnection()){
                     JsonObject s=body.has("_snapshot")?body.getAsJsonObject("_snapshot"):cached(c,location);
                     if(integer(s,"locationId")!=location)throw new IllegalArgumentException("Store selection does not match the catalog.");
-                    if(route.equals("catalog")){JsonObject publicCatalog=catalog(s);publicCatalog.addProperty("servingBackup",location!=DatabaseConfig.load().locationId());if(config.browseOnly())markBrowseOnly(publicCatalog);send(x,200,publicCatalog);return;}
+                    if(route.equals("catalog")){
+                        JsonObject publicCatalog=catalog(s);
+                        boolean backup=location!=DatabaseConfig.load().locationId();
+                        publicCatalog.addProperty("servingBackup",backup);
+                        if(!backup&&!body.has("_snapshot"))branchStock.attach(c,location,publicCatalog);
+                        if(config.browseOnly())markBrowseOnly(publicCatalog);
+                        send(x,200,publicCatalog);return;
+                    }
                     if(route.equals("shirt-estimate")){
                         if(location!=DatabaseConfig.load().locationId())throw new IllegalArgumentException("Choose the shirt's store.");
                         send(x,200,ShirtDesignerService.estimate(c,location,body.getAsJsonObject("shirtDesign")));return;

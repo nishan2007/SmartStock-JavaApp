@@ -2695,6 +2695,7 @@ CREATE TABLE public.users (
     employee_photo_url text,
     employee_photo_source_url text,
     employee_photo_frame text,
+    social_profiles text,
     employee_id_card_document_url text,
     date_of_birth date,
     hire_date date DEFAULT CURRENT_DATE NOT NULL,

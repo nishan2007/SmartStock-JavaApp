@@ -45,16 +45,17 @@ final class BannerPrinting {
 
     static boolean showDialog(Component owner, Publication p, PrinterJob job, Printable artwork,
                               PrintRequestAttributeSet settings) throws PrinterException {
-        return showDialog(owner,p,job,settings,"Print banner",format->pages(p,artwork,format));
+        return showDialog(owner,p,job,settings,"Print banner",format->pages(p,artwork,format),true);
     }
 
     static boolean showDialog(Component owner, Publication p, PrinterJob job, Printable artwork,
                               PrintRequestAttributeSet settings, int count, String title) throws PrinterException {
-        return showDialog(owner,p,job,settings,title,format->pages(count,artwork,format));
+        return showDialog(owner,p,job,settings,title,format->pages(count,artwork,format),false);
     }
 
     private static boolean showDialog(Component owner, Publication p, PrinterJob job, PrintRequestAttributeSet settings,
-                                      String title, java.util.function.Function<PageFormat,Pageable> pages) throws PrinterException {
+                                      String title, java.util.function.Function<PageFormat,Pageable> pages,
+                                      boolean banner) throws PrinterException {
         configureDialog(settings);
         if (!System.getProperty("os.name", "").startsWith("Windows"))
             return job.printDialog(settings);
@@ -68,7 +69,7 @@ final class BannerPrinting {
         for (PrintService printer : printers) if (printer.getName().equals(name)) job.setPrintService(printer);
         while (true) {
             PrintService printer = job.getPrintService();
-            PageFormat requested = format(p);
+            PageFormat requested = banner ? rollRequest(p, job::validatePage) : format(p);
             // Page Setup initializes the native DEVMODE with exact temporary
             // dimensions. PrintDialog alone only initializes a nearest named size.
             PageFormat chosen = job.pageDialog(requested);
@@ -164,6 +165,35 @@ final class BannerPrinting {
         return fits(p.width, p.height, page) || fits(p.height, p.width, page);
     }
 
+    // Windows can snap a custom page to a smaller named poster (e.g. Canon
+    // 20.5 x 30.5 -> 20 x 30). Probe before Page Setup, never after Properties.
+    // Only use validation for size: its margins can belong to the previous DC.
+    private static final double TRIM_POINTS = 18; // quarter inch per edge
+    static PageFormat rollRequest(Publication p, java.util.function.UnaryOperator<PageFormat> validate) {
+        PageFormat exact = format(p);
+        if (fitsEitherWay(p, validate.apply(exact))) return exact;
+        PageFormat larger = format(p);
+        Paper paper = larger.getPaper();
+        paper.setSize(paper.getWidth()+2*TRIM_POINTS, paper.getHeight()+2*TRIM_POINTS);
+        paper.setImageableArea(0,0,paper.getWidth(),paper.getHeight());
+        larger.setPaper(paper);
+        return trimSheet(p, validate.apply(larger)) ? larger : exact;
+    }
+
+    private static boolean trimSheet(Publication p, PageFormat page) {
+        boolean rotated = !fits(p.width,p.height,page);
+        return Math.abs(page.getWidth() - (rotated?p.height:p.width)*72/25.4 - 2*TRIM_POINTS) <= 2
+                && Math.abs(page.getHeight() - (rotated?p.width:p.height)*72/25.4 - 2*TRIM_POINTS) <= 2;
+    }
+
+    static PrintCheck.Report bannerMediaCheck(Publication p, PageFormat page) throws PrinterException {
+        var report = mediaCheck(p,page);
+        if (!trimSheet(p,page)) return report;
+        return report.withDetails(String.format(java.util.Locale.ROOT,
+                "Paper %.2f × %.2f in • Centered at 100%% • Trim about ¼ in (6.35 mm) from each edge",
+                page.getWidth()/72, page.getHeight()/72));
+    }
+
     static PageFormat format(Publication p) {
         Paper paper = new Paper();
         // Drivers expect physical paper in portrait coordinates. Express a wide
@@ -219,6 +249,11 @@ final class BannerPrinting {
             requireSize(p, format);
             Graphics2D draw = (Graphics2D) graphics.create();
             try {
+                if (trimSheet(p,format)) {
+                    boolean rotated = !fits(p.width,p.height,format);
+                    draw.translate((format.getWidth()-(rotated?p.height:p.width)*72/25.4)/2,
+                            (format.getHeight()-(rotated?p.width:p.height)*72/25.4)/2);
+                }
                 if (!fits(p.width, p.height, format)) {
                     draw.translate(p.height * 72 / 25.4, 0);
                     draw.rotate(Math.PI / 2);

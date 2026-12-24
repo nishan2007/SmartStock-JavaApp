@@ -7,6 +7,45 @@ import java.awt.print.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BannerPrintingTest {
+    @Test void canonPosterPresetGetsTrimSpaceWithoutScalingOrChangingTheDesign() throws Exception {
+        for (boolean landscape : new boolean[]{true,false}) {
+            Publication p=BannerDocuments.create(landscape?30.5:20.5,landscape?20.5:30.5,"IN");
+            PageFormat poster=BannerPrinting.format(BannerDocuments.create(30,20,"IN"));
+            PageFormat request=BannerPrinting.rollRequest(p,
+                    page -> page.getPaper().getWidth()<20.75*72 ? poster : page);
+            assertEquals(21*72,request.getPaper().getWidth(),.001);
+            assertEquals(31*72,request.getPaper().getHeight(),.001);
+            assertEquals(landscape?PageFormat.LANDSCAPE:PageFormat.PORTRAIT,request.getOrientation());
+            assertTrue(BannerPrinting.bannerMediaCheck(p,request).details().stream()
+                    .anyMatch(line->line.contains("Centered at 100%")));
+            Publication.Element box=new Publication.Element();
+            box.type="RECT";box.x=0;box.y=0;box.width=p.width;box.height=p.height;box.fill="#ff0000";
+            p.pages.get(0).objects.add(box);
+            Printable printable=BannerPrinting.printable(p);
+            for(int orientation:new int[]{PageFormat.PORTRAIT,PageFormat.LANDSCAPE}) {
+                request.setOrientation(orientation);
+                int w=(int)Math.round(request.getWidth()/3),h=(int)Math.round(request.getHeight()/3);
+                var image=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
+                var g=image.createGraphics();
+                try {
+                    g.scale(1.0/3,1.0/3);
+                    printable.print(g,request,0);
+                    for(int x:new int[]{7,w-8}) for(int y:new int[]{7,h-8})
+                        assertEquals(0xff0000,image.getRGB(x,y)&0xffffff);
+                    for(int x:new int[]{3,w-4}) assertEquals(0,image.getRGB(x,h/2)&0xffffff);
+                    for(int y:new int[]{3,h-4}) assertEquals(0,image.getRGB(w/2,y)&0xffffff);
+                    assertThrows(PrinterException.class,()->printable.print(g,poster,0));
+                } finally {g.dispose();}
+            }
+        }
+    }
+
+    @Test void keepsExactRequestWhenSupportedOrWhenDriverRejectsBothSizes() {
+        Publication p=BannerDocuments.create(30.5,20.5,"IN");
+        assertEquals(30.5*72,BannerPrinting.rollRequest(p,page->page).getWidth(),.001);
+        assertEquals(30.5*72,BannerPrinting.rollRequest(p,page->new PageFormat()).getWidth(),.001);
+    }
+
     @Test void whole44By72InchDesignSurvivesDeviceScalingAndBandClips() throws Exception {
         Publication p=BannerDocuments.create(44,72,"IN");
         for(double x:new double[]{25.4,p.width-50.8})

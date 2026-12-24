@@ -44,12 +44,62 @@ function storefrontStores(env){
     throw new Error('Invalid storefront allowlist.');
   return [...new Set(stores)];
 }
-export async function listStorefrontOrigins(env){
+// Only the private directory service uses this short-lived, per-isolate map.
+// No keys, server identifiers, or fingerprints are written to D1. Every reuse
+// requires both a fresh registry check and a matching primary D1 read.
+const recentOrigins=new Map();
+async function readRevision(db,id){
+  return db.withSession('first-primary').prepare(
+    'SELECT revision FROM enrollment_revision WHERE store_id=?').bind(id).first('revision');
+}
+async function entryRevision(db,id){
+  if(!db)return null;
+  try{
+    const revision=await readRevision(db,id);
+    if(revision)return revision;
+    const next=randomBytes(24).toString('hex');
+    await db.prepare('INSERT INTO enrollment_revision(store_id,revision) VALUES(?,?)').bind(id,next).run();
+    return next;
+  }catch{return null;} // The authenticated storage read can still serve this call.
+}
+async function invalidateEntry(env,id){
+  if(!env.ENROLLMENT_REVISIONS)return;
+  // Called inside the store's serialized queue before disabling or replacing a key.
+  // A failed invalidation must not be acknowledged as a completed revocation.
+  await env.ENROLLMENT_REVISIONS.prepare('DELETE FROM enrollment_revision WHERE store_id=?').bind(id).run();
+}
+export async function listStorefrontOrigins(env,requestedIds){
   if(env.PROVISION_STOREFRONT_ENROLLMENT!=='true')return [];
-  const stores=await Promise.all(storefrontStores(env).map(async id=>{
+  const allowed=storefrontStores(env);
+  // A caller can narrow the approved set, never expand it.
+  const selected=requestedIds===undefined?allowed:allowed.filter(id=>Array.isArray(requestedIds)&&requestedIds.includes(id));
+  const stores=await Promise.all(selected.map(async id=>{
     try{
-      const response=await env.STORES.get(env.STORES.idFromName(String(id))).fetch('https://store.internal/storefront-entry');
-      return response.ok?await response.json():null;
+      // Run the registry I/O in this private service entrypoint, outside the
+      // storage object. Never accept the identity from an inbound HTTP request.
+      const db=env.ENROLLMENT_REVISIONS;
+      const now=Date.now();
+      for(const [key,item] of recentOrigins)if(item.until<=now)recentOrigins.delete(key);
+      const cached=db&&recentOrigins.get(id);
+      const [servers,revision]=await Promise.all([registeredServers(env,id),
+        cached?readRevision(db,id).catch(()=>null):null]);
+      const primaries=servers.filter(server=>server?.locationId===id&&server.role==='PRIMARY');
+      if(primaries.length!==1)return null;
+      const active=primaries[0];
+      const proof={locationId:id,serverInstanceId:active.serverInstanceId,role:active.role,
+        certificateFingerprint:active.certificateFingerprint,generation:active.generation};
+      const identity=JSON.stringify(proof);
+      if(cached&&revision&&cached.revision===revision&&cached.identity===identity&&cached.until>Date.now())
+        return {...cached.entry};
+      const response=await env.STORES.get(env.STORES.idFromName(String(id))).fetch(
+        'https://store.internal/storefront-entry',{headers:{'X-Verified-Registration':JSON.stringify(proof)}});
+      if(!response.ok)return null;
+      const {storeId,instanceId,edgeKey,revision:current}=await response.json();
+      if(storeId!==id||instanceId!==proof.serverInstanceId)return null;
+      const entry={storeId,instanceId,edgeKey};
+      if(db&&current&&recentOrigins.size<32)
+        recentOrigins.set(id,{entry:{...entry},revision:current,identity,until:now+120000});
+      return entry;
     }catch{return null;}
   }));
   return stores.filter(Boolean);
@@ -75,23 +125,68 @@ export function authenticate(request,body,now=Date.now()){
     return {fingerprint:hash(cert.raw),nonce,time:Number(time)};
   }catch(error){if(error instanceof Denied)throw error;reject(401,'Invalid server proof.');}
 }
-async function checked(response){
-  if(!response.ok)throw new Error('Provisioning dependency unavailable.');
-  return response.json();
+// Keep the deadline through the last byte without leaving a timer behind
+// on an idle Durable Object. Stream large peer replies with backpressure.
+async function peerResponse(url,options,timeout){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+    const response=await fetch(url,{...options,signal:controller.signal});
+    if(response.status>=300&&response.status<400||!response.headers.get('Content-Type')?.startsWith('application/json')||!response.body){
+      controller.abort();
+      throw new Error('Store offline');
+    }
+    const reader=response.body.getReader();
+    const release=()=>clearTimeout(timer);
+    reader.closed.then(release,release);
+    const body=new ReadableStream({
+      async pull(stream){
+        const {done,value}=await reader.read();
+        if(done)stream.close();else stream.enqueue(value);
+      },
+      cancel(reason){release();return reader.cancel(reason);}
+    });
+    return new Response(body,{status:response.status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+  }catch(error){clearTimeout(timer);throw error;}
+}
+async function checkedJson(url,options,timeout=10000,requireJson=false){
+  // Release the timer before the object goes idle, including on parse errors.
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+    const response=await fetch(url,{...options,signal:controller.signal});
+    if(!response.ok||requireJson&&!response.headers.get('Content-Type')?.startsWith('application/json')){
+      controller.abort();
+      throw new Error('Provisioning dependency unavailable.');
+    }
+    return await response.json();
+  }finally{clearTimeout(timer);}
+}
+async function registeredServers(env,locationId){
+  const origin=new URL(env.SUPABASE_URL);
+  if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/')throw new Error('Invalid registry configuration.');
+  const result=await checkedJson(new URL('/rest/v1/rpc/smartstock_server_registry',origin),{
+    method:'POST',headers:{apikey:env.SUPABASE_SERVER_KEY,'Content-Type':'application/json',
+      ...(env.SUPABASE_SERVER_KEY?.startsWith('eyJ')?{Authorization:`Bearer ${env.SUPABASE_SERVER_KEY}`}:{})},
+    body:JSON.stringify({p_action:'LIST',p_payload:{location_id:locationId}})});
+  return result.servers||[];
 }
 export async function activeServer(env,payload,fingerprint){
   if(!/^[a-f0-9-]{36}$/.test(payload.serverInstanceId||''))reject(400,'Invalid server identity.');
-  const origin=new URL(env.SUPABASE_URL);
-  if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/')throw new Error('Invalid registry configuration.');
-  const result=await checked(await fetch(new URL('/rest/v1/rpc/smartstock_server_registry',origin),{
-    method:'POST',headers:{apikey:env.SUPABASE_SERVER_KEY,'Content-Type':'application/json',
-      ...(env.SUPABASE_SERVER_KEY?.startsWith('eyJ')?{Authorization:`Bearer ${env.SUPABASE_SERVER_KEY}`}:{})},
-    body:JSON.stringify({p_action:'LIST',p_payload:{location_id:payload.locationId}}),signal:AbortSignal.timeout(10000)}));
-  const server=result.servers?.find(s=>s.serverInstanceId===payload.serverInstanceId);
+  const servers=await registeredServers(env,payload.locationId);
+  return requireActiveServer(servers,payload,fingerprint);
+}
+function requireActiveServer(servers,payload,fingerprint){
+  const server=servers.find(s=>s.serverInstanceId===payload.serverInstanceId);
   if(!server||server.locationId!==payload.locationId||server.role!=='PRIMARY'||
     server.certificateFingerprint?.toLowerCase()!==fingerprint||!Number.isSafeInteger(server.generation)||server.generation<=0)
     reject(403,'Only the registered active store server can provision network access.');
   return server;
+}
+function routingError(request,error){
+  if(new URL(request.url).pathname===keyRelay&&!(error instanceof Denied))
+    return keyError(503,'KEY_ROUTING_UNAVAILABLE','Cross-store routing is temporarily unavailable. Check the key at its home store before retrying a save.',true);
+  return json({error:error instanceof Denied?error.message:'Provisioning unavailable.'},error.status||503);
 }
 export default {async fetch(request,env){
   try {
@@ -156,7 +251,7 @@ export default {async fetch(request,env){
     // Release the source object's queue before addressing the destination.
     return await env.STORES.get(env.STORES.idFromName(String(payload.targetLocationId))).fetch(new Request('https://store.internal'+(peer?'/peer-forward':keyForward),{
       method:'POST',body:JSON.stringify({origin:payload.locationId,target:payload.targetLocationId,request:payload.request,relay:path})}));
-  }catch(error){return json({error:error instanceof Denied?error.message:'Provisioning unavailable.'},error.status||503);}
+  }catch(error){return routingError(request,error);}
 }};
 
 export class StoreNetwork {
@@ -180,11 +275,8 @@ export class StoreNetwork {
       const data=(peer.name==='loyalty'?'':`${peer.path}\n`)+`${origin}\n${stamp}\n${request}`;
       const signature=createHmac('sha256',credential).update(data).digest('hex');
       const [originHeader,timeHeader,signatureHeader]=peer.headers;
-      const response=await fetch('https://'+host+peer.path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12500),body:request,
-        headers:{'Content-Type':'application/json',[originHeader]:String(origin),[timeHeader]:stamp,[signatureHeader]:signature,'X-SmartStock-Managed-Peer':'1'}});
-      if(response.status>=300&&response.status<400||!response.headers.get('Content-Type')?.startsWith('application/json'))
-        reject(503,'The selected store peer is unreachable.');
-      return new Response(response.body,{status:response.status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+      return await peerResponse('https://'+host+peer.path,{method:'POST',redirect:'manual',body:request,
+        headers:{'Content-Type':'application/json',[originHeader]:String(origin),[timeHeader]:stamp,[signatureHeader]:signature,'X-SmartStock-Managed-Peer':'1'}},12500);
     }catch(error){return json({error:error instanceof Denied?error.message:'The selected store peer is unreachable.'},error.status||503);}
   }
   async forwardKeys(internal){
@@ -198,20 +290,18 @@ export class StoreNetwork {
         return keyError(503,'KEY_ROUTE_NOT_READY','The selected store is renewing its automatic Store Keys route.',true);
       const time=String(Math.floor(Date.now()/1000));
       const signature=createHmac('sha256',saved.keyRelayKey).update(`${keyPeer}\n${origin}\n${time}\n${request}`).digest('hex');
-      const response=await fetch('https://'+keyHost(target,this.env.BASE_DOMAIN)+keyPeer,{
-        method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),body:request,
+      return await peerResponse('https://'+keyHost(target,this.env.BASE_DOMAIN)+keyPeer,{
+        method:'POST',redirect:'manual',body:request,
         headers:{'Content-Type':'application/json','X-Store-Key-Origin':String(origin),
-          'X-Store-Key-Time':time,'X-Store-Key-Signature':signature}});
-      if(response.status>=300&&response.status<400||!response.headers.get('Content-Type')?.startsWith('application/json'))throw new Error('Store offline');
-      return new Response(response.body,{status:response.status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+          'X-Store-Key-Time':time,'X-Store-Key-Signature':signature}},8000);
     } catch {
       return keyError(503,'KEY_STORE_UNREACHABLE','Could not reach the selected store over its automatic Store Keys route.',true);
     }
   }
   async api(path,method='GET',body){
-    const response=await checked(await fetch('https://api.cloudflare.com/client/v4'+path,{method,
+    const response=await checkedJson('https://api.cloudflare.com/client/v4'+path,{method,
       headers:{Authorization:`Bearer ${this.env.CF_API_TOKEN}`,'Content-Type':'application/json'},
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(10000)}));
+      ...(body===undefined?{}:{body:JSON.stringify(body)})});
     if(!response.success)throw new Error('Network provider rejected the operation.');
     return response.result;
   }
@@ -265,8 +355,18 @@ export class StoreNetwork {
     // Confirm the pre-approved reusable policy exists. Never create an Everyone,
     // Bypass or service-token policy on behalf of an enrolling store server.
     const policy=await this.api(account+'/access/policies/'+this.env.ADMIN_ACCESS_POLICY_ID);
+    const mfa=policy.mfa_config;
+    const independentMfa=mfa?.mfa_disabled===false&&Array.isArray(mfa.allowed_authenticators)&&
+      mfa.allowed_authenticators.length>0&&mfa.allowed_authenticators.every(method=>['security_key','totp'].includes(method))&&
+      /^0[smh]$/.test(mfa.session_duration);
     if(policy.decision!=='allow'||!policy.include?.length||!policy.include.every(r=>r.email?.email||r.group?.id)||
-      !policy.require?.some(r=>r.auth_method?.auth_method==='mfa'))reject(503,'Administrator policy must require MFA and an explicit identity group.');
+      !(independentMfa||policy.require?.some(r=>r.auth_method?.auth_method==='mfa')))reject(503,'Administrator policy must require MFA and an explicit identity group.');
+    if(independentMfa&&record.accessApp){
+      const app=await this.api(account+'/access/apps/'+record.accessApp);
+      if(app.domain!==hosts.adminHost||app.aud!==record.accessAud||app.mfa_config?.mfa_disabled===true||
+         app.policies?.length!==1||app.policies[0].id!==this.env.ADMIN_ACCESS_POLICY_ID)
+        reject(409,'Administrator application policy requires review.');
+    }
     if(!record.accessApp){
       const name='SmartStock store '+server.locationId+' administration';
       const apps=await this.api(account+'/access/apps?per_page=1000');
@@ -275,7 +375,7 @@ export class StoreNetwork {
       const app=matches[0]||await this.api(account+'/access/apps','POST',{name,
         domain:hosts.adminHost,type:'self_hosted',session_duration:'1h',
         policies:[{id:this.env.ADMIN_ACCESS_POLICY_ID}],app_launcher_visible:false});
-      if(app.name!==name||app.type!=='self_hosted'||app.domain!==hosts.adminHost||!app.aud||
+      if(app.name!==name||app.type!=='self_hosted'||app.domain!==hosts.adminHost||!app.aud||independentMfa&&app.mfa_config?.mfa_disabled===true||
         app.policies?.length!==1||app.policies[0].id!==this.env.ADMIN_ACCESS_POLICY_ID)
         reject(409,'Administrator application policy requires review.');
       record.accessApp=app.id;record.accessAud=app.aud;
@@ -293,6 +393,11 @@ export class StoreNetwork {
     if(auxiliary.scheduler)extra.push({hostname:supportHost,path:'^/scheduler(/.*)?$',service:'https://127.0.0.1:8446',originRequest:tls});
     if(auxiliary.careers)extra.push({hostname:supportHost,path:'^/register(/.*)?$',service:'https://127.0.0.1:8448',originRequest:tls});
     if(auxiliary.wallet)extra.push({hostname:supportHost,path:'^/wallet/enroll/.*$',service:'http://127.0.0.1:8447'});
+    // Public hosts must retain their original Host header for origin and callback checks.
+    const publicStaff=this.env.PUBLIC_STAFF_STORE_ID===String(server.locationId)?[
+      {hostname:'scheduler.'+this.env.BASE_DOMAIN,path:'^/(scheduler(/.*)?)?$',service:'https://127.0.0.1:8446',originRequest:tls},
+      {hostname:'careers.'+this.env.BASE_DOMAIN,path:'^/register(/.*)?$',service:'https://127.0.0.1:8448',originRequest:tls}
+    ]:[];
     const configuration={config:{ingress:[
       {hostname:hosts.websiteHost,path:'^/employees(/.*)?$',service:'https://127.0.0.1:8450',originRequest:{
         originServerName:record.upstreamTlsName,caPool:record.caPath}},
@@ -301,7 +406,7 @@ export class StoreNetwork {
       ...(storeKeys?[{hostname:keysHost,path:'^'+keyPeer+'$',service:'https://127.0.0.1:8451',
         originRequest:peerTls}]:[]),
       ...(storePeers?[{hostname:keysHost,path:'^/v1/loyalty/peer$',service:'https://127.0.0.1:8451',originRequest:peerTls}]:[]),
-      ...extra,
+      ...extra,...publicStaff,
       {service:'http_status:404'}]}};
     const configurationHash=hash(JSON.stringify(configuration));
     if(record.configurationHash!==configurationHash){
@@ -309,7 +414,8 @@ export class StoreNetwork {
       record.configurationHash=configurationHash;await this.state.storage.put('network',record);
     }
     const content=record.tunnelId+'.cfargotunnel.com';
-    for(const name of [hosts.websiteHost,hosts.adminHost,...(storeKeys||storePeers?[keysHost]:[]),...(extra.length?[supportHost]:[])])await this.dns(name,'CNAME',content,true,
+    for(const name of [hosts.websiteHost,hosts.adminHost,...(storeKeys||storePeers?[keysHost]:[]),...(extra.length?[supportHost]:[]),
+      ...publicStaff.map(rule=>rule.hostname)])await this.dns(name,'CNAME',content,true,
       record.previousTunnel?{type:'CNAME',content:record.previousTunnel+'.cfargotunnel.com'}:undefined);
     return {tunnelId:record.tunnelId,tunnelToken:await this.api(account+`/cfd_tunnel/${record.tunnelId}/token`),sshPublicKeys:keys};
   }
@@ -319,9 +425,16 @@ export class StoreNetwork {
         const saved=await this.state.storage.get('network');
         if(this.env.PROVISION_STOREFRONT_ENROLLMENT!=='true'||!saved?.storefrontEdgeKey||
           !saved.storefrontTunnelId||!storefrontStores(this.env).includes(saved.locationId))reject(404,'Storefront is unavailable.');
-        const active=await activeServer(this.env,{locationId:saved.locationId,serverInstanceId:saved.instanceId},saved.fingerprint);
+        // This route is private to the Worker binding. Older Worker versions
+        // supply no assertion during rollout and still need a full lookup.
+        const registration=request.headers.get('X-Verified-Registration');
+        const payload={locationId:saved.locationId,serverInstanceId:saved.instanceId};
+        if(!/^[a-f0-9-]{36}$/.test(saved.instanceId||''))reject(404,'Storefront registration is changing.');
+        const active=registration?requireActiveServer([JSON.parse(registration)],payload,saved.fingerprint)
+          :await activeServer(this.env,payload,saved.fingerprint);
         if(active.generation!==saved.generation)reject(404,'Storefront registration is changing.');
-        return json({storeId:saved.locationId,instanceId:saved.instanceId,edgeKey:saved.storefrontEdgeKey});
+        const revision=await entryRevision(this.env.ENROLLMENT_REVISIONS,saved.locationId);
+        return json({storeId:saved.locationId,instanceId:saved.instanceId,edgeKey:saved.storefrontEdgeKey,revision});
       }
       if(new URL(request.url).pathname==='/directory'){
         if(request.method==='GET'){
@@ -358,6 +471,7 @@ export class StoreNetwork {
       let record=await this.state.storage.get('network')||{};
       if(record.generation>server.generation)reject(403,'This server generation has been replaced.');
       if(record.instanceId&&record.instanceId!==server.serverInstanceId){
+        if(record.storefrontEdgeKey)await invalidateEntry(this.env,payload.locationId);
         // Fence the old connector before exposing its replacement. Existing SSH
         // sessions may require separate termination during the server handover.
         for(const id of [record.tunnelId,record.storefrontTunnelId].filter(Boolean))
@@ -416,6 +530,7 @@ export class StoreNetwork {
         }
         if(enroll&&!enrollmentReady)remote.storefrontError='The company storefront session key is missing or invalid.';
         if(record.storefrontEdgeKey&&payload.enrollStorefront===false&&payload.storefrontRouting===true){
+          await invalidateEntry(this.env,payload.locationId);
           record.storefrontEdgeKey=null;
           await this.state.storage.put('network',record);
         }
@@ -434,11 +549,8 @@ export class StoreNetwork {
         }
         if(remote.remoteReady&&this.env.PROVISION_STORE_DIRECTORY==='true'){
           try{
-            const response=await fetch('https://'+hosts.websiteHost+'/employees/health',{redirect:'manual',signal:AbortSignal.timeout(3500)});
-            if(response.ok&&response.headers.get('Content-Type')?.startsWith('application/json')){
-              const health=await response.json();
-              remote.staffVerified=health.ok===true&&health.locationId===payload.locationId;
-            }
+            const health=await checkedJson('https://'+hosts.websiteHost+'/employees/health',{redirect:'manual'},3500,true);
+            remote.staffVerified=health.ok===true&&health.locationId===payload.locationId;
           }catch{/* A new connector may start after this provisioning response. */}
         }
         const wantsStorefront=allowedStorefront&&(enrollmentReady||payload.storefrontRouting===true);
@@ -447,6 +559,7 @@ export class StoreNetwork {
             Object.assign(remote,await this.storefront(record,server));
             if(enrollmentReady){
               if(!record.storefrontEdgeKey){
+                await invalidateEntry(this.env,payload.locationId);
                 record.storefrontEdgeKey=randomBytes(32).toString('hex');
                 await this.state.storage.put('network',record);
               }
@@ -465,6 +578,6 @@ export class StoreNetwork {
       if(path==='/v1/dns/present'&&!matching.length)await this.api(base,'POST',{type:'TXT',name:payload.recordName,content:payload.value,ttl:60});
       if(path==='/v1/dns/cleanup')for(const item of matching)await this.api(base+'/'+item.id,'DELETE');
       return json({ok:true});
-    }catch(error){return json({error:error instanceof Denied?error.message:'Provisioning unavailable.'},error.status||503);}
+    }catch(error){return routingError(request,error);}
   }
 }

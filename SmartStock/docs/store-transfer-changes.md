@@ -10,10 +10,17 @@ directly in the right-hand workspace. **Save changes** requests the edit;
 transfer. The destination stays fixed; cancel and create a new transfer to change
 stores. Unsaved changes are protected when changing transfers or closing.
 
-For a new transfer, choose a destination, search products by name or SKU, select
-a result, enter a quantity, and choose **Add item**. Down/Enter also select and add
-a search result. Line quantities can be edited, and each line has a remove
-action. **Save draft** saves the unsent destination, items, quantities and note
+For a new transfer, choose a destination and search by name, SKU or barcode.
+Results include active inventory products and stock-tracked custom items.
+Choose the specific variant for items with options. Enter a whole-number
+quantity and choose **Add item**. A transfer can mix regular and custom items.
+
+Both stores need the updated server and matching custom catalogs. The destination
+matches the custom item by SKU and name, plus the variant SKU when applicable.
+If no unique match exists, synchronization waits for the catalog to be corrected.
+
+Use Down and Enter to select and add a search result. You can edit the
+quantity or remove any line. **Save draft** saves the unsent destination, items, quantities and note
 on this computer, separately for the current environment, source store and
 signed-in user. Drafts survive closing the window and restarting SmartStock.
 They do not reserve, deduct or synchronize stock and are not visible on other

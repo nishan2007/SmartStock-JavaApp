@@ -69,7 +69,10 @@ export default function ShirtPreview3D({shirt,design,color,artwork,side,onEdit}:
    };repaint.current=async()=>{try{await paint();}catch{if(!disposed){setFailed(true);setLoading(false);}}};await repaint.current();
   }catch{if(!disposed){setFailed(true);setLoading(false);}}}void load();
   const lost=(event:Event)=>{event.preventDefault();setFailed(true);setLoading(false);};renderer.domElement.addEventListener('webglcontextlost',lost);
-  return()=>{disposed=true;view.current=null;repaint.current=null;resize.disconnect();controls.dispose();renderer.domElement.removeEventListener('webglcontextlost',lost);dispose(scene);environment.dispose();renderer.dispose();renderer.domElement.remove();};
+  return()=>{disposed=true;view.current=null;repaint.current=null;resize.disconnect();controls.dispose();renderer.domElement.removeEventListener('webglcontextlost',lost);dispose(scene);environment.dispose();renderer.dispose();
+   // Switching designs creates a fresh canvas. Release this context before the next model mounts.
+   renderer.forceContextLoss();
+   renderer.domElement.remove();};
  },[shirt]);
  useEffect(()=>{void repaint.current?.();},[design,color,artwork,shirt]);
  function face(rear:boolean){const v=view.current;if(!v)return;v.camera.position.set(0,0,rear?-4.2:4.2);v.controls.target.set(0,0,0);v.controls.update();v.render();}

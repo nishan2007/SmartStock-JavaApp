@@ -1,7 +1,6 @@
 package ui.screens;
 
 import Receipt.CashDrawerCloseReceiptPrinter;
-import utils.CurrencyFormatter;
 import managers.HardwareSettingsManager;
 import managers.NavigationManager;
 import managers.PermissionManager;
@@ -12,27 +11,22 @@ import models.CashDrawerSession;
 import services.CashDrawerService;
 import services.LanApiClient;
 import ui.components.AppMenuBar;
-import ui.components.LoadingStatePanel;
 import ui.helpers.CachedUiLoader;
 import ui.helpers.SessionDataCache;
 import ui.helpers.UiTaskRunner;
 import ui.helpers.WindowHelper;
 
 import javax.swing.*;
-import javax.swing.border.EmptyBorder;
 import javax.swing.event.TableModelEvent;
 import javax.swing.table.DefaultTableModel;
-import javax.swing.table.DefaultTableCellRenderer;
 import java.awt.*;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.text.NumberFormat;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -40,42 +34,15 @@ public class BalanceDraw extends JFrame {
     private static final int[] DENOMINATIONS = {5000, 2000, 1000, 500, 100, 50, 20};
     private static final int[] PREFERRED_FLOAT_DENOMINATIONS = {20, 100, 500, 1000};
     private static final int[] FLOAT_FILL_DENOMINATIONS = {1000, 500, 100, 20};
-    private static final NumberFormat CURRENCY = CurrencyFormatter.create(Locale.US);
     private static final DateTimeFormatter DISPLAY_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a");
-    private static final Color MATCH_COLOR = new Color(34, 139, 34);
-    private static final Color VARIANCE_COLOR = new Color(190, 38, 20);
-    private static final Color METRIC_TEXT_COLOR = new Color(31, 41, 55);
-
-    private final JLabel statusLabel = new JLabel("Loading draw status...");
-    private final JLabel drawerLabel = new JLabel();
-    private final JLabel mainCashierLabel = new JLabel();
-    private final JLabel currentCashierLabel = new JLabel();
-    private final JLabel openedLabel = new JLabel();
-    private final JLabel expectedLabel = new JLabel();
-    private final JLabel countedLabel = new JLabel();
-    private final JLabel floatLabel = new JLabel();
+    private final BalanceDrawView view;
     private String pendingMutationKey;
     private String pendingMutationFingerprint;
-    private final JLabel cihLabel = new JLabel();
-    private final JLabel varianceLabel = new JLabel();
-    private final JLabel draftStatusLabel = new JLabel(" ");
     private final Timer draftTimer = new Timer(700, e -> saveServerDraft("COUNT_EDIT"));
     private int draftRevision;
-    private boolean draftSaving;
-    private boolean draftDirty;
-    private String pendingDraftEventType = "COUNT_EDIT";
+    private DrawerDraftBuffer drafts;
     private final DefaultTableModel denominationModel;
-    private final JTable denominationTable;
-    private final JButton startButton = new JButton("Start Draw");
-    private final JButton calculateFloatButton = new JButton("Calculate Float");
-    private final JButton clearQtyButton = new JButton("Clear Qty");
-    private final JButton handoverButton = new JButton("Confirm Handover");
-    private final JButton closeButton = new JButton("Close Draw");
-    private final JButton editClosedButton = new JButton("Edit Closed Draw");
-    private final JButton reprintCloseButton = new JButton("Reprint Draw Close Receipt");
-    private final JButton refreshButton = new JButton("Refresh");
-    private final JButton backButton = new JButton("Main Menu");
-
+    private services.OverseasCashService.DrawerCash overseasCash;
     private CashDrawerSession activeSession;
     private CashDrawerHandover pendingHandover;
     private BigDecimal expectedCash = BigDecimal.ZERO;
@@ -86,37 +53,33 @@ public class BalanceDraw extends JFrame {
     private Map<Integer, Integer> configuredFloatMix = CashDrawerService.DEFAULT_FLOAT_MIX;
     private boolean floatCalculated;
     private boolean updatingTable;
-    private final LoadingStatePanel loadingState = new LoadingStatePanel();
+
 
     public BalanceDraw() {
         setTitle("Balance Draw");
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-        setSize(820, 660);
-        setLayout(new BorderLayout(14, 14));
+        setSize(1280, 760);
+        setExtendedState(JFrame.MAXIMIZED_BOTH);
         setJMenuBar(AppMenuBar.create(this, "BalanceDraw"));
         draftTimer.setRepeats(false);
-        addWindowListener(new java.awt.event.WindowAdapter(){@Override public void windowClosing(java.awt.event.WindowEvent e){if(draftDirty||draftTimer.isRunning())saveServerDraft(pendingDraftEventType);}});
 
-        denominationModel = new DefaultTableModel(new Object[]{"$$", "QTY", "FLOAT", "CIH"}, 0) {
+        denominationModel = new DefaultTableModel(new Object[]{"Note", "Qty", "Float (pieces)", "Remove (pieces)"}, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
                 return column == 1 && activeSession != null && row < DENOMINATIONS.length
                         && (pendingHandover==null || !java.util.Objects.equals(activeSession.currentCashierUserId(),SessionManager.getCurrentUserId()));
             }
 
-            @Override
-            public Class<?> getColumnClass(int columnIndex) {
-                return columnIndex == 1 || columnIndex == 2 || columnIndex == 3 ? Integer.class : String.class;
-            }
         };
-        denominationTable = new JTable(denominationModel);
-        denominationTable.addFocusListener(new java.awt.event.FocusAdapter(){@Override public void focusLost(java.awt.event.FocusEvent e){if(denominationTable.isEditing())denominationTable.getCellEditor().stopCellEditing();if(draftDirty||draftTimer.isRunning())saveServerDraft(pendingDraftEventType);}});
-        denominationTable.setRowHeight(30);
-        denominationTable.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
-        denominationTable.getTableHeader().setReorderingAllowed(false);
-        denominationTable.setDefaultRenderer(Object.class, new CashCountRenderer());
-        denominationTable.setDefaultRenderer(Integer.class, new CashCountRenderer());
-        denominationTable.getModel().addTableModelListener(e -> {
+        view = new BalanceDrawView(denominationModel);
+        setContentPane(view);
+        UiTaskRunner.submit(this, "balance-draw.branding", () -> {
+            var settings = managers.CompanyCustomizationManager.loadReceiptSettings();
+            var logo = managers.CompanyCustomizationManager.loadCompanyLogo(settings);
+            return logo == null ? null : new ImageIcon(ui.design.DeckersLogoManager.scaleToFit(logo, 108, 42));
+        }, view.title::setIcon, error -> view.title.setIcon(null));
+        view.notes.addTableModelListener(e -> saveQuantityDraft());
+        view.denominationTable.getModel().addTableModelListener(e -> {
             if (!updatingTable && e.getType() == TableModelEvent.UPDATE && e.getColumn() == 1) {
                 if (allQuantityCellsReady()) {
                     currentFloatCounts = calculateFloatCountsFromDrawer();
@@ -130,24 +93,16 @@ public class BalanceDraw extends JFrame {
             }
         });
 
-        JPanel root = new JPanel(new BorderLayout(14, 14));
-        root.setBorder(new EmptyBorder(20, 20, 20, 20));
-        root.setBackground(new Color(245, 247, 250));
-        root.add(buildHeaderPanel(), BorderLayout.NORTH);
-        root.add(buildCenterPanel(), BorderLayout.CENTER);
-        root.add(buildFooterPanel(), BorderLayout.SOUTH);
-        add(root, BorderLayout.CENTER);
-
-        startButton.addActionListener(e -> startDraw());
-        calculateFloatButton.addActionListener(e -> calculateFloat());
-        clearQtyButton.addActionListener(e -> clearQuantities());
-        handoverButton.addActionListener(e -> confirmHandover());
-        closeButton.addActionListener(e -> closeDraw());
-        editClosedButton.addActionListener(e -> editClosedDraw());
-        reprintCloseButton.addActionListener(e -> reprintClosedDraw());
-        reprintCloseButton.setEnabled(PermissionManager.hasPermission("BALANCE_DRAWER"));
-        refreshButton.addActionListener(e -> loadState());
-        backButton.addActionListener(e -> NavigationManager.showMainMenu(this));
+        view.startButton.addActionListener(e -> startDraw());
+        view.calculateFloatButton.addActionListener(e -> calculateFloat());
+        view.clearQtyButton.addActionListener(e -> clearQuantities());
+        view.handoverButton.addActionListener(e -> confirmHandover());
+        view.closeButton.addActionListener(e -> closeDraw());
+        view.editClosedButton.addActionListener(e -> editClosedDraw());
+        view.reprintCloseButton.addActionListener(e -> reprintClosedDraw());
+        view.reprintCloseButton.setEnabled(PermissionManager.hasPermission("BALANCE_DRAWER"));
+        view.refreshButton.addActionListener(e -> loadState());
+        view.backButton.addActionListener(e -> NavigationManager.showMainMenu(this));
 
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -158,182 +113,118 @@ public class BalanceDraw extends JFrame {
         });
     }
 
-    private JPanel buildHeaderPanel() {
-        JPanel panel = new JPanel(new BorderLayout(12, 8));
-        panel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Balance Draw");
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 28));
-        titleLabel.setForeground(new Color(31, 41, 55));
-        statusLabel.setForeground(new Color(75, 85, 99));
-
-        JPanel titleStack = new JPanel();
-        titleStack.setOpaque(false);
-        titleStack.setLayout(new BoxLayout(titleStack, BoxLayout.Y_AXIS));
-        titleStack.add(titleLabel);
-        titleStack.add(Box.createVerticalStrut(4));
-        titleStack.add(statusLabel);
-
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setOpaque(false);
-        actions.add(reprintCloseButton);
-        actions.add(refreshButton);
-        actions.add(backButton);
-
-        panel.add(titleStack, BorderLayout.WEST);
-        panel.add(actions, BorderLayout.EAST);
-        return panel;
-    }
-
-    private final JPanel overseasCashPanel=new JPanel(new GridLayout(2,3,8,8));
-    private final JLabel overseasExpectedLabel=new JLabel();
-    private final JTextField overseasCountField=new JTextField();
-    private final JTextField overseasReasonField=new JTextField();
-    private services.OverseasCashService.DrawerCash overseasCash;
-    private JPanel buildCenterPanel() {
-        JPanel panel = new JPanel(new BorderLayout(14, 14));
-        panel.setOpaque(false);
-        panel.add(buildSummaryPanel(), BorderLayout.NORTH);
-
-        JScrollPane tableScroll = new JScrollPane(denominationTable);
-        tableScroll.setBorder(BorderFactory.createTitledBorder("Cash Count"));
-        panel.add(tableScroll, BorderLayout.CENTER);
-        overseasCashPanel.setBorder(BorderFactory.createTitledBorder("Overseas-order cash - count separately; no float or change"));
-        overseasCashPanel.add(new JLabel("Expected overseas cash"));overseasCashPanel.add(new JLabel("Counted / hand over to store fund"));overseasCashPanel.add(new JLabel("Shortage / overage reason"));
-        overseasCashPanel.add(overseasExpectedLabel);overseasCashPanel.add(overseasCountField);overseasCashPanel.add(overseasReasonField);
-        overseasCashPanel.setVisible(false);panel.add(overseasCashPanel,BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private JPanel buildSummaryPanel() {
-        JPanel panel = new JPanel(new GridLayout(3, 3, 10, 10));
-        panel.setOpaque(false);
-        panel.add(metric("Drawer", drawerLabel));
-        panel.add(metric("Main Cashier", mainCashierLabel));
-        panel.add(metric("Current Cashier", currentCashierLabel));
-        panel.add(metric("Opened", openedLabel));
-        panel.add(metric("Expected", expectedLabel));
-        panel.add(metric("Counted", countedLabel));
-        panel.add(metric("Float", floatLabel));
-        panel.add(metric("CIH", cihLabel));
-        panel.add(metric("Variance", varianceLabel));
-        return panel;
-    }
-
-    private JPanel metric(String title, JLabel valueLabel) {
-        JPanel panel = new JPanel(new BorderLayout(4, 4));
-        panel.setBackground(Color.WHITE);
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(220, 224, 230)),
-                new EmptyBorder(10, 10, 10, 10)
-        ));
-        JLabel titleLabel = new JLabel(title);
-        titleLabel.setForeground(new Color(75, 85, 99));
-        valueLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
-        valueLabel.setForeground(METRIC_TEXT_COLOR);
-        panel.add(titleLabel, BorderLayout.NORTH);
-        panel.add(valueLabel, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private JPanel buildFooterPanel() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        panel.setOpaque(false);
-        panel.add(startButton);
-        panel.add(calculateFloatButton);
-        panel.add(clearQtyButton);
-        panel.add(handoverButton);
-        panel.add(closeButton);
-        panel.add(editClosedButton);
-        panel.add(draftStatusLabel);
-        panel.add(loadingState);
-        return panel;
-    }
-
     private void loadState() {
         if (!PermissionManager.hasPermission("BALANCE_DRAWER")) {
-                statusLabel.setText("You do not have permission to balance draws.");
-            startButton.setEnabled(false);
-            calculateFloatButton.setEnabled(false);
-            clearQtyButton.setEnabled(false);
-            handoverButton.setEnabled(false);
-            closeButton.setEnabled(false);
-            editClosedButton.setEnabled(false);
+                view.statusLabel.setText("You do not have permission to balance draws.");
+            drafts = null;
+            draftTimer.stop();
+            view.setOverseas(null, true, false);
+            view.startButton.setEnabled(false);
+            view.calculateFloatButton.setEnabled(false);
+            view.clearQtyButton.setEnabled(false);
+            view.handoverButton.setEnabled(false);
+            view.closeButton.setEnabled(false);
+            view.editClosedButton.setEnabled(false);
             return;
         }
 
         CachedUiLoader.load(this, "cash-drawer:state", LanApiClient.CashDrawerRegisterState.class,
-                SessionDataCache.SCREEN_TTL, loadingState,
+                SessionDataCache.SCREEN_TTL, view.loadingState,
                 LanApiClient::loadCashDrawerRegisterState, this::applyState);
     }
 
     private void applyState(LanApiClient.CashDrawerRegisterState state) {
             Long previousSession=activeSession==null?null:activeSession.sessionId();
-            overseasCash=state.overseasCash();overseasCashPanel.setVisible(overseasCash!=null&&overseasCash.enabled());
-            overseasExpectedLabel.setText(overseasCash==null?"":CURRENCY.format(overseasCash.expected()));
-            if(state.session()==null||!java.util.Objects.equals(previousSession,state.session().sessionId())){overseasCountField.setText("");overseasReasonField.setText("");}
-            activeSession=state.session();pendingHandover=state.pendingHandover();drawerLabel.setText(state.drawerName()==null?"Unassigned":state.drawerName());
-            handoverButton.setText(pendingHandover==null?"Confirm Handover":"Confirm Handover / Resume Draw");
+            boolean handoverChanged = !java.util.Objects.equals(pendingHandover, state.pendingHandover());
+            activeSession = state.session();
+            pendingHandover = state.pendingHandover();
+            boolean changed = activeSession == null || !java.util.Objects.equals(previousSession, activeSession.sessionId());
+            if (changed || handoverChanged) {
+                draftTimer.stop();
+                drafts = null;
+                draftRevision = 0;
+                BalanceDrawView.cancelEdit(view.denominationTable);
+                view.draftStatusLabel.setText(" ");
+            }
+            overseasCash = activeSession == null ? null : state.overseasCash();
+            view.showSession(activeSession != null);
+            updatingTable = true;
+            try {
+                view.setOverseas(overseasCash, changed || handoverChanged, pendingHandover == null);
+            } finally {
+                updatingTable = false;
+            }
+            String device = activeSession == null ? null : activeSession.deviceName();
+            view.drawerLabel.setText((device == null || device.isBlank() ? "" : device + " / ")
+                    + (state.drawerName() == null ? "Unassigned" : state.drawerName()));
+            view.handoverButton.setText(pendingHandover==null?"Confirm Handover":"Confirm Handover / Resume Draw");
             if (state.drawerId()==null) {
-                statusLabel.setText("This register is not assigned to an active cash drawer.");
-                mainCashierLabel.setText("-");
-                currentCashierLabel.setText("-");
-                startButton.setEnabled(false);
-                calculateFloatButton.setEnabled(false);
-                clearQtyButton.setEnabled(false);
-                handoverButton.setEnabled(false);
-                closeButton.setEnabled(false);
-                editClosedButton.setEnabled(true);
+                view.openedLabel.setText("-");
+                view.expectedLabel.setText("-");
+                view.statusLabel.setText("This register is not assigned to an active cash drawer.");
+                view.mainCashierLabel.setText("-");
+                view.currentCashierLabel.setText("-");
+                view.startButton.setEnabled(false);
+                view.calculateFloatButton.setEnabled(false);
+                view.clearQtyButton.setEnabled(false);
+                view.handoverButton.setEnabled(false);
+                view.closeButton.setEnabled(false);
+                view.editClosedButton.setEnabled(true);
                 resetTable(BigDecimal.ZERO);
                 return;
             }
 
             if (activeSession == null) {
-                statusLabel.setText("No draw is open. Start the draw before taking cash.");
-                mainCashierLabel.setText("-");
-                currentCashierLabel.setText("-");
-                openedLabel.setText("-");
+                view.statusLabel.setText("No draw is open. Start the draw before taking cash.");
+                view.mainCashierLabel.setText("-");
+                view.currentCashierLabel.setText("-");
+                view.openedLabel.setText("-");
                 expectedCash = BigDecimal.ZERO;
-                expectedLabel.setText("-");
-                startButton.setEnabled(true);
-                calculateFloatButton.setEnabled(false);
-                clearQtyButton.setEnabled(false);
-                handoverButton.setEnabled(false);
-                closeButton.setEnabled(false);
-                editClosedButton.setEnabled(true);
+                view.expectedLabel.setText("-");
+                view.startButton.setEnabled(true);
+                view.calculateFloatButton.setEnabled(false);
+                view.clearQtyButton.setEnabled(false);
+                view.handoverButton.setEnabled(false);
+                view.closeButton.setEnabled(false);
+                view.editClosedButton.setEnabled(true);
                 resetTable(BigDecimal.ZERO);
                 return;
             }
 
             expectedCash = state.expectedCash();
             configuredFloatMix = state.floatMix();
-            statusLabel.setText("Draw is open. Count cash for handover or final close.");
-            mainCashierLabel.setText(displayName(activeSession.mainCashierName()));
-            currentCashierLabel.setText(displayName(activeSession.currentCashierName()));
-            openedLabel.setText(activeSession.openedAt() == null ? "" : DISPLAY_FORMAT.format(activeSession.openedAt().toLocalDateTime()));
-            expectedLabel.setText(CURRENCY.format(expectedCash));
-            startButton.setEnabled(false);
-            calculateFloatButton.setEnabled(true);
-            clearQtyButton.setEnabled(true);
-            handoverButton.setEnabled(true);
-            closeButton.setEnabled(true);
+            view.statusLabel.setText("Draw is open. Count cash for handover or final close.");
+            view.mainCashierLabel.setText(displayName(activeSession.mainCashierName()));
+            view.currentCashierLabel.setText(displayName(activeSession.currentCashierName()));
+            view.openedLabel.setText(activeSession.openedAt() == null ? "" : DISPLAY_FORMAT.format(activeSession.openedAt().toLocalDateTime()));
+            view.expectedLabel.setText(BalanceSheet.money(expectedCash));
+            view.startButton.setEnabled(false);
+            view.calculateFloatButton.setEnabled(true);
+            view.clearQtyButton.setEnabled(true);
+            view.handoverButton.setEnabled(true);
+            view.closeButton.setEnabled(true);
             if(pendingHandover!=null) {
-                statusLabel.setText("Awaiting takeover. The next cashier must recount and confirm to resume the draw.");
-                handoverButton.setEnabled(!java.util.Objects.equals(activeSession.currentCashierUserId(),SessionManager.getCurrentUserId()));
+                view.statusLabel.setText("Awaiting takeover. The next cashier must recount and confirm to resume the draw.");
+                view.handoverButton.setEnabled(!java.util.Objects.equals(activeSession.currentCashierUserId(),SessionManager.getCurrentUserId()));
                 boolean incoming=!java.util.Objects.equals(activeSession.currentCashierUserId(),SessionManager.getCurrentUserId());
-                calculateFloatButton.setEnabled(incoming);
-                clearQtyButton.setEnabled(incoming);
-                closeButton.setEnabled(false);
-                clearQuantityDraft(activeSession.sessionId());
+                view.calculateFloatButton.setEnabled(incoming);
+                view.clearQtyButton.setEnabled(incoming);
+                view.closeButton.setEnabled(false);
+                if (handoverChanged) DrawerDraftBuffer.clear(activeSession.sessionId());
             } else {
                 boolean incoming=!java.util.Objects.equals(activeSession.currentCashierUserId(),SessionManager.getCurrentUserId());
-                handoverButton.setEnabled(true);
-                handoverButton.setText(incoming?"Take Over Cash":"Confirm Handover");
-                if(incoming)statusLabel.setText("Count the cash to take over if the previous cashier could not complete handover.");
+                view.handoverButton.setEnabled(true);
+                view.handoverButton.setText(incoming?"Take Over Cash":"Confirm Handover");
+                if(incoming)view.statusLabel.setText("Count the cash to take over if the previous cashier could not complete handover.");
             }
-            editClosedButton.setEnabled(false);
+            view.editClosedButton.setEnabled(false);
+            if (drafts != null && (draftTimer.isRunning() || drafts.writing() != null
+                    || view.overseasTable.isEditing() || view.denominationTable.isEditing())) {
+                recalculateDenominations();
+                return;
+            }
+            drafts = DrawerDraftBuffer.forSession(activeSession.sessionId());
             resetTable(activeSession.openingCash());
-            if(pendingHandover==null)restoreQuantityDraft(activeSession.sessionId());
             restoreServerDraft(activeSession.sessionId());
     }
 
@@ -343,6 +234,7 @@ public class BalanceDraw extends JFrame {
     }
 
     private void confirmHandover() {
+        if (!view.commitCounts()) return;
         if (activeSession == null) {
             return;
         }
@@ -370,19 +262,19 @@ public class BalanceDraw extends JFrame {
             }
         }
         final String notes=takeoverReason==null?null:takeoverReason.trim();
-        String attribution = "\nPre-handover shortage/overage: " + CURRENCY.format(variance)
+        String attribution = "\nPre-handover shortage/overage: " + BalanceSheet.money(variance)
                 + "\nAttributed to: " + displayName(activeSession.currentCashierName())
                 + "\nThe incoming cashier starts with the accepted cash count.";
         int confirm = JOptionPane.showConfirmDialog(
                 this,
                 unattended ? "Take over cash from " + displayName(activeSession.currentCashierName())
-                        + " with " + CURRENCY.format(countedCash) + "?\nThe previous cashier has not confirmed this count."
+                        + " with " + BalanceSheet.money(countedCash) + "?\nThe previous cashier has not confirmed this count."
                         + "\nReason: " + notes + attribution
                 : pendingHandover==null
-                        ? "Confirm your outgoing count of " + CURRENCY.format(countedCash) + "?\nThe draw will await the next cashier's recount and acceptance." + attribution
+                        ? "Confirm your outgoing count of " + BalanceSheet.money(countedCash) + "?\nThe draw will await the next cashier's recount and acceptance." + attribution
                         : "Accept the draw from " + displayName(activeSession.currentCashierName())
                           + " as " + displayName(SessionManager.getCurrentUserDisplayName())
-                          + " with " + CURRENCY.format(countedCash) + " and resume the draw?" + attribution,
+                          + " with " + BalanceSheet.money(countedCash) + " and resume the draw?" + attribution,
                 "Confirm Handover",
                 JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.WARNING_MESSAGE
@@ -393,26 +285,28 @@ public class BalanceDraw extends JFrame {
         boolean accepting=pendingHandover!=null;
         long sessionId=activeSession.sessionId();String key=mutationKey("handover|"+sessionId+"|"+accepting+"|"+unattended+"|"+previousCashier+"|"+notes+"|"+countedCash);
         var quantities=quantitySnapshot();var floats=floatSnapshot();var floatTotal=currentFloatTotal;var cih=currentCihTotal;
-        draftTimer.stop();draftDirty=false;
+        draftTimer.stop();
         UiTaskRunner.submit(this,"cash-drawer.handover",()->LanApiClient.handoverCashDrawer(sessionId,countedCash,notes,quantities,floats,floatTotal,cih,key,accepting,unattended,previousCashier),handover->{clearMutationKey();SessionDataCache.invalidate("cash-drawer:");
-            clearQuantityDraft(sessionId);
+            DrawerDraftBuffer.clear(sessionId);
+            drafts = null;
             JOptionPane.showMessageDialog(
                     this,
                     handover.toUserName()==null ? "Outgoing count confirmed. The next cashier must sign in, recount, and confirm to resume the draw."
                     : "Draw resumed.\nFrom: " + displayName(handover.fromUserName())
                             + "\nTo: " + displayName(handover.toUserName())
-                            + "\nCounted: " + CURRENCY.format(handover.countedCash())
+                            + "\nCounted: " + BalanceSheet.money(handover.countedCash())
             );
             loadState();
         },ex->JOptionPane.showMessageDialog(this,"Failed to confirm handover: "+ex.getMessage(),"Balance Draw",JOptionPane.ERROR_MESSAGE));
     }
 
     private void closeDraw() {
+        if (!view.commitCounts()) return;
         if (activeSession == null) {
             return;
         }
         BigDecimal countedCash = countedTotal();
-        if (!floatCalculated) {
+        if (!floatCalculated || !allQuantityCellsReady()) {
             JOptionPane.showMessageDialog(
                     this,
                     "Enter all bill quantities, then click Calculate Float before closing the draw.",
@@ -424,7 +318,7 @@ public class BalanceDraw extends JFrame {
         if (countedCash.compareTo(activeSession.openingCash()) < 0) {
             JOptionPane.showMessageDialog(
                     this,
-                    "Counted cash is below the required float of " + CURRENCY.format(activeSession.openingCash()) + ".",
+                    "Counted cash is below the required float of " + BalanceSheet.money(activeSession.openingCash()) + ".",
                     "Balance Draw",
                     JOptionPane.WARNING_MESSAGE
             );
@@ -433,38 +327,43 @@ public class BalanceDraw extends JFrame {
         if (currentFloatTotal.compareTo(activeSession.openingCash()) != 0) {
             JOptionPane.showMessageDialog(
                     this,
-                    "The calculated float is " + CURRENCY.format(currentFloatTotal)
-                            + ", but the required float is " + CURRENCY.format(activeSession.openingCash()) + ".\n"
+                    "The calculated float is " + BalanceSheet.money(currentFloatTotal)
+                            + ", but the required float is " + BalanceSheet.money(activeSession.openingCash()) + ".\n"
                             + "Add enough counted cash to preserve the required float before closing.",
                     "Float Cash Required",
                     JOptionPane.WARNING_MESSAGE
             );
             return;
         }
-        int confirm = JOptionPane.showConfirmDialog(
-                this,
-                "Close this draw with counted cash of " + CURRENCY.format(countedCash) + "?",
-                "Close Draw",
-                JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.WARNING_MESSAGE
-        );
-        if (confirm != JOptionPane.OK_OPTION) {
-            return;
+        BigDecimal overseasCount = null;
+        String overseasReason = "";
+        String message = "Close this draw with register cash of " + BalanceSheet.money(countedCash) + "?";
+        if (overseasCash != null && overseasCash.enabled()) {
+            overseasCount = view.notes.confirmedTotal();
+            if (overseasCount == null) {
+                JOptionPane.showMessageDialog(this, "Enter a whole quantity for every overseas note, including zero.");
+                return;
+            }
+            overseasReason = view.overseasReasonField.getText().trim();
+            if (overseasCount.compareTo(overseasCash.expected()) != 0 && overseasReason.isBlank()) {
+                JOptionPane.showMessageDialog(this, "Enter a reason for the overseas cash shortage or overage.");
+                view.overseasReasonField.requestFocusInWindow();
+                return;
+            }
+            message += "\nSeparate overseas handover to store fund: " + BalanceSheet.money(overseasCount);
         }
-        BigDecimal overseasCount=null;String overseasReason=overseasReasonField.getText().trim();
-        if(overseasCash!=null&&overseasCash.enabled()){
-            try{overseasCount=new BigDecimal(overseasCountField.getText().trim());if(overseasCount.signum()<0||overseasCount.scale()>2)throw new IllegalArgumentException();}
-            catch(Exception e){JOptionPane.showMessageDialog(this,"Enter the separately counted overseas cash (zero if none).");return;}
-            if(overseasCount.compareTo(overseasCash.expected())!=0&&overseasReason.isBlank()){JOptionPane.showMessageDialog(this,"Enter a reason for the overseas cash shortage or overage.");return;}
-        }
-        final BigDecimal finalOverseasCount=overseasCount;
-        long sessionId=activeSession.sessionId();String key=mutationKey("close|"+sessionId+"|"+countedCash+"|"+overseasCount+"|"+overseasReason);
+        if (JOptionPane.showConfirmDialog(this, message, "Close Draw", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return;
+        final String reason = overseasReason;
+        final BigDecimal finalOverseasCount = overseasCount;
+        var overseasNotes = overseasCount == null ? null : view.notes.snapshot();
+        long sessionId=activeSession.sessionId();String key=mutationKey("close|"+sessionId+"|"+countedCash+"|"+overseasCount+"|"+overseasReason+"|"+overseasNotes);
         BigDecimal closingCih=currentCihTotal;BigDecimal closingFloat=currentFloatTotal;
         List<CashDrawerCloseReceiptPrinter.BreakdownLine> closingBreakdown=closingCashBreakdown();
         draftTimer.stop();
         Map<String,Integer> finalQuantities=quantitySnapshot(),finalFloats=floatSnapshot();
         UiTaskRunner.submit(this,"cash-drawer.close",()->{
-            LanApiClient.CashDrawerCloseResult result=LanApiClient.closeCashDrawer(sessionId,countedCash,null,finalQuantities,finalFloats,closingFloat,closingCih,finalOverseasCount,overseasReason,key);
+            LanApiClient.CashDrawerCloseResult result=LanApiClient.closeCashDrawer(sessionId,countedCash,null,finalQuantities,finalFloats,closingFloat,closingCih,finalOverseasCount,reason,overseasNotes,key);
             String printError=null;
             try {
                 CashDrawerCloseReceiptPrinter.print(result.session(),closingCih,closingFloat,closingBreakdown,
@@ -475,15 +374,16 @@ public class BalanceDraw extends JFrame {
             }
             return new CloseDrawSnapshot(result,printError);
         },snapshot->{clearMutationKey();SessionDataCache.invalidate("cash-drawer:");
-            clearQuantityDraft(sessionId);
+            DrawerDraftBuffer.clear(sessionId);
+            drafts = null;
             LanApiClient.CashDrawerCloseResult result=snapshot.result();
             CashDrawerSession closed=result.session();String handlers=String.join(", ",result.handlers());
             JOptionPane.showMessageDialog(
                     this,
-                    "Draw closed.\nExpected: " + CURRENCY.format(closed.expectedCash())
-                            + "\nCounted: " + CURRENCY.format(closed.countedCash())
-                            + "\nCash to remove: " + CURRENCY.format(closed.cashToRemove())
-                            + "\nVariance: " + CURRENCY.format(closed.variance())
+                    "Draw closed.\nExpected: " + BalanceSheet.money(closed.expectedCash())
+                            + "\nCounted: " + BalanceSheet.money(closed.countedCash())
+                            + "\nCash to remove: " + BalanceSheet.money(closed.cashToRemove())
+                            + "\nVariance: " + BalanceSheet.money(closed.variance())
                             + "\nMain Cashier: " + displayName(closed.mainCashierName())
                             + "\nBalanced By: " + displayName(closed.balancedByName())
                             + "\nCash Handlers: " + (handlers.isBlank() ? "None" : handlers)
@@ -528,16 +428,16 @@ public class BalanceDraw extends JFrame {
         if(JOptionPane.showConfirmDialog(this,form,"Reprint Draw Close Receipt",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION)return;
         try{date.commitEdit();}catch(java.text.ParseException ex){JOptionPane.showMessageDialog(this,"Choose a valid date.");return;}
         String selectedDate=new java.text.SimpleDateFormat("yyyy-MM-dd").format((java.util.Date)date.getValue());
-        reprintCloseButton.setEnabled(false);
+        view.reprintCloseButton.setEnabled(false);
         UiTaskRunner.submit(this,"cash-drawer.reprint-list",()->LanApiClient.loadSubmittedDrawers(selectedDate),sessions->{
-            reprintCloseButton.setEnabled(true);
+            view.reprintCloseButton.setEnabled(true);
             if(sessions.isEmpty()){JOptionPane.showMessageDialog(this,"No submitted draws were found for this device's assigned drawer on "+selectedDate+".");return;}
             ClosedDrawOption[] options=sessions.stream().map(ClosedDrawOption::new).toArray(ClosedDrawOption[]::new);
             ClosedDrawOption selected=(ClosedDrawOption)JOptionPane.showInputDialog(this,"Choose a submitted draw:","Reprint Draw Close Receipt",JOptionPane.PLAIN_MESSAGE,null,options,options[0]);
             if(selected==null)return;
-            reprintCloseButton.setEnabled(false);
+            view.reprintCloseButton.setEnabled(false);
             UiTaskRunner.submit(this,"cash-drawer.reprint-load",()->LanApiClient.loadDrawerCloseReceipt(selectedDate,selected.session().sessionId()),receipt->{
-                if(!receipt.savedBreakdown()&&JOptionPane.showConfirmDialog(this,"This draw has no saved denomination breakdown. Print the available close summary?","Reprint Draw Close Receipt",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION){reprintCloseButton.setEnabled(true);return;}
+                if(!receipt.savedBreakdown()&&JOptionPane.showConfirmDialog(this,"This draw has no saved denomination breakdown. Print the available close summary?","Reprint Draw Close Receipt",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION){view.reprintCloseButton.setEnabled(true);return;}
                 UiTaskRunner.submit(this,"cash-drawer.reprint",()->{
                     List<CashDrawerCloseReceiptPrinter.BreakdownLine> lines=new ArrayList<>();
                     if(receipt.savedBreakdown())for(var entry:new java.util.TreeMap<>(receipt.denominationCounts()).entrySet()) {
@@ -548,13 +448,13 @@ public class BalanceDraw extends JFrame {
                     lines.sort(java.util.Comparator.comparingInt(CashDrawerCloseReceiptPrinter.BreakdownLine::denomination).reversed());
                     CashDrawerCloseReceiptPrinter.print(receipt.session(),receipt.cashInHand(),receipt.floatCash(),lines,receipt.handlers(),receipt.returnedAmount(),HardwareSettingsManager.getDefaultReceiptPrinter());
                     return true;
-                },done->{reprintCloseButton.setEnabled(true);JOptionPane.showMessageDialog(this,"Draw close receipt sent to the printer.");},this::reprintFailed);
+                },done->{view.reprintCloseButton.setEnabled(true);JOptionPane.showMessageDialog(this,"Draw close receipt sent to the printer.");},this::reprintFailed);
             },this::reprintFailed);
         },this::reprintFailed);
     }
 
     private void reprintFailed(Throwable failure) {
-        reprintCloseButton.setEnabled(true);
+        view.reprintCloseButton.setEnabled(true);
         JOptionPane.showMessageDialog(this,"Could not reprint the draw close receipt: "+failure.getMessage(),"Reprint Draw Close Receipt",JOptionPane.ERROR_MESSAGE);
     }
 
@@ -589,7 +489,7 @@ public class BalanceDraw extends JFrame {
             }
             int confirm = JOptionPane.showConfirmDialog(
                     this,
-                    "Correct " + selected + " to counted cash of " + CURRENCY.format(correctedCount) + "?",
+                    "Correct " + selected + " to counted cash of " + BalanceSheet.money(correctedCount) + "?",
                     "Confirm Closed Draw Correction",
                     JOptionPane.OK_CANCEL_OPTION,
                     JOptionPane.WARNING_MESSAGE
@@ -602,10 +502,10 @@ public class BalanceDraw extends JFrame {
             UiTaskRunner.submit(this,"cash-drawer.revise",()->LanApiClient.reviseCashDrawer(sessionId,correctedCount,notes,key),revised->{clearMutationKey();SessionDataCache.invalidate("cash-drawer:");
             JOptionPane.showMessageDialog(
                     this,
-                    "Closed draw corrected.\nExpected: " + CURRENCY.format(revised.expectedCash())
-                            + "\nCounted: " + CURRENCY.format(revised.countedCash())
-                            + "\nCash to remove: " + CURRENCY.format(revised.cashToRemove())
-                            + "\nVariance: " + CURRENCY.format(revised.variance())
+                    "Closed draw corrected.\nExpected: " + BalanceSheet.money(revised.expectedCash())
+                            + "\nCounted: " + BalanceSheet.money(revised.countedCash())
+                            + "\nCash to remove: " + BalanceSheet.money(revised.cashToRemove())
+                            + "\nVariance: " + BalanceSheet.money(revised.variance())
                             + "\nBalanced By: " + displayName(revised.balancedByName()),
                     "Edit Closed Draw",
                     JOptionPane.INFORMATION_MESSAGE
@@ -645,13 +545,13 @@ public class BalanceDraw extends JFrame {
         denominationModel.setRowCount(0);
         for (int denomination : DENOMINATIONS) {
             denominationModel.addRow(new Object[]{
-                    CURRENCY.format(denomination),
+                    BalanceSheet.money(BigDecimal.valueOf(denomination)),
                     null,
                     0,
                     0
             });
         }
-        denominationModel.addRow(new Object[]{"TOTAL", CURRENCY.format(BigDecimal.ZERO), CURRENCY.format(BigDecimal.ZERO), CURRENCY.format(BigDecimal.ZERO)});
+        denominationModel.addRow(new Object[]{"TOTAL", BalanceSheet.money(BigDecimal.ZERO), BalanceSheet.money(BigDecimal.ZERO), BalanceSheet.money(BigDecimal.ZERO)});
         updatingTable = false;
         recalculateDenominations();
     }
@@ -672,28 +572,25 @@ public class BalanceDraw extends JFrame {
             floatTotal = floatTotal.add(BigDecimal.valueOf((long) denomination * floatQty));
             cihTotal = cihTotal.add(BigDecimal.valueOf((long) denomination * cihQty));
         }
-        countedLabel.setText(CURRENCY.format(counted));
-        floatLabel.setText(CURRENCY.format(floatTotal));
-        BigDecimal expectedCih = expectedCash.subtract(expectedFloatCash);
-        cihLabel.setText(activeSession == null ? "-" : CURRENCY.format(expectedCih));
-        BigDecimal variance = counted.subtract(expectedCash);
-        varianceLabel.setText(activeSession == null ? "-" : CURRENCY.format(variance));
-        varianceLabel.setForeground(activeSession == null
-                ? METRIC_TEXT_COLOR
-                : variance.compareTo(BigDecimal.ZERO) == 0 ? MATCH_COLOR : VARIANCE_COLOR);
+        view.countedLabel.setText(BalanceSheet.money(counted));
+        view.floatLabel.setText(BalanceSheet.money(floatTotal));
+        view.cihLabel.setText(activeSession == null ? "-" : BalanceSheet.money(cihTotal));
+        if (activeSession == null) view.showVariance(view.varianceLabel, null);
+        else view.showVariance(view.varianceLabel, counted.subtract(expectedCash));
         currentFloatTotal = floatTotal;
         currentCihTotal = cihTotal;
         int totalRow = DENOMINATIONS.length;
         if (denominationModel.getRowCount() > totalRow) {
             denominationModel.setValueAt("TOTAL", totalRow, 0);
-            denominationModel.setValueAt(CURRENCY.format(counted), totalRow, 1);
-            denominationModel.setValueAt(CURRENCY.format(floatTotal), totalRow, 2);
-            denominationModel.setValueAt(CURRENCY.format(cihTotal), totalRow, 3);
+            denominationModel.setValueAt(BalanceSheet.money(counted), totalRow, 1);
+            denominationModel.setValueAt(BalanceSheet.money(floatTotal), totalRow, 2);
+            denominationModel.setValueAt(BalanceSheet.money(cihTotal), totalRow, 3);
         }
         updatingTable = false;
     }
 
     private void calculateFloat() {
+        if (!view.commitCounts()) return;
         if (activeSession == null) {
             return;
         }
@@ -713,9 +610,8 @@ public class BalanceDraw extends JFrame {
     }
 
     private void clearQuantities() {
-        if (activeSession != null) {
-            clearQuantityDraft(activeSession.sessionId());
-        }
+        BalanceDrawView.cancelEdit(view.denominationTable);
+
         updatingTable = true;
         for (int row = 0; row < DENOMINATIONS.length; row++) {
             denominationModel.setValueAt(0, row, 1);
@@ -730,69 +626,134 @@ public class BalanceDraw extends JFrame {
     }
 
     private void saveQuantityDraft() {
-        if (activeSession == null || updatingTable) return;
-        List<Integer> quantities = new ArrayList<>(DENOMINATIONS.length);
-        for (int row = 0; row < DENOMINATIONS.length; row++) {
-            quantities.add(isQuantityCellReady(row)?quantityAt(row,1):null);
+        if (activeSession == null || updatingTable || drafts == null) return;
+        drafts.local = draftRequest("COUNT_EDIT");
+        view.draftStatusLabel.setText("Saving…");
+        draftTimer.restart();
+    }
+
+    @Override public void dispose() {
+        if (view != null && activeSession != null && drafts != null) {
+            view.commitCounts();
+            if (draftTimer.isRunning()) saveServerDraft("COUNT_EDIT");
         }
-        SessionDataCache.put(quantityDraftKey(activeSession.sessionId()),
-                new QuantityDraft(new ArrayList<>(quantities)));
-        draftDirty=true;pendingDraftEventType="COUNT_EDIT";draftStatusLabel.setText("Saving…");draftTimer.restart();
+        super.dispose();
     }
 
-    private Map<String,Integer> quantitySnapshot(){Map<String,Integer> out=new LinkedHashMap<>();for(int row=0;row<DENOMINATIONS.length;row++){Object raw=denominationModel.getValueAt(row,1);if(raw!=null&&!String.valueOf(raw).trim().isEmpty()&&isQuantityCellReady(row))out.put(String.valueOf(DENOMINATIONS[row]),quantityAt(row,1));}return out;}
-    private Map<String,Integer> floatSnapshot(){Map<String,Integer> out=new LinkedHashMap<>();for(int denomination:DENOMINATIONS)out.put(String.valueOf(denomination),currentFloatCounts.getOrDefault(denomination,0));return out;}
-
-    private void saveServerDraft(String eventType){
-        if(activeSession==null||updatingTable)return;
-        draftTimer.stop();draftDirty=true;
-        if(!"COUNT_EDIT".equals(eventType)||"COUNT_EDIT".equals(pendingDraftEventType))pendingDraftEventType=eventType;
-        if(draftSaving)return;
-        draftSaving=true;draftDirty=false;
-        String eventToSave=pendingDraftEventType;pendingDraftEventType="COUNT_EDIT";
-        long sessionId=activeSession.sessionId();int expected=draftRevision;
-        var request=new LanApiClient.DrawerDraftRequest(sessionId,expected,eventToSave,quantitySnapshot(),floatSnapshot(),countedTotal(),currentFloatTotal,currentCihTotal,allQuantityCellsReady(),null);
-        String key=UUID.randomUUID().toString();draftStatusLabel.setText("Saving…");
-        UiTaskRunner.submit(this,"cash-drawer.draft-save",()->LanApiClient.saveCashDrawerDraft(request,key),saved->{draftSaving=false;draftRevision=saved.revisionNo();draftStatusLabel.setText("Draft saved");if(draftDirty)saveServerDraft(pendingDraftEventType);},ex->{draftSaving=false;draftStatusLabel.setText("Draft not saved — edit to retry");draftDirty=true;if(ex.getMessage()!=null&&ex.getMessage().contains("another register"))restoreServerDraft(sessionId);});
+    private LanApiClient.DrawerDraftRequest draftRequest(String eventType) {
+        var overseas = overseasCash != null && overseasCash.enabled() && pendingHandover == null
+                ? view.notes.snapshot() : null;
+        return new LanApiClient.DrawerDraftRequest(activeSession.sessionId(), draftRevision, eventType,
+                quantitySnapshot(), floatSnapshot(), countedTotal(), currentFloatTotal, currentCihTotal,
+                allQuantityCellsReady(), null, overseas);
     }
 
-    private void restoreServerDraft(long sessionId){
-        UiTaskRunner.submit(this,"cash-drawer.draft-load",()->LanApiClient.loadCashDrawerDraft(sessionId),draft->{
-            if(activeSession==null||activeSession.sessionId()!=sessionId)return;
-            if(draft==null){draftRevision=0;draftStatusLabel.setText("No saved draft");return;}
-            draftRevision=draft.revisionNo();
-            updatingTable=true;
-            for(int row=0;row<DENOMINATIONS.length;row++){Integer value=draft.denominationCounts()==null?null:draft.denominationCounts().get(String.valueOf(DENOMINATIONS[row]));denominationModel.setValueAt(value==null?null:Math.max(value,0),row,1);}
-            currentFloatCounts=new HashMap<>();if(draft.floatCounts()!=null)draft.floatCounts().forEach((k,v)->{try{currentFloatCounts.put(Integer.parseInt(k),Math.max(v==null?0:v,0));}catch(Exception ignored){}});
-            floatCalculated=currentFloatCounts.values().stream().anyMatch(v->v!=null&&v>0);updatingTable=false;recalculateDenominations();draftStatusLabel.setText(pendingHandover==null?"Draft restored":"Handover count restored — check before accepting");
-        },ex->draftStatusLabel.setText("Server draft unavailable — local copy kept"));
+    private Map<String,Integer> quantitySnapshot() {
+        Map<String,Integer> counts = new LinkedHashMap<>();
+        for (int row = 0; row < DENOMINATIONS.length; row++) {
+            if (isQuantityCellReady(row)) counts.put(String.valueOf(DENOMINATIONS[row]), quantityAt(row, 1));
+        }
+        return counts;
     }
 
-    private void restoreQuantityDraft(long sessionId) {
-        SessionDataCache.get(quantityDraftKey(sessionId), QuantityDraft.class, java.time.Duration.ofDays(1))
-                .ifPresent(cached -> {
-                    List<Integer> quantities = cached.value().quantities();
-                    if (quantities.size() != DENOMINATIONS.length) return;
-                    updatingTable = true;
-                    for (int row = 0; row < DENOMINATIONS.length; row++) {
-                        Integer value=quantities.get(row);denominationModel.setValueAt(value==null?null:Math.max(value,0), row, 1);
-                    }
-                    updatingTable = false;
-                    currentFloatCounts = calculateFloatCountsFromDrawer();
-                    floatCalculated = true;
-                    recalculateDenominations();
-                });
+    private Map<String,Integer> floatSnapshot() {
+        Map<String,Integer> counts = new LinkedHashMap<>();
+        for (int note : DENOMINATIONS) counts.put(String.valueOf(note), currentFloatCounts.getOrDefault(note, 0));
+        return counts;
     }
 
-    private static void clearQuantityDraft(long sessionId) {
-        SessionDataCache.invalidate(quantityDraftKey(sessionId));
+    private void saveServerDraft(String eventType) {
+        if (activeSession == null || updatingTable || drafts == null) return;
+        draftTimer.stop();
+        var buffer = drafts;
+        var request = draftRequest(eventType);
+        String key = UUID.randomUUID().toString();
+        view.draftStatusLabel.setText("Saving…");
+        var task = buffer.save(request, body -> LanApiClient.saveCashDrawerDraft(body, key));
+        task.whenCompleteAsync((saved, error) -> {
+            if (task != buffer.writing()) return;
+            buffer.finished(task);
+            if (drafts != buffer || !isDisplayable()) return;
+            if (error != null) {
+                view.draftStatusLabel.setText("Draft not saved — local copy kept");
+                if (String.valueOf(error.getMessage()).contains("another register"))
+                    restoreServerDraft(request.sessionId());
+                return;
+            }
+            draftRevision = saved.revisionNo();
+            if (buffer.local == request) {
+                boolean registerOnly = request.overseasDenominationCounts() != null
+                        && saved.overseasDenominationCounts() == null;
+                view.draftStatusLabel.setText(registerOnly ? "Overseas count saved locally only" : "Draft saved");
+            }
+        }, SwingUtilities::invokeLater);
     }
 
-    private static String quantityDraftKey(long sessionId) {
-        return "balance-draw-draft:" + sessionId;
+    private void restoreServerDraft(long sessionId) {
+        var buffer = drafts;
+        var previous = buffer.writing();
+        var local = buffer.local;
+        boolean canCount = pendingHandover == null
+                || !java.util.Objects.equals(activeSession.currentCashierUserId(), SessionManager.getCurrentUserId());
+        boolean canClose = pendingHandover == null;
+        view.setDraftLoading(true, canCount, canClose);
+        view.draftStatusLabel.setText("Loading draft…");
+        if (local != null && pendingHandover == null) {
+            draftRevision = local.expectedRevision();
+            applyCounts(local.denominationCounts(), local.floatCounts(), local.overseasDenominationCounts());
+        }
+        // A rapid return must read after the save dispatched by the previous window.
+        UiTaskRunner.submit(this, "cash-drawer.draft-load", () -> {
+            if (previous != null) previous.handle((result, failure) -> null).join();
+            return LanApiClient.loadCashDrawerDraft(sessionId);
+        }, draft -> {
+            if (buffer != drafts) return;
+            view.setDraftLoading(false, canCount, canClose);
+            if (buffer.local != local) return;
+            if (draft == null) {
+                draftRevision = 0;
+                view.draftStatusLabel.setText(local == null ? "No saved draft" : "Local draft restored");
+                return;
+            }
+            draftRevision = draft.revisionNo();
+            if (local != null && draftRevision <= local.expectedRevision() && pendingHandover == null) {
+                view.draftStatusLabel.setText("Local draft restored");
+                return;
+            }
+            var overseas = draft.overseasDenominationCounts();
+            if (overseas == null && local != null && draftRevision == local.expectedRevision() + 1
+                    && draft.denominationCounts().equals(local.denominationCounts()))
+                overseas = local.overseasDenominationCounts();
+            applyCounts(draft.denominationCounts(), draft.floatCounts(), overseas);
+            buffer.local = draftRequest("COUNT_EDIT");
+            view.draftStatusLabel.setText(pendingHandover == null ? "Draft restored"
+                    : "Handover count restored — check before accepting");
+        }, error -> {
+            if (buffer == drafts) {
+                view.setDraftLoading(false, canCount, canClose);
+                view.draftStatusLabel.setText("Server draft unavailable — local copy kept");
+            }
+        });
     }
 
-    private record QuantityDraft(List<Integer> quantities) {
+    private void applyCounts(Map<String,Integer> quantities, Map<String,Integer> floats, Map<String,Integer> overseas) {
+        updatingTable = true;
+        try {
+            currentFloatCounts = new HashMap<>();
+            for (int row = 0; row < DENOMINATIONS.length; row++) {
+                String key = String.valueOf(DENOMINATIONS[row]);
+                Integer qty = quantities == null ? null : quantities.get(key);
+                denominationModel.setValueAt(qty == null || qty < 0 ? null : qty, row, 1);
+                if (floats != null && floats.get(key) != null)
+                    currentFloatCounts.put(DENOMINATIONS[row], Math.max(0, floats.get(key)));
+            }
+            if (overseasCash != null && overseasCash.enabled() && pendingHandover == null)
+                view.notes.restore(overseas);
+            floatCalculated = currentFloatCounts.values().stream().anyMatch(v -> v > 0);
+            recalculateDenominations();
+        } finally {
+            updatingTable = false;
+        }
     }
 
     private BigDecimal countedTotal() {
@@ -1128,40 +1089,12 @@ public class BalanceDraw extends JFrame {
             return "#" + session.sessionId()
                     + " / " + (session.drawerName() == null || session.drawerName().isBlank() ? "Drawer" : session.drawerName())
                     + " / " + opened + " - " + closed
-                    + " / counted " + CURRENCY.format(session.countedCash())
-                    + " / variance " + CURRENCY.format(session.variance());
+                    + " / counted " + BalanceSheet.money(session.countedCash())
+                    + " / variance " + BalanceSheet.money(session.variance());
         }
     }
 
     private record FloatSearchBest(Map<Integer, Integer> counts, long score) {
     }
 
-    private class CashCountRenderer extends DefaultTableCellRenderer {
-        @Override
-        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-            Component component = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-            int modelRow = table.convertRowIndexToModel(row);
-            setHorizontalAlignment(column == 0 ? SwingConstants.LEFT : SwingConstants.RIGHT);
-            if (modelRow == DENOMINATIONS.length) {
-                component.setFont(component.getFont().deriveFont(Font.BOLD));
-                if (column == 2) {
-                    boolean matchesFloat = currentFloatTotal.compareTo(expectedFloatCash) == 0;
-                    component.setBackground(matchesFloat ? MATCH_COLOR : VARIANCE_COLOR);
-                    component.setForeground(Color.WHITE);
-                } else if (column == 3) {
-                    BigDecimal expectedCih = expectedCash.subtract(expectedFloatCash);
-                    boolean matchesCih = currentCihTotal.compareTo(expectedCih) == 0;
-                    component.setBackground(matchesCih ? MATCH_COLOR : VARIANCE_COLOR);
-                    component.setForeground(Color.WHITE);
-                } else if (!isSelected) {
-                    component.setBackground(new Color(232, 240, 254));
-                    component.setForeground(new Color(37, 99, 235));
-                }
-            } else if (!isSelected) {
-                component.setBackground(Color.WHITE);
-                component.setForeground(new Color(31, 41, 55));
-            }
-            return component;
-        }
-    }
 }

@@ -31,6 +31,11 @@ final class SublimationItemTemplates {
     record Opened(Path file, String revision, Publication document, ServerItem server) {}
 
     static Destination destination(long item, int location, SharedPublicationLibrary library) throws Exception {
+        var drive = driveDestination(item, location);
+        return drive != null ? drive : new ServerItem(item, location).resolve(library);
+    }
+
+    static Destination driveDestination(long item, int location) throws Exception {
         var catalog = LanApiClient.studioDriveCatalog("SUBLIMATION");
         String filename = "Sublimation item " + item + ".sspub";
         if (catalog.has("enabled") && catalog.get("enabled").getAsBoolean()) {
@@ -40,7 +45,7 @@ final class SublimationItemTemplates {
             var id = UUID.nameUUIDFromBytes(("Sublimation:" + drive.store() + ":" + item).getBytes(StandardCharsets.UTF_8));
             return new Destination(drive.folder().resolve(filename), new StudioDriveIdentity(id.toString(), drive.store(), "SUBLIMATION"));
         }
-        return new ServerItem(item, location).resolve(library);
+        return null;
     }
 
     static boolean manages(Path path) {
@@ -55,12 +60,11 @@ final class SublimationItemTemplates {
         if (destination.missing()) throw new IOException("No shared template for this product yet. Choose New design to start one.");
         Path file = destination.file().toAbsolutePath().normalize();
         if (!Files.isRegularFile(file)) throw new IOException("The item template is unavailable.");
-        String revision = StudioDocumentSave.observe(file);
+        var opened = PublicationLargeFiles.openVerified(file, PublicationLargeFiles.cache());
+        String revision = opened.revision();
         if (destination.server() != null && !revision.equals(destination.serverRevision()))
             throw new IOException("The shared template changed. Open the product again.");
-        var saved = PublicationLargeFiles.read(file, PublicationLargeFiles.cache());
-        if (!revision.equals(StudioDocumentSave.observe(file)))
-            throw new IOException("The item template changed while opening. Try again.");
+        var saved = opened.document();
         if (saved.sublimationBleed == null) throw new IOException("The saved item file is not a sublimation template.");
         saved.smartDrive = destination.identity();
         return new Opened(file, revision, saved, destination.server());
@@ -74,11 +78,15 @@ final class SublimationItemTemplates {
             selection.validate();
             return new Opened(file, "", selection, destination.server());
         }
+        return appendExisting(destination, selection);
+    }
+
+    static Opened appendExisting(Destination destination, Publication selection) throws Exception {
         var opened = open(destination);
         var next = SublimationSheet.applyCatalogSize(opened.document(), selection);
         appendPage(next);
         next.validate();
-        return new Opened(file, opened.revision(), next, destination.server());
+        return new Opened(opened.file(), opened.revision(), next, destination.server());
     }
 
     static int resumePage(Publication document) {

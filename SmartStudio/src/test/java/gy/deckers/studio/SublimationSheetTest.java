@@ -53,7 +53,8 @@ class SublimationSheetTest {
         assertEquals(1, SublimationItemTemplates.append(item.resolve(first), design).document().pages.size());
         first.saveSublimationItem(design, item, "", () -> true);
         var editor = onEdt(() -> {
-            var picker = new SublimationPanel((id, store) -> new SublimationItemTemplates.ServerItem(id, store).resolve(first));
+            var picker = new SublimationPanel((id, store) -> new SublimationItemTemplates.ServerItem(id, store).resolve(first),
+                    () -> new SublimationCatalog(List.of(cup), false, false, 7));
             var panel = selectorControl(picker, "editor", BusinessCardsPanel.class);
             var shared = BusinessCardsPanel.class.getDeclaredField("shared");
             shared.setAccessible(true);
@@ -152,6 +153,24 @@ class SublimationSheetTest {
         assertFalse(source.print.mixPages);
         assertEquals(4, source.pages.size());
     }
+    @Test void oversizedTransferPreviewsOnTabloidWithoutChangingTheSavedLetterTemplate() throws Exception {
+        var item = template("9.75", "9.8", "IN");
+        var design = SublimationSheet.from(item, 3).document(item);
+        var preview = onEdt(() -> {
+            var editor = new BusinessCardsPanel(false, false, false, false, () -> {});
+            editor.createSublimation(design);
+            var result = editor.printOutput();
+            assertEquals(215.9, editor.output().print.width, .001);
+            return result;
+        });
+        assertEquals(253.65, preview.width, .001);
+        assertEquals(254.92, preview.height, .001);
+        assertEquals(279.4, preview.print.width, .001);
+        assertEquals(431.8, preview.print.height, .001);
+        assertEquals(1, new publishing.PublicationRenderer(preview).sheets());
+        assertEquals(215.9, design.print.width, .001);
+    }
+
     @Test void newAndLegacySublimationSheetsMatchLetterPrinterPaper() throws Exception {
         var template = template("20", "8", "CM");
         var design = SublimationSheet.from(template, 3).document(template);
@@ -386,13 +405,77 @@ class SublimationSheetTest {
         });
     }
 
+    @Test void returningToPickerRefreshesPreviouslyLoadedSizes() throws Exception {
+        var picker = onEdt(() -> {
+            var panel = new SublimationPanel(null, () -> new SublimationCatalog(
+                    List.of(template("5", "8", "IN")), false, false, 7));
+            var online = SublimationPanel.class.getDeclaredField("online");
+            online.setAccessible(true);
+            online.setBoolean(panel, true);
+            var apply = SublimationPanel.class.getDeclaredMethod("applyCatalog", SublimationCatalog.class);
+            apply.setAccessible(true);
+            apply.invoke(panel, new SublimationCatalog(List.of(template("4", "6", "IN")), false, false, 7));
+            panel.open();
+            return panel;
+        });
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (onEdt(() -> selectorControl(picker, "loading", Boolean.class))
+                && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals("5 × 8 in", onEdt(() -> selectorControl(picker, "templates", javax.swing.JTable.class).getValueAt(0, 1)));
+    }
+
+    @Test void bothActionsAskBeforeStartingAnUnsizedItemAndSaveTheFinishedArea() throws Exception {
+        var blank = new SublimationTemplate(24, 51L, "Photo slate", "Black", null, null, null, null);
+        for (String invalid : List.of("", "-1", "0", "1.2345", "NaN", "200"))
+            assertThrows(IllegalArgumentException.class, () -> SublimationSizeDialog.measured(blank, invalid, "8", "IN", 3));
+        for (String button : List.of("openTemplate", "create")) {
+            Path file = directory.resolve(button).resolve("Sublimation item 24.sspub");
+            var saved = new java.util.concurrent.atomic.AtomicReference<SublimationTemplate>();
+            var catalog = new SublimationCatalog(List.of(blank), false, true, 7);
+            var picker = onEdt(() -> {
+                var panel = new SublimationPanel((item, store) -> new SublimationItemTemplates.Destination(file, null), () -> catalog);
+                var online = SublimationPanel.class.getDeclaredField("online");
+                online.setAccessible(true);
+                online.setBoolean(panel, true);
+                var apply = SublimationPanel.class.getDeclaredMethod("applyCatalog", SublimationCatalog.class);
+                apply.setAccessible(true);
+                apply.invoke(panel, catalog);
+                panel.sizeWriter = (store, before, sized) -> {
+                    assertEquals(7, store);
+                    assertEquals(blank, before);
+                    saved.set(sized);
+                };
+                panel.sizePrompt = (item, margin) -> null;
+                selectorControl(panel, button, JButton.class).doClick(0);
+                return panel;
+            });
+            var editor = selectorControl(picker, "editor", BusinessCardsPanel.class);
+            awaitIdle(editor);
+            assertNull(saved.get());
+            assertFalse(java.nio.file.Files.exists(file));
+            onEdt(() -> {
+                assertFalse(editor.isVisible());
+                picker.sizePrompt = (item, margin) -> SublimationSizeDialog.measured(item, "9.75", "8", "IN", margin);
+                selectorControl(picker, button, JButton.class).doClick(0);
+                return null;
+            });
+            awaitIdle(editor);
+            assertNotNull(saved.get());
+            assertEquals(51L, saved.get().variantId());
+            assertEquals(new BigDecimal("9.75"), saved.get().width());
+            assertEquals(9.75 * 25.4 + 6, onEdt(() -> editor.output().width), .001);
+            assertEquals(1, onEdt(() -> editor.output().pages.size()));
+        }
+    }
+
     @Test void selectorOpensSizedNonBottleTemplateInTheDesignerWithoutProductProofSetup() throws Exception {
         Path itemFile = directory.resolve("Sublimation item 23.sspub");
+        var live = new java.util.concurrent.atomic.AtomicReference<SublimationCatalog>();
         var editor = onEdt(() -> {
             var panel = new SublimationPanel((item, location) -> {
                 assertEquals(23, item);
                 return new SublimationItemTemplates.Destination(itemFile, null);
-            });
+            }, live::get);
             var apply = SublimationPanel.class.getDeclaredMethod("applyCatalog", SublimationCatalog.class);
             apply.setAccessible(true);
             var online = SublimationPanel.class.getDeclaredField("online");
@@ -401,7 +484,8 @@ class SublimationSheetTest {
             var plaque = new SublimationTemplate(23, 72L, "Plaque", "Curved top", null,
                     new BigDecimal("5"), new BigDecimal("8"), "IN");
             var slate = new SublimationTemplate(24, null, "Photo slate", null, null, null, null, null);
-            apply.invoke(panel, new SublimationCatalog(List.of(template("20", "8", "CM"), plaque, slate), false, false, 0));
+            live.set(new SublimationCatalog(List.of(template("20", "8", "CM"), plaque, slate), false, false, 0));
+            apply.invoke(panel, live.get());
             var table = selectorControl(panel, "templates", javax.swing.JTable.class);
             var create = selectorControl(panel, "create", JButton.class);
             var search = selectorControl(panel, "search", javax.swing.JTextField.class);
@@ -411,7 +495,8 @@ class SublimationSheetTest {
             assertEquals(3, table.getRowCount());
             assertEquals("Needs size", table.getValueAt(2, 1));
             table.setRowSelectionInterval(2, 2);
-            assertFalse(create.isEnabled());
+            assertTrue(create.isEnabled());
+            panel.sizePrompt = (item, margin) -> SublimationSizeDialog.measured(item, "5", "8", "IN", margin);
             search.setText("Curved");
             assertEquals(1, table.getRowCount());
             assertEquals("5 × 8 in", table.getValueAt(0, 1));
@@ -506,6 +591,30 @@ class SublimationSheetTest {
             });
         }
         assertEquals(savedRevision, StudioDocumentSave.observe(itemFile));
+        var revised = new SublimationTemplate(23, 72L, "Plaque", "Curved top", null,
+                new BigDecimal("15"), new BigDecimal("22"), "CM");
+        live.set(new SublimationCatalog(List.of(revised), false, false, 0));
+        onEdt(() -> {
+            showPicker.invoke(picker);
+            selectorControl(picker, "openTemplate", JButton.class).doClick(0);
+            return null;
+        });
+        awaitIdle(editor);
+        onEdt(() -> {
+            var design = editor.output();
+            assertEquals(160, design.width, .001);
+            assertEquals(230, design.height, .001);
+            assertEquals(5.0, design.sublimationBleed);
+            assertEquals(2, design.pages.size());
+            var art = design.pages.get(0).objects.get(0);
+            assertEquals(originalArt.x, art.x, .001);
+            assertEquals(originalArt.width, art.width, .001);
+            assertEquals(savedRevision, StudioDocumentSave.observe(itemFile));
+            editor.saveChanges();
+            return null;
+        });
+        awaitIdle(editor);
+        assertEquals(160, PublicationLargeFiles.read(itemFile, directory.resolve("assets")).width, .001);
     }
 
     private static <T> T selectorControl(SublimationPanel panel, String name, Class<T> type) throws Exception {

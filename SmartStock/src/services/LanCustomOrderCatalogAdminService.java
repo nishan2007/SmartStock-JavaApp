@@ -45,7 +45,7 @@ public final class LanCustomOrderCatalogAdminService {
         List<Material>materials=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("SELECT print_material_id,material_name,COALESCE(description,''),is_active,available_colors::text FROM custom_order_print_materials ORDER BY is_active DESC,material_name");ResultSet rs=ps.executeQuery()){while(rs.next())materials.add(new Material(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getBoolean(4),PrintMaterialColors.checked(com.google.gson.JsonParser.parseString(rs.getString(5)).getAsJsonObject())));}
         List<Preset>presets=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("SELECT print_size_preset_id,print_material_id,preset_name,COALESCE(pricing_mode,'FIXED_PRESET'),fixed_price,is_active,guide_width_in,guide_height_in FROM custom_order_print_size_presets ORDER BY print_material_id,is_active DESC,preset_name");ResultSet rs=ps.executeQuery()){while(rs.next())presets.add(new Preset(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getBigDecimal(5),rs.getBoolean(6),rs.getBigDecimal(7),rs.getBigDecimal(8)));}
         List<Placement>placements=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("SELECT design_placement_id,placement_name,sort_order,is_active FROM custom_order_design_placements ORDER BY is_active DESC,sort_order,placement_name");ResultSet rs=ps.executeQuery()){while(rs.next())placements.add(new Placement(rs.getLong(1),rs.getString(2),rs.getInt(3),rs.getBoolean(4)));}
-        return new State(items,materials,presets,placements,CustomItemCategories.list(c),CustomOrderQuickPicks.definitions(c,false));
+        return new State(items,materials,presets,placements,CustomItemCategories.list(c),CustomOrderQuickPicks.definitions(c,false),CustomPrintType.load(c));
     }
 
     public static long mutate(Connection c,String action,JsonObject body,int locationId)throws Exception{return switch(action){
@@ -55,9 +55,19 @@ public final class LanCustomOrderCatalogAdminService {
             yield CustomOrderQuickPicks.deactivate(c,body.get("quickPickId").getAsLong());
         }
         case"SAVE_TEMPLATE_SIZE"->TemplateSizeReview.save(c,body.getAsJsonObject("item"));
-        case "SAVE_ITEM" -> {
+        case "SAVE_PRINT_TYPES" -> {
+            var item = body.getAsJsonObject("item");
+            long itemId = id(item, "itemId");
+            CustomPrintType.replace(c, itemId, CustomPrintType.read(item));
+            yield itemId;
+        }
+        case "SAVE_ITEM", "SAVE_ITEM_WITH_PRINT_TYPES" -> {
             try {
-                yield saveItem(c,GSON.fromJson(body.get("item"),ItemSave.class),locationId);
+                var item = body.getAsJsonObject("item");
+                var types = action.equals("SAVE_ITEM_WITH_PRINT_TYPES") ? CustomPrintType.read(item) : null;
+                long itemId = saveItem(c,GSON.fromJson(item,ItemSave.class),locationId);
+                if (types != null) CustomPrintType.replace(c, itemId, types);
+                yield itemId;
             } catch (PSQLException e) {
                 var error = e.getServerErrorMessage();
                 if ("23505".equals(e.getSQLState()) && error != null
@@ -81,7 +91,8 @@ public final class LanCustomOrderCatalogAdminService {
         default->throw new SQLException("The custom catalog action is invalid.");};}
 
     private static long saveItem(Connection c,ItemSave r,int locationId)throws SQLException{
-        if(r==null||blank(r.name()))throw new SQLException("Item name is required.");
+        if(r==null||blank(r.name()))throw new IllegalArgumentException("Item name is required.");
+        if(r.categoryId()!=null&&r.categoryId()<=0)throw new IllegalArgumentException("Choose a department for this item.");
         HeatingSettings[] heating = r.heatingPresets();
         if (heating != null) validateHeatingPresets(heating);
         else if (r.heatingSettings() != null) r.heatingSettings().validate();
@@ -92,17 +103,17 @@ public final class LanCustomOrderCatalogAdminService {
         CatalogBarcodeService.requireAvailable(c,requestedBarcodes,null,r.itemId(),null);
         String product=one(r.productType(),List.of("INVENTORY","SERVICE","NON_INVENTORY"),"INVENTORY"),pricing=one(r.pricingType(),List.of("VARIABLE","FIXED","AREA"),"VARIABLE");
         boolean variants=r.hasVariants();BigDecimal qty=variants||!"INVENTORY".equals(product)?BigDecimal.ZERO:zero(r.quantity()),reorder=variants||!"INVENTORY".equals(product)?BigDecimal.ZERO:zero(r.reorderLevel());
-        BigDecimal price=variants?null:r.fixedPrice();if(!variants&&List.of("FIXED","AREA").contains(pricing)&&price==null)throw new SQLException("A price is required for fixed or area pricing.");
-        if("AREA".equals(pricing)&&(positive(r.maxWidth())==false||positive(r.maxLength())==false))throw new SQLException("Area-priced items require maximum width and length greater than zero.");
+        BigDecimal price=variants?null:r.fixedPrice();if(!variants&&List.of("FIXED","AREA").contains(pricing)&&price==null)throw new IllegalArgumentException("A price is required for fixed or area pricing.");
+        if("AREA".equals(pricing)&&(positive(r.maxWidth())==false||positive(r.maxLength())==false))throw new IllegalArgumentException("Area-priced items require maximum width and length greater than zero.");
         requireTemplateDimensions(r.templateWidth(),r.templateHeight(),r.templateUnit(),false);
-        if(r.templateUsesOrderArea()&&!"AREA".equals(pricing))throw new SQLException("Order measurements can size the template only for area-priced items.");
+        if(r.templateUsesOrderArea()&&!"AREA".equals(pricing))throw new IllegalArgumentException("Order measurements can size the template only for area-priced items.");
         int categoryId=r.categoryId()==null?ItemDetailsService.ensureCustomDepartment(c):r.categoryId();int itemTypeId=ItemDetailsService.resolveItemType(c,categoryId,r.itemType());int brandId=ItemDetailsService.resolveBrand(c,r.brand());
         boolean update=r.itemId()!=null;String sql=update?"""
                 UPDATE custom_order_items SET item_name=?,size=?,color=?,barcode=?,description=?,image_url=?,product_type=?,pricing_type=?,fixed_price=?,area_price=?,area_price_unit=?,dimension_unit=?,max_width=?,max_length=?,has_variants=?,is_active=?,category_id=?,item_type_id=?,brand_id=?,sell_in_pos=?,updated_at=CURRENT_TIMESTAMP WHERE custom_item_id=? RETURNING custom_item_id
                 """:"""
                 INSERT INTO custom_order_items(item_name,size,color,barcode,description,image_url,product_type,pricing_type,fixed_price,area_price,area_price_unit,dimension_unit,max_width,max_length,has_variants,is_active,category_id,item_type_id,brand_id,sell_in_pos) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING custom_item_id
                 """;long itemId;try(PreparedStatement ps=c.prepareStatement(sql)){ps.setString(1,r.name().trim());ps.setString(2,nullIfBlank(r.size()));ps.setString(3,nullIfBlank(r.color()));ps.setString(4,nullIfBlank(r.barcode()));ps.setString(5,nullIfBlank(r.description()));ps.setString(6,nullIfBlank(r.imageUrl()));ps.setString(7,product);ps.setString(8,pricing);decimal(ps,9,price);decimal(ps,10,"AREA".equals(pricing)?price:null);ps.setString(11,"AREA".equals(pricing)?one(r.areaPriceUnit(),List.of("SQ_FT","SQ_IN","SQ_YD","SQ_M","SQ_CM"),"SQ_FT"):null);ps.setString(12,"AREA".equals(pricing)?one(r.dimensionUnit(),List.of("IN","FT","YD","M","CM"),"IN"):null);decimal(ps,13,"AREA".equals(pricing)?r.maxWidth():null);decimal(ps,14,"AREA".equals(pricing)?r.maxLength():null);ps.setBoolean(15,variants);ps.setBoolean(16,r.active());ps.setInt(17,categoryId);ps.setInt(18,itemTypeId);ps.setInt(19,brandId);ps.setBoolean(20,r.sellInPos());if(update)ps.setLong(21,r.itemId());try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw new SQLException("Custom item was not saved.");itemId=rs.getLong(1);}}
-        if(!variants&&hasVariants(c,itemId))throw new SQLException("Deactivate all variants before turning off variant tracking.");
+        if(!variants&&hasVariants(c,itemId))throw new IllegalArgumentException("Deactivate all variants before turning off variant tracking.");
         try(PreparedStatement ps=c.prepareStatement("UPDATE custom_order_items SET template_width=?,template_height=?,template_unit=?,template_uses_order_area=? WHERE custom_item_id=?")){
             decimal(ps,1,r.templateWidth());decimal(ps,2,r.templateHeight());ps.setString(3,r.templateUnit()==null||r.templateUnit().isBlank()?"IN":r.templateUnit());ps.setBoolean(4,r.templateUsesOrderArea());ps.setLong(5,itemId);ps.executeUpdate();
         }
@@ -121,7 +132,7 @@ public final class LanCustomOrderCatalogAdminService {
             JsonObject config=ShirtDesignerService.configuration(r.shirtDesignerConfig(),false);
             if(shirt&&config.has("websiteEnabled")&&config.get("websiteEnabled").getAsBoolean()){
                 config=ShirtDesignerService.configuration(config,true);ShirtDesignerService.validatePresets(c,config);
-                if(!"INVENTORY".equals(product)||!"FIXED".equals(pricing))throw new SQLException("Website shirts require inventory and fixed pricing.");
+                if(!"INVENTORY".equals(product)||!"FIXED".equals(pricing))throw new IllegalArgumentException("Website shirts require Inventory as the product type and Fixed as the pricing type.");
             }
             try(var p=c.prepareStatement("UPDATE custom_order_items SET shirt_designer_config=?::jsonb WHERE custom_item_id=?")){p.setString(1,config.toString());p.setLong(2,itemId);p.executeUpdate();}
         }
@@ -255,9 +266,9 @@ public final class LanCustomOrderCatalogAdminService {
     private static void deactivate(Connection c,String table,String key,long id)throws SQLException{try(PreparedStatement ps=c.prepareStatement("UPDATE "+table+" SET is_active=FALSE,updated_at=CURRENT_TIMESTAMP WHERE "+key+"=?")){ps.setLong(1,id);if(ps.executeUpdate()!=1)throw new SQLException("The record was not found.");}}
     private static List<String>barcodes(Connection c,long id)throws SQLException{List<String>r=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("SELECT barcode FROM custom_order_item_barcodes WHERE custom_item_id=? ORDER BY barcode")){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){while(rs.next())r.add(rs.getString(1));}}return r;}
     private static List<Variant>variants(Connection c,long id,int locationId)throws SQLException{List<Variant>r=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement(("SELECT v.custom_variant_id,COALESCE(v.sku,''),v.variant_name,COALESCE(v.size,''),COALESCE(v.color,''),COALESCE(br.name,''),COALESCE(v.barcode,''),COALESCE(v.image_url,''),v.fixed_price,custom_stock_value(v.custom_item_id,v.custom_variant_id,__CUSTOM_STORE__,'quantity_on_hand'),custom_stock_value(v.custom_item_id,v.custom_variant_id,__CUSTOM_STORE__,'reorder_level'),v.is_active,v.additional_image_urls::text,v.template_width,v.template_height,v.template_unit,v.template_uses_order_area,v.created_at FROM custom_order_item_variants v LEFT JOIN item_brands br ON br.brand_id=v.brand_id WHERE v.custom_item_id=? ORDER BY v.is_active DESC,v.variant_name").replace("__CUSTOM_STORE__",Integer.toString(locationId)))){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){while(rs.next()){long variantId=rs.getLong(1);r.add(new Variant(variantId,id,rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getString(8),rs.getBigDecimal(9),rs.getBigDecimal(10),rs.getBigDecimal(11),rs.getBoolean(12),variantBarcodes(c,variantId),CatalogPhotoGalleryService.parse(rs.getString(13)),rs.getBigDecimal(14),rs.getBigDecimal(15),rs.getString(16),(Boolean)rs.getObject(17),createdAt(rs,18)));}}}return r;}
-    private static void requireTemplateDimensions(BigDecimal width,BigDecimal height,String unit,boolean inherited)throws SQLException{
+    private static void requireTemplateDimensions(BigDecimal width,BigDecimal height,String unit,boolean inherited){
         if(width==null&&height==null&&(inherited||unit==null||unit.isBlank()||List.of("IN","FT","YD","CM","M").contains(unit)))return;
-        if(width==null||height==null||width.signum()<=0||height.signum()<=0||width.compareTo(new BigDecimal("10000"))>0||height.compareTo(new BigDecimal("10000"))>0||!List.of("IN","FT","YD","CM","M").contains(unit))throw new SQLException("Enter positive template width and height with a valid unit, or leave both blank to inherit.");
+        if(width==null||height==null||width.signum()<=0||height.signum()<=0||width.compareTo(new BigDecimal("10000"))>0||height.compareTo(new BigDecimal("10000"))>0||unit==null||!List.of("IN","FT","YD","CM","M").contains(unit))throw new IllegalArgumentException("Enter both template dimensions greater than zero and no more than 10,000 with a valid unit, or leave both blank.");
     }
     private static List<String>variantBarcodes(Connection c,long id)throws SQLException{List<String>r=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("SELECT barcode FROM custom_order_item_variant_barcodes WHERE custom_variant_id=? ORDER BY barcode")){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){while(rs.next())r.add(rs.getString(1));}}return r;}
     private static boolean hasVariants(Connection c,long id)throws SQLException{try(PreparedStatement ps=c.prepareStatement("SELECT EXISTS(SELECT 1 FROM custom_order_item_variants WHERE custom_item_id=? AND is_active=TRUE)")){ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){rs.next();return rs.getBoolean(1);}}}
@@ -266,7 +277,15 @@ public final class LanCustomOrderCatalogAdminService {
     private static String createdAt(ResultSet rows,int column)throws SQLException{var timestamp=rows.getTimestamp(column);return timestamp==null?null:timestamp.toInstant().toString();}
     private static boolean blank(String s){return s==null||s.isBlank();}private static String nullIfBlank(String s){return blank(s)?null:s.trim();}private static BigDecimal zero(BigDecimal v){return v==null?BigDecimal.ZERO:v;}private static boolean positive(BigDecimal v){return v!=null&&v.signum()>0;}private static String one(String v,List<String>a,String d){v=v==null?d:v.trim().toUpperCase();return a.contains(v)?v:d;}private static void decimal(PreparedStatement ps,int i,BigDecimal v)throws SQLException{if(v==null)ps.setNull(i,Types.NUMERIC);else ps.setBigDecimal(i,v);}
     @FunctionalInterface private interface Binder{void bind(PreparedStatement ps)throws SQLException;}
-    public record State(List<Item>items,List<Material>materials,List<Preset>presets,List<Placement>placements,com.google.gson.JsonArray customCategories,List<CustomOrderQuickPicks.Definition> quickPicks) {
+    public record State(List<Item>items,List<Material>materials,List<Preset>presets,List<Placement>placements,com.google.gson.JsonArray customCategories,List<CustomOrderQuickPicks.Definition> quickPicks,
+                        java.util.Map<Long,List<CustomPrintType>> printTypes) {
+        public State(List<Item> items, List<Material> materials, List<Preset> presets, List<Placement> placements,
+                     com.google.gson.JsonArray categories, List<CustomOrderQuickPicks.Definition> quickPicks) {
+            this(items, materials, presets, placements, categories, quickPicks, java.util.Map.of());
+        }
+        public List<CustomPrintType> methods(long itemId) {
+            return printTypes == null ? List.of() : printTypes.getOrDefault(itemId, List.of());
+        }
         public State(List<Item>items,List<Material>materials,List<Preset>presets,List<Placement>placements) {
             this(items,materials,presets,placements,new com.google.gson.JsonArray(),List.of());
         }

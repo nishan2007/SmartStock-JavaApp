@@ -56,6 +56,7 @@ public final class StorefrontService {
         s.add("tax",one(rows(c,"SELECT vat_enabled,vat_use_department_rates,vat_fixed_rate_percent,round_sales_to_nearest_twenty FROM company_customization WHERE location_id=?",location)));
         s.add("products",rows(c,"""
             SELECT p.product_id AS id,p.name,p.sku,COALESCE(p.size,'') AS size,COALESCE(p.color,'') AS color,
+              __PRODUCT_KEY__ AS "_productKey",
               COALESCE(BTRIM(b.name),'') AS brand,
               p.group_id AS "groupId",p.variant_options AS "variantOptions",
               __PUBLIC_TAGS__ AS tags,
@@ -74,7 +75,8 @@ public final class StorefrontService {
             LEFT JOIN categories cat ON cat.category_id=p.category_id
             LEFT JOIN item_brands b ON b.brand_id=p.brand_id
             WHERE w.location_id=? AND w.published AND p.is_active AND p.product_type='INVENTORY' ORDER BY p.name,p.product_id
-            """.replace("__PUBLIC_TAGS__",ProductTagService.PUBLIC_TAGS_SQL)
+            """.replace("__PRODUCT_KEY__",StorefrontBranchStock.PRODUCT_KEY_SQL)
+                .replace("__PUBLIC_TAGS__",ProductTagService.PUBLIC_TAGS_SQL)
                 .replace("__SEARCH_ALIASES__",ProductSearchAliases.sql("p","COALESCE(NULLIF(w.description,''),p.description)")),location));
         for(var e:s.getAsJsonArray("products")){
             var product=e.getAsJsonObject();var manifest=ServerImageAssetService.storefrontManifest(c,text(product,"image"));
@@ -203,7 +205,7 @@ public final class StorefrontService {
         }
         // The browser needs only an image presence indicator; storage references can contain private URLs.
         for(var e:out.getAsJsonArray("products")){
-            var p=e.getAsJsonObject();p.remove("_imageManifest");p.addProperty("image",text(p,"image").isBlank()?"":"available");
+            var p=e.getAsJsonObject();p.remove("_productKey");p.remove("_imageManifest");p.addProperty("image",text(p,"image").isBlank()?"":"available");
             int available=integer(p,"available");p.remove("available");
             p.addProperty("availability",available<=0?"Out of Stock":available<=3?"Low Stock":"In Stock");
             p.addProperty("canOrder",available>0);

@@ -1,5 +1,7 @@
 package ui.screens;
 
+import ui.helpers.ScanChoice;
+
 import ui.design.DeckersPalette;
 
 import managers.PermissionManager;
@@ -54,7 +56,7 @@ public class Quotations extends JFrame {
     private static final Color INPUT_SELECTION = DeckersPalette.PURPLE;
     private static final Color BUTTON_PRIMARY = DeckersPalette.ORANGE;
     private static final Color BUTTON_SECONDARY = new Color(75, 85, 99);
-    private final DefaultTableModel quotationModel = readOnlyModel("ID", "Quotation #", "Customer", "Status", "Valid Until", "Total");
+    private final DefaultTableModel quotationModel = quotationModel();
     private final JTable quotationTable = new JTable(quotationModel);
     private final LoadingStatePanel loadingState = new LoadingStatePanel();
 
@@ -148,17 +150,21 @@ public class Quotations extends JFrame {
             Long selected = SalesDocumentWorkspace.selectedModelId(quotationTable);
             quotationModel.setRowCount(0);
             for (QuotationInvoiceViewService.QuotationSummary row : rows.values()) {
-                quotationModel.addRow(new Object[]{
-                        row.quotationId(),
-                        row.quotationNumber(),
-                        row.customerName(),
-                        row.status(),
-                        row.validUntil(),
-                        row.usdExchangeRate() == null ? row.totalAmount() : utils.SalesDocumentCurrency.format(row.totalAmount(), row.usdExchangeRate())
-                });
+                addQuotationRow(quotationModel, row);
             }
             SalesDocumentWorkspace.restoreSelection(quotationTable, selected);
         });
+    }
+
+    static DefaultTableModel quotationModel() {
+        return readOnlyModel("ID", "Quotation #", "Customer", "Status", "Valid Until", "Total", "Payment", "Delivery");
+    }
+
+    static void addQuotationRow(DefaultTableModel model, QuotationInvoiceViewService.QuotationSummary row) {
+        model.addRow(new Object[]{row.quotationId(), row.quotationNumber(), row.customerName(), row.displayStatus(),
+                row.validUntil(), row.usdExchangeRate() == null ? row.totalAmount()
+                        : utils.SalesDocumentCurrency.format(row.totalAmount(), row.usdExchangeRate()),
+                row.paymentStatus(), row.deliveryStatus()});
     }
 
     private record QuotationRows(List<QuotationInvoiceViewService.QuotationSummary> values) { }
@@ -2057,9 +2063,11 @@ public class Quotations extends JFrame {
             String query = itemSearch.getText().trim();
             if (query.isEmpty()) return;
             UiTaskRunner.submit(this, "quotation.custom-item-lookup",
-                    () -> CustomOrderDataService.lookupCustomItem(query),
-                    result -> {
+                    () -> CustomOrderDataService.searchCustomItems(query),
+                    matches -> {
                         if (!query.equals(itemSearch.getText().trim())) return;
+                        var result=ScanChoice.custom(this,query,matches);
+                        if(result==null && !matches.isEmpty())return;
                         if (result == null || result.customItemId() == null) {
                             JOptionPane.showMessageDialog(this, "No custom item or variant matched that search.");
                             return;

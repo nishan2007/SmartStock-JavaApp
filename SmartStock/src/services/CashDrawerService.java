@@ -1197,7 +1197,11 @@ public final class CashDrawerService {
                 rs.getString("balanced_by_name"),
                 rs.getString("opening_notes"),
                 rs.getString("closing_notes"),
-                rs.getString("closing_report")
+                rs.getString("closing_report"),
+                rs.getBoolean("handles_overseas_cash") && rs.getTimestamp("closed_at") != null
+                        ? new CashDrawerSession.OverseasCash(rs.getBigDecimal("overseas_expected"),
+                                rs.getBigDecimal("overseas_counted"), rs.getString("overseas_variance_reason"))
+                        : null
         );
     }
 

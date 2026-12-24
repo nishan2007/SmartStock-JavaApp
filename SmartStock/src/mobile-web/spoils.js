@@ -11,7 +11,7 @@ function renderSpoilAccess(){
  let heading=$('#spoilRecordHeading');if(!heading){heading=document.createElement('h2');heading.id='spoilRecordHeading';heading.textContent='Record a new spoil';form.before(heading)}
  let access=$('#spoilAccess');if(!access){access=document.createElement('p');access.id='spoilAccess';access.setAttribute('role','status');form.before(access)}
  const allowed=can('RECORD_CUSTOM_ORDER_SPOILS'),eligible=spoilState.lines.some(line=>line.eligible);
- access.textContent=!allowed?'History only: your account needs Record Custom Order Spoils permission to register a spoil. Ask an administrator to enable it in Roles / Permissions, then sign out and sign in again.':!spoilState.lines.length?'This order has no lines to record a spoil against.':!eligible?'No lines on this order can accept a new spoil. Delivered, cancelled, or fully returned items are read only.':'Select the spoiled order line, enter a reason, and take or choose photos. Then tap Record spoil.';
+ access.textContent=!allowed?'History only: your account needs Record Custom Order Spoils permission to register a spoil. Ask an administrator to enable it in Roles / Permissions, then sign out and sign in again.':!spoilState.lines.length?'This order has no lines to record a spoil against.':!eligible?'No lines on this order can accept a new spoil. Cancelled orders and fully returned lines are read only.':'Select the spoiled order line, enter a reason, and take or choose photos. Then tap Record spoil.';
  if(!spoilPending&&eligible&&!spoilState.lines.some(line=>String(line.lineId)===$('#spoilLine').value&&line.eligible))$('#spoilLine').value=String(spoilState.lines.find(line=>line.eligible).lineId);
 }
 function spoilLineDetails(line){
@@ -27,8 +27,6 @@ function spoilImpact(){const line=spoilState?.lines.find(x=>String(x.lineId)===$
  const button=$('#spoilSubmit');
  const blocked=!can('RECORD_CUSTOM_ORDER_SPOILS')?'History only — recording permission required':
   !spoilPending&&!line?.eligible?spoilState?.order?.status==='CANCELLED'?'Cannot record — order cancelled':
-  spoilState?.order?.status==='DELIVERED'?'Cannot record — order delivered':
-  line?.delivery==='DELIVERED'?'Cannot record — line delivered':
   line?.returned==='FULL'?'Cannot record — line fully returned':'Choose an eligible order line':'';
  button.disabled=spoilBusy||!!blocked;
  button.textContent=blocked||(spoilBusy?(spoilPending?'Recording spoil…':'Preparing photos…'):
@@ -86,6 +84,9 @@ function confirmSpoil(line){
  panel.setAttribute('aria-label','Confirm spoil');
  const description=document.createElement('p'),cancel=document.createElement('button'),save=document.createElement('button');
  description.textContent='Record this spoil for '+line.item+'? '+(line.productType==='INVENTORY'?'One replacement will be deducted.':'No inventory will be deducted.');
+ if(spoilState.order.status==='DELIVERED'||line.delivery==='DELIVERED'){
+  description.textContent+=' The item will stay delivered. No refund or return will be recorded.';
+ }
  cancel.type=save.type='button';
  cancel.className='secondary';
  cancel.textContent='Cancel';
@@ -126,7 +127,7 @@ async function recordSpoil(e){
   spoilBusy=true;
   if(!spoilPending){
    const line=spoilState.lines.find(x=>String(x.lineId)===$('#spoilLine').value);
-   if(!line?.eligible)throw new Error('Choose an active, undelivered order line.');
+   if(!line?.eligible)throw new Error('Choose an eligible order line.');
    const reason=$('#spoilReason').value.trim();
    if(!reason){$('#spoilReason').focus();throw new Error('Enter the spoil reason.')}
    if(!spoilPhotos.length)throw new Error('Take or choose a spoil photo.');

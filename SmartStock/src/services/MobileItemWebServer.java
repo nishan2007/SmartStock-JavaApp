@@ -526,6 +526,15 @@ public final class MobileItemWebServer implements AutoCloseable {
                     Map.of("recordId",LanCustomOrderCatalogAdminService.mutate(c,action,b,s.locationId)));
         } catch (LanCustomOrderCatalogAdminService.ItemNameConflict e) {
             throw new WebError(409,"CUSTOM_ITEM_NAME_EXISTS",e.getMessage());
+        } catch (CatalogBarcodeService.ConflictException e) {
+            throw e;
+        } catch (java.sql.SQLException e) {
+            if (!"SAVE_ITEM".equals(action)) throw e;
+            String reference=UUID.randomUUID().toString().substring(0,8);
+            System.err.println("Custom item save failed ["+reference+"] at location "+s.locationId);
+            e.printStackTrace();
+            throw new WebError(503,"CUSTOM_ITEM_SAVE_FAILED",
+                    "The store database could not confirm the save. Your entries are still here. Check inventory before retrying. Give support reference "+reference+".");
         }
     }
     private void requireSpoilPermission(Session s,String... keys)throws Exception{

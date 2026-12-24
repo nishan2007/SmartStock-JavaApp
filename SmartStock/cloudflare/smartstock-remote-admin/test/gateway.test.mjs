@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {allowed,verified} from '../src/worker.mjs';
+import {allowed,verified,RemoteAdmin} from '../src/worker.mjs';
 
 const {Miniflare}=createRequire(new URL('../../smartstock-update-download/package.json',import.meta.url))('miniflare');
 const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -46,6 +46,9 @@ test('unverified connections cannot receive calls, verified primary handles only
   const ready=new Promise(resolve=>socket.addEventListener('message',e=>resolve(JSON.parse(e.data).ready),{once:true}));
   socket.send(JSON.stringify({signature:signature(nonce)}));
   assert.equal(await ready,true);
+  const pong=new Promise(resolve=>socket.addEventListener('message',e=>resolve(JSON.parse(e.data)),{once:true}));
+  socket.send('{"ping":true}');
+  assert.deepEqual(await pong,{pong:true});
   socket.addEventListener('message',e=>{
     const {id,path,device,auth,body}=JSON.parse(e.data);
     socket.send(JSON.stringify({id,status:200,body:JSON.stringify({path,device,auth,body})}));
@@ -64,4 +67,26 @@ test('unverified connections cannot receive calls, verified primary handles only
   assert.equal(result.status,200);
   assert.equal(result.headers.get('Cache-Control'),'no-store');
   assert.deepEqual(await result.json(),{path:'/v1/sessions/stores',device:'fixture',auth:'Bearer example',body:'{}'});
+});
+
+test('after hibernation only a verified open socket resumes and pending calls fail on disconnect',async t=>{
+  const original=globalThis.WebSocketRequestResponsePair;
+  globalThis.WebSocketRequestResponsePair=class {constructor(request,response){this.request=request;this.response=response;}};
+  t.after(()=>{if(original)globalThis.WebSocketRequestResponsePair=original;else delete globalThis.WebSocketRequestResponsePair;});
+  const socket=verified=>({readyState:1,deserializeAttachment:()=>({verified}),
+    serializeAttachment(){},close(){this.closed=true;},send(value){this.sent=JSON.parse(value);}});
+  const ready=socket(true),unverified=socket(false);
+  const state={getWebSockets:()=>[unverified,ready],setWebSocketAutoResponse(pair){
+    assert.equal(pair.request,'{"ping":true}');assert.equal(pair.response,'{"pong":true}');
+  }};
+  const gateway=new RemoteAdmin(state,{PRIMARY_SPKI:spki});
+  t.after(()=>clearTimeout(gateway.rateTimer));
+  assert.equal(unverified.closed,true);
+  const request=new Request('https://remote.deckers.gy/v1/health');
+  const pending=gateway.fetch(request);
+  assert.equal(ready.sent.path,'/v1/health');
+  assert.equal(unverified.sent,undefined);
+  gateway.webSocketClose(ready);
+  assert.equal((await pending).status,503);
+  assert.equal((await gateway.fetch(request)).status,503);
 });

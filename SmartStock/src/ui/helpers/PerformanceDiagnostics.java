@@ -19,11 +19,23 @@ public final class PerformanceDiagnostics {
     private static final long SLOW_MILLIS = Long.getLong("smartstock.slowOperationMillis", 500L);
     private static final long MAX_CHECKOUT_LOG_BYTES = 1_048_576L;
     private static final long MAX_CONNECTION_LOG_BYTES = 1_048_576L;
+    private static final java.util.concurrent.ThreadPoolExecutor LOGIN_LOG =
+            new java.util.concurrent.ThreadPoolExecutor(0, 1, 30, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(256), task -> {
+                        Thread thread = new Thread(task, "smartstock-login-timing");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
 
     private PerformanceDiagnostics() { }
 
     public static void record(String category, String operation, long startedNanos,
                               boolean success, int resultCount) {
+        if (("/v1/sessions/badge-status".equals(operation) || "/v1/sessions/login".equals(operation))
+                && ("server".equals(category) || "lan".equals(category))) {
+            recordAlways(category, operation, startedNanos, success, resultCount);
+            return;
+        }
         long elapsedMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
         long threshold = "navigation".equals(category) ? 250L : SLOW_MILLIS;
         if (elapsedMillis < threshold && success) return;
@@ -42,6 +54,15 @@ public final class PerformanceDiagnostics {
                 "SmartStock timing category=%s operation=%s durationMs=%d success=%s%s%n",
                 safe(category), safe(operation), elapsedMillis, success, count);
         System.err.print(line);
+        if ("login".equals(category) || "nfc".equals(category)
+                || "/v1/sessions/badge-status".equals(operation) || "/v1/sessions/login".equals(operation)) {
+            try {
+                Path file = Path.of(System.getProperty("user.home"), ".smartstock", "login-timing.log");
+                LOGIN_LOG.execute(() -> appendCheckoutTiming(file, line, 1_048_576L));
+            } catch (RuntimeException ignored) {
+                // A register must still sign in if its diagnostic folder is unavailable.
+            }
+        }
         if ("checkout".equals(category)) {
             try {
                 appendCheckoutTiming(Path.of(System.getProperty("user.home"), ".smartstock",

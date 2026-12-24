@@ -93,6 +93,10 @@
    page(`${back()}<div class="line"><h1>Employee details</h1>${btn('edit','Edit','primary')}</div>
      <div class="card stack"><div class="tools">${portrait(e.fullName,e.photoUrl&&e.userId)}<div><h2>${esc(e.fullName)}</h2><small>${esc(e.role)} · ${esc(e.username)}</small>${status(e.active)}</div></div>
      <div>${esc(e.email)}<br>${esc(e.phone)}</div></div>
+     ${e.socialProfiles?.length?`<div class="card stack"><h2>Social profiles</h2>
+       ${e.socialProfiles.map(p=>`<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.platform)} · ${esc(p.handle)}</a>
+       <small>${e.active&&p.allowTag?'Tagging allowed':'Do not tag'}</small>
+       ${e.active&&p.allowTag?btn('copySocial',['Instagram','TikTok'].includes(p.platform)?'Copy tag':'Copy profile link','soft',p.platform):''}</div>`).join('')}</div>`:''}
      <div class="card">${item('edit','Personal details','Contact, photo and identification')}
      ${item('employment','Employment',e.role+' · Hired '+(e.hireDate||'—'))}
      ${item('stores','Assigned stores',stores(detail.stores.filter(s=>s.assigned).map(s=>s.locationId)))}
@@ -320,6 +324,14 @@
        return frame('data:'+file.contentType+';base64,'+file.base64,e.photoFrame?JSON.parse(e.photoFrame):undefined);
      }
      case 'link':return link('LINK');
+     case 'copySocial':{
+       const current=(await api('DETAIL',uid())).employee;
+       const saved=current.socialProfiles?.find(p=>p.platform===id);
+       if(!current.active||!saved?.allowTag)throw new Error('Tagging is unavailable for this profile.');
+       const mention=['Instagram','TikTok'].includes(id);
+       await navigator.clipboard.writeText(mention?'@'+saved.handle:saved.url);
+       notice(mention?'Tag copied.':'Profile link copied.');return;
+     }
      case 'copy':await navigator.clipboard.writeText($('link').value);notice('Link copied.');return;
      case 'ENROLL':case 'REPLACE':case 'REVOKE':return link(cmd);
      case 'add':case 'hire':case 'clear':case 'edit':case 'pay':case 'stores':case 'employment':return edit(cmd);

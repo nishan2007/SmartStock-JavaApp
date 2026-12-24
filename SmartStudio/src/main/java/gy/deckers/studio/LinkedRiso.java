@@ -27,7 +27,14 @@ final class LinkedRiso {
         p.version=2;
     }
     static void remove(Publication p,int page,String id){subPage(p,page,id);p.pages.get(page).risoPages.removeIf(sub->sub.id.equals(id));}
-    static void prune(Publication p){for(int page=0;page<p.pages.size();page++){Set<String> live=new HashSet<>();objects(p,page).forEach(e->live.add(e.id));var main=p.pages.get(page);main.risoExcluded.retainAll(live);for(var sub:main.risoPages)sub.objectIds.retainAll(live);}}
+    static void prune(Publication p){for(int page=0;page<p.pages.size();page++)prune(p,page);}
+    static void prune(Publication p,int page){
+        var main=p.pages.get(page);
+        if(main.risoPages.isEmpty()&&main.risoExcluded.isEmpty())return;
+        Set<String> live=new HashSet<>();objects(p,page).forEach(e->live.add(e.id));
+        main.risoExcluded.retainAll(live);
+        for(var sub:main.risoPages)sub.objectIds.retainAll(live);
+    }
     static void deleteSource(Publication p,Publication.Element e){for(var page:p.allPages())page.objects.removeIf(item->item.id.equals(e.id));prune(p);}
     static BiFunction<Publication.Element,BufferedImage,BufferedImage> filter(Publication p,int page,String view,boolean colour){
         Set<String> visible=new HashSet<>();visible(p,page,view).forEach(e->visible.add(e.id));
@@ -36,8 +43,40 @@ final class LinkedRiso {
         return (e,image)->!visible.contains(e.id)?new BufferedImage(image.getWidth(),image.getHeight(),BufferedImage.TYPE_INT_ARGB):single?RisoSeparation.layer(image,inks,colour?-1:0,0):image;
     }
     static BufferedImage preview(Publication p,int page,String view,int bound){
+        p=previewDocument(p,page,view);
         double scale=bound/Math.max(p.width,p.height);var image=new BufferedImage(Math.max(1,(int)Math.ceil(p.width*scale)),Math.max(1,(int)Math.ceil(p.height*scale)),BufferedImage.TYPE_INT_RGB);var g=image.createGraphics();
         try{g.scale(scale,scale);paint(g,p,page,view,true);}finally{g.dispose();}return image;
     }
-    static void paint(Graphics2D g,Publication p,int page,String view,boolean colour){var renderer=new PublicationRenderer(p);var row=p.mergeRows.isEmpty()?Map.<String,String>of():p.mergeRows.get(0);if(view.equals(MAIN))renderer.page(g,page,row);else renderer.page(g,page,row,filter(p,page,view,colour));}
+    // Read-only projection of a worker snapshot. Earlier pages contribute numbering and
+    // linked text offsets, but their pictures should never need decoding for this page.
+    static Publication previewDocument(Publication source,int page,String view){
+        var p=new Publication();
+        p.width=source.width;p.height=source.height;p.print=source.print;
+        p.assets=source.assets;p.assetFiles=source.assetFiles;p.decodedAssets=source.decodedAssets;
+        p.stories=source.stories;p.mergeRows=source.mergeRows;
+        p.designSpaceOutput=source.designSpaceOutput;p.mirrorTransfer=source.mirrorTransfer;
+        p.pages.clear();
+        for(int i=0;i<page;i++){
+            var previous=source.pages.get(i);
+            var frame=new Publication.Page();
+            frame.reference=previous.reference;
+            for(var e:previous.objects)if(!e.story.isBlank())frame.objects.add(e);
+            p.pages.add(frame);
+        }
+        var current=source.pages.get(page);
+        p.pages.add(previewPage(source,page,current,view));
+        for(var master:source.masters)if(master.name.equals(current.master))
+            p.masters.add(previewPage(source,page,master,view));
+        return p;
+    }
+    private static Publication.Page previewPage(Publication source,int page,Publication.Page original,String view){
+        if(view.equals(MAIN))return original;
+        var frame=new Publication.Page();
+        frame.name=original.name;frame.master=original.master;frame.reference=original.reference;
+        frame.risoPages=original.risoPages;frame.risoExcluded=original.risoExcluded;
+        for(var e:original.objects)
+            if(!e.story.isBlank()||assignment(source,page,e.id).equals(view))frame.objects.add(e);
+        return frame;
+    }
+    static void paint(Graphics2D g,Publication p,int page,String view,boolean colour){var renderer=new PublicationRenderer(p,1200);var row=p.mergeRows.isEmpty()?Map.<String,String>of():p.mergeRows.get(0);if(view.equals(MAIN))renderer.page(g,page,row);else renderer.page(g,page,row,filter(p,page,view,colour));}
 }

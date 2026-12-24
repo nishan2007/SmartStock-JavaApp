@@ -14,27 +14,34 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import static services.LanCustomOrderWorkflowService.ORDERS_WITH_DELIVERY_STATUS;
 
 /** Server-owned orders-manager dashboard repository. */
 public final class LanOrdersDashboardService {
     private LanOrdersDashboardService() { }
 
     public static Dashboard load(Connection c,int locationId,ZoneId zone)throws SQLException {
-        Metrics metrics=new Metrics(count(c,locationId,"due_date < CURRENT_DATE AND status NOT IN ('DELIVERED','CANCELLED')"),
-                count(c,locationId,"due_date = CURRENT_DATE AND status NOT IN ('DELIVERED','CANCELLED')"),
-                count(c,locationId,"status='READY'"),count(c,locationId,"status='ASSIGNED'"),
-                count(c,locationId,"status='CANCELLED' AND cancelled_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'"),
-                sum(c,locationId,"COALESCE(balance_due,0)","status <> 'CANCELLED' AND COALESCE(balance_due,0)>0"),
-                refundsToday(c,locationId,zone),countLowStock(c,locationId));
+        String sql="""
+                SELECT count(*) FILTER (WHERE due_date < CURRENT_DATE AND display_status NOT IN ('DELIVERED','CANCELLED')),
+                       count(*) FILTER (WHERE due_date = CURRENT_DATE AND display_status NOT IN ('DELIVERED','CANCELLED')),
+                       count(*) FILTER (WHERE display_status='READY'),
+                       count(*) FILTER (WHERE display_status='ASSIGNED'),
+                       count(*) FILTER (WHERE status='CANCELLED' AND cancelled_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'),
+                       COALESCE(sum(balance_due) FILTER (WHERE status <> 'CANCELLED' AND balance_due>0),0)
+                FROM %s orders WHERE order_type='CUSTOM' AND location_id=?
+                """.formatted(ORDERS_WITH_DELIVERY_STATUS);
+        Metrics metrics;
+        try(var p=c.prepareStatement(sql)) {
+            p.setInt(1,locationId);
+            try(var r=p.executeQuery()) {
+                r.next();
+                metrics=new Metrics(r.getInt(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getBigDecimal(6),
+                        refundsToday(c,locationId,zone),countLowStock(c,locationId));
+            }
+        }
         return new Dashboard(metrics,actions(c,locationId),exceptions(c,locationId),lowStock(c,locationId),audit(c,locationId));
     }
 
-    private static int count(Connection c,int locationId,String predicate)throws SQLException {
-        try(PreparedStatement ps=c.prepareStatement("SELECT COUNT(*) FROM custom_orders WHERE order_type='CUSTOM' AND ("+predicate+") AND location_id=?")){ps.setInt(1,locationId);try(ResultSet rs=ps.executeQuery()){return rs.next()?rs.getInt(1):0;}}
-    }
-    private static BigDecimal sum(Connection c,int locationId,String expression,String predicate)throws SQLException {
-        try(PreparedStatement ps=c.prepareStatement("SELECT COALESCE(SUM("+expression+"),0) FROM custom_orders WHERE order_type='CUSTOM' AND ("+predicate+") AND location_id=?")){ps.setInt(1,locationId);try(ResultSet rs=ps.executeQuery()){return rs.next()?zero(rs.getBigDecimal(1)):BigDecimal.ZERO;}}
-    }
     private static BigDecimal refundsToday(Connection c,int locationId,ZoneId zone)throws SQLException {
         String sql="""
 SELECT COALESCE(SUM(p.payment_amount),0) FROM custom_order_payments p JOIN custom_orders co ON co.custom_order_id=p.custom_order_id WHERE p.payment_action='REFUND' AND (p.created_at AT TIME ZONE ?) >= ? AND (p.created_at AT TIME ZONE ?) < ? AND co.location_id=?
@@ -49,13 +56,13 @@ SELECT COUNT(*) FROM (SELECT 1 FROM custom_order_items WHERE is_archived=FALSE A
     }
     private static List<ActionRow> actions(Connection c,int locationId)throws SQLException {
         String sql="""
-SELECT custom_order_id,order_number,status,due_date,customer_name,customer_phone,COALESCE(location_name,'') location_name,COALESCE(assigned_to_name,'') assigned_to_name,COALESCE(balance_due,0) balance_due,pricing_state,COALESCE((SELECT string_agg(DISTINCT COALESCE(l.production_status,'NOT_STARTED'),',') FROM custom_order_lines l WHERE l.custom_order_id=custom_orders.custom_order_id AND COALESCE(l.return_status,'NONE')<>'FULL'),'NOT_STARTED') production_states FROM custom_orders WHERE order_type='CUSTOM' AND status NOT IN ('DELIVERED','CANCELLED') AND location_id=? ORDER BY CASE WHEN due_date<CURRENT_DATE THEN 0 WHEN due_date=CURRENT_DATE THEN 1 ELSE 2 END,due_date NULLS LAST,created_at DESC,custom_order_id DESC
-""";
+SELECT custom_order_id,order_number,status,due_date,customer_name,customer_phone,COALESCE(location_name,'') location_name,COALESCE(assigned_to_name,'') assigned_to_name,COALESCE(balance_due,0) balance_due,pricing_state,COALESCE((SELECT string_agg(DISTINCT COALESCE(l.production_status,'NOT_STARTED'),',') FROM custom_order_lines l WHERE l.custom_order_id=custom_orders.custom_order_id AND COALESCE(l.return_status,'NONE')<>'FULL'),'NOT_STARTED') production_states FROM %s custom_orders WHERE order_type='CUSTOM' AND display_status NOT IN ('DELIVERED','CANCELLED') AND location_id=? ORDER BY CASE WHEN due_date<CURRENT_DATE THEN 0 WHEN due_date=CURRENT_DATE THEN 1 ELSE 2 END,due_date NULLS LAST,created_at DESC,custom_order_id DESC
+""".formatted(ORDERS_WITH_DELIVERY_STATUS);
         List<ActionRow>out=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement(sql)){ps.setInt(1,locationId);try(ResultSet rs=ps.executeQuery()){while(rs.next()){Date due=rs.getDate("due_date");out.add(new ActionRow(rs.getLong("custom_order_id"),rs.getString("order_number"),rs.getString("status"),due==null?null:due.toLocalDate(),rs.getString("customer_name"),rs.getString("customer_phone"),rs.getString("location_name"),rs.getString("assigned_to_name"),zero(rs.getBigDecimal("balance_due")),rs.getString("pricing_state"),CustomOrderProductionStages.summarize(rs.getString("production_states"))));}}}return out;
     }
     public static List<DeliveredRow> delivered(Connection c,int locationId,boolean all)throws SQLException {
-        String sql="SELECT custom_order_id,order_number,customer_name,COALESCE(customer_phone,''),delivered_at,COALESCE(balance_due,0),pricing_state FROM custom_orders WHERE location_id=? AND order_type='CUSTOM' AND status='DELIVERED'"
-                +(all?"":" AND delivered_at>=CURRENT_TIMESTAMP-INTERVAL '7 days'")
+        String sql="SELECT custom_order_id,order_number,customer_name,COALESCE(customer_phone,''),display_delivered_at AS delivered_at,COALESCE(balance_due,0),pricing_state FROM "+ORDERS_WITH_DELIVERY_STATUS+" orders WHERE location_id=? AND order_type='CUSTOM' AND display_status='DELIVERED'"
+                +(all?"":" AND display_delivered_at>=CURRENT_TIMESTAMP-INTERVAL '7 days'")
                 +" ORDER BY delivered_at DESC NULLS LAST,custom_order_id DESC";
         List<DeliveredRow> result=new ArrayList<>();
         try(PreparedStatement ps=c.prepareStatement(sql)){
@@ -93,7 +100,7 @@ SELECT a.created_at,co.order_number,a.action_type,COALESCE(a.field_name,''),COAL
     public static void assign(Connection c,long orderId,Integer employeeId,String status,int actorId,String actorName,UUID deviceId,String deviceName,int locationId)throws SQLException {
         if(!List.of("NEW","ASSIGNED","IN_PROGRESS","READY","COMPLETED").contains(status))throw new SQLException("The selected order status is invalid.");
         String oldStatus,oldAssigned;BigDecimal balance;
-        try(PreparedStatement ps=c.prepareStatement("SELECT status,assigned_to_name,COALESCE(balance_due,0) FROM custom_orders WHERE custom_order_id=? AND location_id=? FOR UPDATE")){ps.setLong(1,orderId);ps.setInt(2,locationId);try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw new SQLException("Order was not found for the selected store.");oldStatus=rs.getString(1);oldAssigned=rs.getString(2);balance=zero(rs.getBigDecimal(3));}}
+        try(PreparedStatement ps=c.prepareStatement("SELECT display_status,assigned_to_name,COALESCE(balance_due,0) FROM "+ORDERS_WITH_DELIVERY_STATUS+" orders WHERE custom_order_id=? AND location_id=? FOR UPDATE")){ps.setLong(1,orderId);ps.setInt(2,locationId);try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw new SQLException("Order was not found for the selected store.");oldStatus=rs.getString(1);oldAssigned=rs.getString(2);balance=zero(rs.getBigDecimal(3));}}
         if("CANCELLED".equals(oldStatus))throw new SQLException("Cancelled orders cannot be reassigned or reopened.");
         if("DELIVERED".equals(oldStatus))throw new SQLException("Delivered orders cannot be reopened from the production dashboard. Use the return workflow.");
         if("DELIVERED".equals(status)&&CustomOrderPricingService.pending(c,orderId,locationId))throw new SQLException("Use Deliver Lines in order lookup for manager approval before pricing.");

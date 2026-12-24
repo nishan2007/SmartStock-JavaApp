@@ -105,11 +105,12 @@ final class LanInventoryService {
                     AND COALESCE(coi.product_type,'INVENTORY')='INVENTORY' AND %s
                 ) matched ORDER BY item_type,name LIMIT 300
                 """).replace("__CUSTOM_STORE__",Integer.toString(locationId)).formatted(
-                exactBarcode ? "p.is_active=TRUE AND " + barcodeMatch("p","product_barcodes","product_id")
+                exactBarcode ? "p.is_active=TRUE AND " + customScanMatch("p","product_barcodes","product_id")
                         : ProductSearchHelper.predicate("p", locationId, query),
-                exactBarcode ? barcodeMatch("coi","custom_order_item_barcodes","custom_item_id")
+                exactBarcode ? customScanMatch("coi","custom_order_item_barcodes","custom_item_id")
                         : ProductSearchHelper.customItemPredicate("coi", query),
-                exactBarcode ? barcodeMatch("coiv","custom_order_item_variant_barcodes","custom_variant_id")
+                exactBarcode ? "(" + customScanMatch("coiv","custom_order_item_variant_barcodes","custom_variant_id")
+                        + " OR " + customScanMatch("coi","custom_order_item_barcodes","custom_item_id") + ")"
                         : ProductSearchHelper.customVariantPredicate("coi", "coiv", query));
         List<Map<String, Object>> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -117,7 +118,7 @@ final class LanInventoryService {
             ps.setInt(2, locationId);
             if (exactBarcode) {
                 var candidates = c.createArrayOf("text", BarcodeNormalizer.lookupCandidates(query).toArray());
-                for (int index = 3; index <= 8; index++) ps.setArray(index, candidates);
+                for (int index = 3; index <= 14; index++) ps.setArray(index, candidates);
             } else {
                 int index = ProductSearchHelper.bindTokens(ps, 3, query);
                 index = ProductSearchHelper.bindTokens(ps, index, query);
@@ -134,6 +135,11 @@ final class LanInventoryService {
             }
         }
         return rows;
+    }
+
+    static String customScanMatch(String item, String barcodes, String id) {
+        return "(UPPER(REGEXP_REPLACE(COALESCE(" + item + ".sku,''), '[[:space:]-]+', '', 'g')) = ANY (?) OR "
+                + barcodeMatch(item, barcodes, id) + ")";
     }
 
     private static String barcodeMatch(String item, String barcodes, String id) {

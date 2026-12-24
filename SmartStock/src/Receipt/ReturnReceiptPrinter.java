@@ -37,13 +37,13 @@ public final class ReturnReceiptPrinter {
         service.createPrintJob().print(new SimpleDoc(formatEscPos(receipt, settings, reprint), DocFlavor.BYTE_ARRAY.AUTOSENSE, null), null);
     }
 
-    private static byte[] formatEscPos(ReturnReceiptData receipt, CompanyCustomizationManager.ReceiptSettings settings,
+    static byte[] formatEscPos(ReturnReceiptData receipt, CompanyCustomizationManager.ReceiptSettings settings,
                                        boolean reprint) {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.writeBytes("\u001b@".getBytes(StandardCharsets.US_ASCII));
+        ReceiptPaper.initialize(body);
         body.writeBytes(ReceiptLogoSupport.escPosLogo(
                 CompanyCustomizationManager.loadReceiptLogo(settings)));
-        body.writeBytes(ReturnReceiptFormatter.formatText(receipt, settings, reprint).getBytes(StandardCharsets.US_ASCII));
+        ReceiptPaper.writeRows(body, ReturnReceiptFormatter.formatText(receipt, settings, reprint));
         ReceiptFormatter.appendEscPosBarcode(body, receipt.returnReceiptNumber());
         body.writeBytes("\n\n\n\u001dVB\0".getBytes(StandardCharsets.US_ASCII));
         return body.toByteArray();

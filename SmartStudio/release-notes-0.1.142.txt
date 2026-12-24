@@ -1,0 +1,8 @@
+SmartStudio 0.1.142
+
+- Open Document Queue to find customer uploads by name, phone, file or reference.
+- Show Guest QR at the counter so walk-in customers can send files to your store.
+- Preview, edit or print scanned files and send images to Large Format Printing.
+- Archive submissions you need to keep before their 14-day expiry.
+
+Use a paired workstation with Allow Studio enabled on SmartStock server 1.1.206.

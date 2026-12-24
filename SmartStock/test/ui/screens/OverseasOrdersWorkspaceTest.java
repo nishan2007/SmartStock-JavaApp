@@ -44,11 +44,24 @@ class OverseasOrdersWorkspaceTest {
         }
     }
     @Test void listOpensDetailAndPreservesSearchAndSelectionOnReturn()throws Exception {
+        JMenuBar menu = edt(frame::getJMenuBar);
+        assertNotNull(menu);
+        edt(() -> {
+            JMenu orders = Arrays.stream(menu.getComponents())
+                    .filter(JMenu.class::isInstance).map(JMenu.class::cast)
+                    .filter(m -> "Orders".equals(m.getText())).findFirst().orElseThrow();
+            JMenuItem currentScreen = Arrays.stream(orders.getMenuComponents())
+                    .filter(JMenuItem.class::isInstance).map(JMenuItem.class::cast)
+                    .filter(item -> "Overseas Orders".equals(item.getText())).findFirst().orElseThrow();
+            assertFalse(currentScreen.isEnabled());
+            return null;
+        });
         edt(()->{
             ((JTextField)member("search")).setText("Sayresh");
             JTable table=(JTable)member("orders");table.setRowSelectionInterval(0,0);
             table.getActionMap().get("openOrder").actionPerformed(null);return null;
         });awaitIdle();
+        assertSame(menu, edt(frame::getJMenuBar));
         assertEquals("DETAIL",edt(()->member("page").toString()));
         assertNotNull(edt(()->OverseasOrdersPreview.findButton(frame.getContentPane(),"Take payment")));
         edt(()->{invoke("backToList");return null;});awaitIdle();

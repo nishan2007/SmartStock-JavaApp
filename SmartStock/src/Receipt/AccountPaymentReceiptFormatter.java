@@ -3,10 +3,6 @@ package Receipt;
 import utils.CurrencyFormatter;
 import managers.CompanyCustomizationManager;
 
-import java.awt.Color;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -114,14 +110,11 @@ public class AccountPaymentReceiptFormatter {
 
     public static byte[] formatEscPos(AccountPaymentReceiptData receipt, CompanyCustomizationManager.ReceiptSettings settings) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, 0x1B, 0x40);
-        write(out, 0x1B, 0x4D, 0x00);
-        write(out, 0x1D, 0x21, 0x00);
-        appendEscPosLogo(out, settings);
-        write(out, 0x1B, 0x61, 0x00);
-        writeAscii(out, formatText(receipt, settings));
+        ReceiptPaper.initialize(out);
+        out.writeBytes(ReceiptLogoSupport.escPosLogo(CompanyCustomizationManager.loadReceiptLogo(settings)));
+        ReceiptPaper.writeRows(out, formatText(receipt, settings));
         if (settings.accountPaymentReceiptSettings().showBarcode()) {
-            appendEscPosBarcode(out, receipt.getPaymentId());
+            ReceiptFormatter.appendEscPosBarcode(out, receipt.getPaymentId());
         }
         write(out, 0x1B, 0x61, 0x01);
         writeAscii(out, "\n\n\n");
@@ -177,85 +170,5 @@ public class AccountPaymentReceiptFormatter {
         for (int value : values) {
             out.write(value);
         }
-    }
-
-    private static void appendEscPosLogo(ByteArrayOutputStream out, CompanyCustomizationManager.ReceiptSettings settings) {
-        BufferedImage logo = CompanyCustomizationManager.loadReceiptLogo(settings);
-        if (logo == null) {
-            return;
-        }
-
-        BufferedImage prepared = prepareMonochromeLogo(logo, 384, 160);
-        int width = prepared.getWidth();
-        int height = prepared.getHeight();
-        int bytesPerRow = (width + 7) / 8;
-
-        write(out, 0x1B, 0x61, 0x01);
-        write(out, 0x1D, 0x76, 0x30, 0x00, bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF, height & 0xFF, (height >> 8) & 0xFF);
-        for (int y = 0; y < height; y++) {
-            for (int xByte = 0; xByte < bytesPerRow; xByte++) {
-                int value = 0;
-                for (int bit = 0; bit < 8; bit++) {
-                    int x = (xByte * 8) + bit;
-                    if (x < width && isDark(prepared.getRGB(x, y))) {
-                        value |= 0x80 >> bit;
-                    }
-                }
-                out.write(value);
-            }
-        }
-        writeAscii(out, "\n");
-    }
-
-    private static void appendEscPosBarcode(ByteArrayOutputStream out, String barcodeText) {
-        if (!ReceiptBarcodeRenderer.hasScannableText(barcodeText)) {
-            return;
-        }
-        BufferedImage barcode = ReceiptBarcodeRenderer.renderCode128(barcodeText, 384, 88);
-        write(out, 0x1B, 0x61, 0x01);
-        appendEscPosRasterImage(out, barcode);
-        writeAscii(out, "\n");
-        writeAscii(out, barcodeText + "\n");
-        write(out, 0x1B, 0x61, 0x00);
-    }
-
-    private static void appendEscPosRasterImage(ByteArrayOutputStream out, BufferedImage image) {
-        BufferedImage prepared = prepareMonochromeLogo(image, 384, 120);
-        int width = prepared.getWidth();
-        int height = prepared.getHeight();
-        int bytesPerRow = (width + 7) / 8;
-        write(out, 0x1D, 0x76, 0x30, 0x00, bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF, height & 0xFF, (height >> 8) & 0xFF);
-        for (int y = 0; y < height; y++) {
-            for (int xByte = 0; xByte < bytesPerRow; xByte++) {
-                int value = 0;
-                for (int bit = 0; bit < 8; bit++) {
-                    int x = (xByte * 8) + bit;
-                    if (x < width && isDark(prepared.getRGB(x, y))) {
-                        value |= 0x80 >> bit;
-                    }
-                }
-                out.write(value);
-            }
-        }
-    }
-
-    private static BufferedImage prepareMonochromeLogo(BufferedImage logo, int maxWidth, int maxHeight) {
-        double scale = Math.min((double) maxWidth / logo.getWidth(), (double) maxHeight / logo.getHeight());
-        scale = Math.min(scale, 1.0);
-        int width = Math.max((int) Math.round(logo.getWidth() * scale), 1);
-        int height = Math.max((int) Math.round(logo.getHeight() * scale), 1);
-        BufferedImage prepared = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        Graphics2D graphics = prepared.createGraphics();
-        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-        graphics.setColor(Color.WHITE);
-        graphics.fillRect(0, 0, width, height);
-        graphics.drawImage(logo, 0, 0, width, height, null);
-        graphics.dispose();
-        return prepared;
-    }
-
-    private static boolean isDark(int rgb) {
-        Color color = new Color(rgb);
-        return ((color.getRed() * 0.299) + (color.getGreen() * 0.587) + (color.getBlue() * 0.114)) < 160;
     }
 }

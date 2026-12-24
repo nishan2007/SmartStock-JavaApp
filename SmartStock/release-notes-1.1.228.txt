@@ -1,0 +1,5 @@
+SmartStock 1.1.228
+
+Update both store servers first, then registers. Shared SKUs now prompt you to choose the correct product or custom item. Cross-store inventory excludes archived products. Custom item sync checks photos, sizes and colours while keeping branch stock separate.
+
+This update also improves private order file cleanup, storefront stock reporting and the welcome screen.

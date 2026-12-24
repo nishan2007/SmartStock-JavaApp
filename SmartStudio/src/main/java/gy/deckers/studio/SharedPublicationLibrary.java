@@ -51,17 +51,38 @@ final class SharedPublicationLibrary {
             if(smartDrive){online=false;status="SmartDrive shared library â€¢ Open a shared file to edit and save directly.";return;}
             if(!response.has("kind")||!kind.equals(response.get("kind").getAsString()))throw new IOException("Update the SmartStock server to enable this shared template library.");
             stores.accept(response);JsonArray rows=response.getAsJsonArray("templates");if(rows.size()>10000)throw new IOException("Shared template list exceeds 10000 designs.");int pending=0;Set<Path> retained=new HashSet<>();
-            for(var entry:rows){var row=entry.getAsJsonObject();String id=UUID.fromString(row.get("id").getAsString()).toString(),hash=row.get("sha256").getAsString();int size=row.get("size").getAsInt();
-                if(!hash.matches("[a-f0-9]{64}")||size<1||size>PublicationFiles.MAX_BYTES)throw new IOException("Invalid shared template metadata.");
+            for(var entry:rows){var row=entry.getAsJsonObject();String id=UUID.fromString(row.get("id").getAsString()).toString(),hash=row.get("sha256").getAsString();long size=row.get("size").getAsLong();
+                if(!hash.matches("[a-f0-9]{64}")||size<1||size>PublicationLargeFiles.sharedLimit(kind))throw new IOException("Invalid shared template metadata.");
                 if(!row.get("backedUp").getAsBoolean())pending++;
                 Path file=stores.file(row,".sspub");retained.add(meta(file));
                 if(!Files.isRegularFile(file)||!Files.isRegularFile(meta(file))||!BadgeTemplateLibrary.fingerprint(file).equals(hash)){
-                    ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-                    while(bytes.size()<size){JsonObject read=request("READ");stores.target(read,row);read.addProperty("id",id);read.addProperty("sha256",hash);read.addProperty("offset",bytes.size());JsonObject chunk=send(read);
-                        if(chunk.get("size").getAsInt()!=size||!hash.equals(chunk.get("sha256").getAsString()))throw new IOException("Template changed during download.");
-                        byte[] block=Base64.getDecoder().decode(chunk.get("bytes").getAsString());if(block.length<1||block.length>524288||(long)bytes.size()+block.length>size)throw new IOException("Invalid template download chunk.");bytes.write(block);
+                    Files.createDirectories(file.getParent());
+                    Path temp = Files.createTempFile(file.getParent(), ".download-", ".tmp");
+                    try {
+                        try (var output = Files.newOutputStream(temp)) {
+                            long offset = 0;
+                            while (offset < size) {
+                                JsonObject read = request("READ");
+                                stores.target(read,row);
+                                read.addProperty("id",id);
+                                read.addProperty("sha256",hash);
+                                read.addProperty("offset",offset);
+                                var chunk=send(read);
+                                if(chunk.get("size").getAsLong()!=size||!hash.equals(chunk.get("sha256").getAsString()))
+                                    throw new IOException("Template changed during download.");
+                                byte[] block=Base64.getDecoder().decode(chunk.get("bytes").getAsString());
+                                if(block.length<1||block.length>524288||offset+block.length>size)
+                                    throw new IOException("Invalid template download chunk.");
+                                output.write(block);
+                                offset+=block.length;
+                            }
+                        }
+                        if(!BadgeTemplateLibrary.fingerprint(temp).equals(hash))throw new IOException("Shared template SHA-256 mismatch.");
+                        PublicationLargeFiles.verifyTemplate(temp, null);
+                        Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+                    } finally {
+                        Files.deleteIfExists(temp);
                     }
-                    byte[] archive=bytes.toByteArray();if(!digest(archive).equals(hash))throw new IOException("Shared template SHA-256 mismatch.");PublicationTemplates.requireTemplate(PublicationFiles.read(archive));atomic(file,archive);
                 }
                 atomic(meta(file),row.toString().getBytes(StandardCharsets.UTF_8));
             }
@@ -156,6 +177,21 @@ final class SharedPublicationLibrary {
     }
 
     record Saved(Path file,String sha256){}
+    boolean missingSublimationItem(SublimationItemTemplates.ServerItem item) throws Exception {
+        // Only request metadata here. A full refresh downloads designs.
+        var list = send(allStoresRequest());
+        if (!"SUBLIMATION".equals(list.get("kind").getAsString()) || item.location() <= 0
+                || list.get("defaultStoreId").getAsInt() != item.location())
+            throw new IOException("Refresh the Sublimation catalog.");
+        String id = item.id();
+        for (var entry : list.getAsJsonArray("templates")) {
+            var row = entry.getAsJsonObject();
+            if (id.equals(row.get("id").getAsString()) && row.get("storageStoreId").getAsInt() == item.location())
+                return false;
+        }
+        return true;
+    }
+
     synchronized SublimationItemTemplates.Destination sublimationItem(SublimationItemTemplates.ServerItem item) throws Exception {
         if (!"SUBLIMATION".equals(kind)) throw new IOException("Choose the Sublimation library.");
         refresh();
@@ -212,6 +248,18 @@ final class SharedPublicationLibrary {
     }
     private JsonObject uploadRevision(Publication p,String id,String expected,BooleanSupplier active,JsonObject metadata)throws Exception{
         if(!online||!active.getAsBoolean())throw new IOException("Reconnect and sign in before saving templates.");
+        if (PublicationLargeFiles.sharedTemplate(kind)) {
+            Path archive = Files.createTempFile("studio-template-", ".sspub");
+            try {
+                PublicationLargeFiles.write(archive,p);
+                try (var input = Files.newInputStream(archive)) {
+                    return uploadStream(input,Files.size(archive),BadgeTemplateLibrary.fingerprint(archive),
+                            p.title,PublicationTemplates.fingerprint(p),id,expected,active,metadata);
+                }
+            } finally {
+                Files.deleteIfExists(archive);
+            }
+        }
         byte[] archive=PublicationFiles.archive(p);String contentHash=PublicationTemplates.fingerprint(p);
         return uploadArchive(archive,p.title,contentHash,id,expected,active,metadata);
     }
@@ -220,15 +268,32 @@ final class SharedPublicationLibrary {
                              BooleanSupplier active,JsonObject metadata)throws Exception{
         if(!active.getAsBoolean())throw new IOException("Sign in before saving.");
         if(archive.length<1||archive.length>PublicationFiles.MAX_BYTES)throw new IOException("Invalid shared file size.");
+        return uploadStream(new ByteArrayInputStream(archive),archive.length,digest(archive),
+                title,contentHash,id,expected,active,metadata);
+    }
+
+    private JsonObject uploadStream(InputStream input,long size,String hash,String title,String contentHash,
+                                    String id,String expected,BooleanSupplier active,JsonObject metadata)throws Exception {
+        if(!active.getAsBoolean())throw new IOException("Sign in before saving.");
         JsonObject begin=request("BEGIN");stores.target(begin,metadata);
         if(kind.equals("DOCUMENTS")){
-            begin.addProperty("sha256",digest(archive));
+            begin.addProperty("sha256",hash);
             begin.add("template",metadata.get("template"));
         }
-        begin.addProperty("id",id);begin.addProperty("expected",expected);begin.addProperty("name",title);begin.addProperty("size",archive.length);
+        begin.addProperty("id",id);begin.addProperty("expected",expected);begin.addProperty("name",title);begin.addProperty("size",size);
         String upload=send(begin).get("uploadId").getAsString();boolean finished=false;
         try{
-            for(int offset=0;offset<archive.length;offset+=524288){if(!active.getAsBoolean())throw new IOException("Template save cancelled after sign-out.");JsonObject chunk=request("CHUNK");stores.target(chunk,metadata);chunk.addProperty("uploadId",upload);chunk.addProperty("offset",offset);chunk.addProperty("bytes",Base64.getEncoder().encodeToString(Arrays.copyOfRange(archive,offset,Math.min(archive.length,offset+524288))));send(chunk);}
+            for(long offset=0;offset<size;offset+=524288){
+                if(!active.getAsBoolean())throw new IOException("Template save cancelled after sign-out.");
+                byte[] block=input.readNBytes((int)Math.min(524288,size-offset));
+                if(block.length!=Math.min(524288,size-offset))throw new EOFException("Incomplete template.");
+                JsonObject chunk=request("CHUNK");
+                stores.target(chunk,metadata);
+                chunk.addProperty("uploadId",upload);
+                chunk.addProperty("offset",offset);
+                chunk.addProperty("bytes",Base64.getEncoder().encodeToString(block));
+                send(chunk);
+            }
             if(!active.getAsBoolean())throw new IOException("Save cancelled after sign-out.");
             JsonObject end=request("FINISH");
             stores.target(end,metadata);
@@ -253,21 +318,23 @@ final class SharedPublicationLibrary {
             }
             if(kind.equals("DOCUMENTS")&&!end.get("uploadId").equals(row.get("revision")))
                 throw new IOException("The server did not confirm this document revision. Check the shared library before retrying.");
-            if(!id.equals(row.get("id").getAsString())||!digest(archive).equals(row.get("sha256").getAsString()))throw new IOException("The store's template acknowledgement does not match the uploaded file. Your draft is still unsaved; export a local template copy before retrying.");
+            if(!id.equals(row.get("id").getAsString())||!hash.equals(row.get("sha256").getAsString()))throw new IOException("The store's template acknowledgement does not match the uploaded file. Your draft is still unsaved; export a local template copy before retrying.");
             if(contentHash!=null&&(!row.has("contentSha256")||!contentHash.equals(row.get("contentSha256").getAsString()))){
                 // Older servers can omit newer fields from their semantic fingerprint.
                 // Verify the committed archive byte for byte before accepting that mismatch.
-                int offset=0;
-                while(offset<archive.length){
+                var verified=java.security.MessageDigest.getInstance("SHA-256");
+                long offset=0;
+                while(offset<size){
                     if(!active.getAsBoolean())throw new IOException("Template save cancelled after sign-out.");
                     JsonObject read=request("READ");stores.target(read,metadata);read.addProperty("id",id);read.add("sha256",row.get("sha256"));read.addProperty("offset",offset);
                     JsonObject chunk=send(read);
-                    if(chunk.get("size").getAsInt()!=archive.length||!digest(archive).equals(chunk.get("sha256").getAsString()))throw new IOException("Saved template changed during verification. Your draft is still unsaved.");
+                    if(chunk.get("size").getAsLong()!=size||!hash.equals(chunk.get("sha256").getAsString()))throw new IOException("Saved template changed during verification. Your draft is still unsaved.");
                     byte[] block=Base64.getDecoder().decode(chunk.get("bytes").getAsString());
-                    if(block.length<1||block.length>524288||(long)offset+block.length>archive.length)throw new IOException("Invalid saved template verification chunk. Your draft is still unsaved.");
-                    for(int i=0;i<block.length;i++)if(block[i]!=archive[offset+i])throw new IOException("Saved template differs from your draft. Your draft is still unsaved; export a local copy before retrying.");
+                    if(block.length<1||block.length>524288||(long)offset+block.length>size)throw new IOException("Invalid saved template verification chunk. Your draft is still unsaved.");
+                    verified.update(block);
                     offset+=block.length;
                 }
+                if(!hash.equals(HexFormat.of().formatHex(verified.digest())))throw new IOException("Saved template differs from your draft. Your draft is still unsaved.");
             }
             finished=true;return row;
         }finally{if(!finished&&active.getAsBoolean())try{JsonObject abort=request("ABORT");stores.target(abort,metadata);abort.addProperty("uploadId",upload);send(abort);}catch(Exception ignored){}}
@@ -294,7 +361,7 @@ final class SharedPublicationLibrary {
         migrationProgress="Checking local templates: "+total;
         for(var entry:state.getAsJsonArray("files")){var item=entry.getAsJsonObject();if(item.get("done").getAsBoolean())continue;if(!active.getAsBoolean()){pending++;continue;}
             migrationProgress="Uploading local templates: "+(++processed)+" â€¢ "+imported+" uploaded this pass";
-            try{Path file=Path.of(item.get("file").getAsString());if(Files.size(file)>PublicationFiles.MAX_BYTES)throw new IOException("Template exceeds archive limit.");String before=BadgeTemplateLibrary.fingerprint(file);Publication p=PublicationTemplates.clean(PublicationFiles.read(Files.readAllBytes(file)));if(!before.equals(BadgeTemplateLibrary.fingerprint(file)))throw new IOException("Local template changed while reading.");String hash=PublicationTemplates.fingerprint(p),id=UUID.nameUUIDFromBytes(("smartstudio-template-v1/"+kind+"/"+hash).getBytes(StandardCharsets.UTF_8)).toString();
+            try{Path file=Path.of(item.get("file").getAsString());if(Files.size(file)>PublicationLargeFiles.MAX_BYTES)throw new IOException("Template exceeds archive limit.");Publication p=PublicationTemplates.clean(PublicationLargeFiles.openVerified(file,PublicationLargeFiles.cache()).document());String hash=PublicationTemplates.fingerprint(p),id=UUID.nameUUIDFromBytes(("smartstudio-template-v1/"+kind+"/"+hash).getBytes(StandardCharsets.UTF_8)).toString();
                 if(!ids.contains(id)&&!hashes.contains(hash)){
                     try{upload(p,id,"",active);}
                     catch(Exception ex){if(!active.getAsBoolean())throw ex;JsonObject get=request("GET");get.addProperty("id",id);JsonObject existing=send(get);if(!id.equals(existing.get("id").getAsString()))throw ex;}

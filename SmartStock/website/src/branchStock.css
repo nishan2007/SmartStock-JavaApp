@@ -1,0 +1,65 @@
+/* Stock belongs to the selected branch. Only a confirmed sellout covers a photo. */
+.branch-stock {
+  --stock-ink:#11644c;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:5px;
+  text-align:left;
+  font:600 13px/1.35 var(--body, "DM Sans",sans-serif);
+  text-transform:none;
+  letter-spacing:0;
+  color:var(--stock-ink);
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+.branch-stock[data-state="local-out"] {--stock-ink:#a3422d}
+.branch-stock[data-state="out"] {--stock-ink:#a3362f}
+.branch-stock[data-state="check"] {--stock-ink:#665631}
+.branch-stock>span {display:flex;align-items:baseline;gap:6px;color:inherit;font:inherit;text-wrap:balance}
+.branch-stock>span:first-child::before {
+  content:"";display:block;flex:0 0 7px;height:7px;border-radius:50%;background:currentColor;align-self:flex-start;margin-top:.38em;
+}
+.branch-stock>span.other-stock,.branch-stock>span.check-stock {font-weight:680;color:#11644c;align-items:flex-start;gap:4px}
+.branch-stock>span.check-stock {color:var(--muted)}
+.branch-stock svg {flex:0 0 13px;margin-left:-2px;margin-top:2px}
+.suggestions .branch-stock {margin-top:4px;font-size:12px;gap:3px}
+.product-card>.branch-stock {margin:0 17px 16px;min-height:40px}
+.shop-product .product-bottom:has(+.branch-stock) {padding-bottom:9px}
+.business-item.product-card>.branch-stock,.custom-examples .product-card>.branch-stock {margin-bottom:14px}
+.shirt-browser .product-card>.branch-stock,.service-product-copy>.branch-stock {margin-block:6px 10px}
+.service-product-copy>.branch-stock {min-height:40px}
+.service-detail-description>.branch-stock,.plaque-designer>.branch-stock,.standalone-product-copy .branch-stock,.detail-price+p .branch-stock {
+  font-size:15px;margin-block:12px;gap:5px;
+}
+.product-variants button small .branch-stock,.service-variant-swatches button .branch-stock,.plaque-variant-card>.branch-stock,.standalone-product-related .branch-stock {
+  font-size:12px;line-height:1.35;white-space:normal;margin-top:5px;
+}
+.service-variant-swatches:has(.branch-stock) button {max-width:230px}
+.shirt-quantity-row>.branch-stock {grid-column:1/-1;flex-basis:100%;margin:4px 0 8px}
+.shirt-quantity-row:has(.branch-stock) {flex-wrap:wrap}
+.browse-all-stores {margin:0 0 20px}
+.transfer-enquiry {
+  margin:14px 0 18px;border:1px solid #b6dece;background:#f0faf6;border-radius:13px;max-width:540px;
+  font:500 14px/1.5 var(--body, "DM Sans",sans-serif);color:var(--ink);text-align:left;
+}
+.transfer-enquiry>summary {display:flex;align-items:center;gap:9px;cursor:pointer;padding:13px 14px;color:#125441;font-weight:700;list-style:none}
+.transfer-enquiry>summary::after {content:"+";margin-left:auto;font-size:18px;line-height:1}
+.transfer-enquiry[open]>summary::after {content:"−"}
+.transfer-enquiry>summary::-webkit-details-marker {display:none}
+.transfer-enquiry[open] {padding:0 14px 14px}
+.transfer-enquiry[open]>summary {padding-inline:0}
+.transfer-enquiry>p {margin:0 0 12px;font:inherit;color:var(--ink)}
+.transfer-enquiry>p.transfer-message {padding:12px;background:white;border-radius:8px;user-select:text}
+.transfer-enquiry>div {display:flex;gap:10px 16px;flex-wrap:wrap}
+.transfer-enquiry>div :is(a,button) {
+  appearance:none;display:inline-flex;align-items:center;gap:6px;color:#114d3e;font:700 13px/1.4 var(--body,"DM Sans",sans-serif);
+  padding:6px 0;text-decoration:underline;text-underline-offset:4px;background:none;border:0;cursor:pointer;min-height:34px;
+}
+.transfer-enquiry>small {display:block;margin-top:10px}
+@media (max-width:760px) {
+  .product-card>.branch-stock {font-size:12px;gap:5px;margin:3px 11px 12px;min-height:53px}
+  .business-page .product-grid:has(>:nth-child(3):last-child)>.business-item:last-child:has(.branch-stock) {grid-template-rows:1fr auto auto 1fr}
+  .business-page .product-grid:has(>:nth-child(3):last-child)>.business-item:last-child:has(.branch-stock) .business-photo {grid-row:1/5}
+  .service-variant-swatches:has(.branch-stock) button {max-width:164px}
+}

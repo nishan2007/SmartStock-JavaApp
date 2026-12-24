@@ -1,5 +1,7 @@
 package ui.screens;
 
+import ui.helpers.ScanChoice;
+
 import Receipt.EpsonReceiptPrintService;
 import Receipt.ReceiptBuilder;
 import Receipt.ReceiptData;
@@ -2393,13 +2395,13 @@ public class MakeASale extends JFrame {
                             return;
                         }
                         chooseScannedVariant(lookup.products());
-                    } else if ("MATCH".equals(lookup.status()) && lookup.products().size() == 1) {
+                    } else if ("MATCH".equals(lookup.status()) && lookup.products().size() == 1 && !services.BarcodeNormalizer.reusedLabel(identifier)) {
                         addCatalogProductToCart(lookup.products().get(0), 1);
                         resetProductSearchAfterAdd();
-                    } else if ("AMBIGUOUS".equals(lookup.status())) {
+                    } else if ("AMBIGUOUS".equals(lookup.status()) || services.BarcodeNormalizer.reusedLabel(identifier)) {
                         closeSearchPopup();
-                        JOptionPane.showMessageDialog(this,
-                                "This barcode matches more than one item. Review the item barcodes before continuing.");
+                        if (lookup.products().isEmpty()) JOptionPane.showMessageDialog(this,"No eligible item for this code.");
+                        else chooseScannedVariant(lookup.products());
                     } else if (identifier.equals(searchResultsQuery)
                             && searchPopup != null && searchPopup.isVisible()
                             && searchResultsTable != null && searchResultsTable.getSelectedRow() >= 0) {
@@ -2425,15 +2427,9 @@ public class MakeASale extends JFrame {
     }
 
     private void chooseScannedVariant(java.util.List<LanApiClient.CatalogProduct> products) {
-        String[] labels=products.stream().map(product ->
-                (product.variant()==null?product.name():product.variant().label())
-                +" | "+utils.CurrencyFormatter.format(product.price())
-                +" | Stock: "+product.quantityOnHand()+" | "+product.sku()).toArray(String[]::new);
-        String title=products.get(0).variant()==null?"Choose variant":products.get(0).variant().groupName();
-        String selected=(String)JOptionPane.showInputDialog(this,"Select the variant to sell:",title,
-                JOptionPane.PLAIN_MESSAGE,null,labels,labels[0]);
+        var selected=ScanChoice.select(this,searchField.getText().trim(),products,ScanChoice.Row::product);
         if(selected!=null) {
-            addCatalogProductToCart(products.get(java.util.Arrays.asList(labels).indexOf(selected)),1);
+            addCatalogProductToCart(selected,1);
             resetProductSearchAfterAdd();
         } else SwingUtilities.invokeLater(searchField::requestFocusInWindow);
     }

@@ -38,6 +38,49 @@ class BalanceSheetWorkspaceDatabaseTest {
     }
     private long scalar(String query)throws SQLException {try(var s=c.createStatement();var r=s.executeQuery(query)){r.next();return r.getLong(1);}}
 
+    @Test void olderDrawsShowLocalClosingDatesAndCashiersWithoutRewritingTheSubmission() throws Exception {
+        try (var s = c.createStatement()) {
+            s.execute("""
+                    INSERT INTO devices (device_id, installation_id, receipt_device_code)
+                    VALUES ('00000000-0000-0000-0000-000000000994', 'balance-test-register', '0994');
+                    INSERT INTO cash_drawers (cash_drawer_id, location_id, drawer_name) VALUES (994,994,'DRAW 1');
+                    INSERT INTO cash_drawer_sessions
+                        (cash_drawer_session_id,cash_drawer_id,location_id,device_id,device_name,drawer_name,
+                         opened_at,closed_at,closed_by_name,status,opening_cash,cash_to_remove)
+                    SELECT id,994,994,'00000000-0000-0000-0000-000000000994','POS-01','DRAW 1',
+                           closed - interval '1 hour',closed,cashier,'CLOSED',0,10
+                    FROM (VALUES (995,TIMESTAMPTZ '2026-10-26 01:00Z','Maya'),
+                                 (994,TIMESTAMPTZ '2026-10-27 01:00Z','Alex')) AS v(id,closed,cashier);
+                    INSERT INTO balance_sheet_submissions
+                        (balance_sheet_submission_id,location_id,period_start,period_end,store_timezone,drawer_cash_lines,cash_in_hand)
+                    VALUES (994,994,'2026-10-25','2026-10-26','America/Guyana',
+                            E'POS-01 / DRAW 1 CIH\\t10\\nPOS-01 / DRAW 1 CIH\\t10.00',20);
+                    INSERT INTO balance_sheet_drawer_sessions
+                        (balance_sheet_submission_id,cash_drawer_session_id,snapshot_label,snapshot_amount)
+                    VALUES (994,994,'POS-01 / DRAW 1 CIH',10),(994,995,'POS-01 / DRAW 1 CIH',10);
+                    """);
+            var sheet = ServerBalanceSheetService.loadSubmission(c, 994);
+            assertEquals("POS-01 / DRAW 1 CIH · 2026-10-25 · Maya", sheet.drawerCash().get(0).label());
+            assertEquals("POS-01 / DRAW 1 CIH · 2026-10-26 · Alex", sheet.drawerCash().get(1).label());
+            assertEquals(new BigDecimal("20.00"), sheet.cashInHand());
+            for (int i = 0; i < 2; i++) {
+                assertEquals(995L-i, sheet.drawerCash().get(i).drawerSessionId());
+                var options = ServerBalanceSheetService.drawerHistoryOptions(c,994L,sheet.drawerCash().get(i).label(),
+                        sheet.periodStart(),sheet.periodEnd(),"America/Guyana");
+                assertEquals(1, options.size());
+                assertEquals(995-i, options.get(0).sessionId());
+                assertFalse(options.get(0).inferred());
+            }
+            assertEquals(1, scalar("SELECT count(*) FROM balance_sheet_submissions WHERE drawer_cash_lines NOT LIKE '%Maya%'"));
+            s.execute("DELETE FROM balance_sheet_drawer_sessions WHERE balance_sheet_submission_id=994");
+            var unlinked = ServerBalanceSheetService.loadSubmission(c,994).drawerCash();
+            for (int i = 0; i < 2; i++) {
+                assertEquals(sheet.drawerCash().get(i).label(), unlinked.get(i).label());
+                assertNull(unlinked.get(i).drawerSessionId());
+            }
+        }
+    }
+
     @Test void chequeDepositLeavesDraftCfUnchangedAndCanBeRemovedFromSubmittedCfByRevision() throws Exception {
         LocalDate depositDate = LocalDate.now();
         var cheque = new ServerBalanceSheetService.ChequeDepositOption("SALE", "994", depositDate.atStartOfDay(),
@@ -451,6 +494,43 @@ class BalanceSheetWorkspaceDatabaseTest {
         JsonObject next=request(w);next.add("before",first.getAsJsonArray("events").get(49).getAsJsonObject().get("eventId"));
         JsonObject second=execute("HISTORY",next);assertEquals(4,second.getAsJsonArray("events").size());assertFalse(second.get("hasMore").getAsBoolean());
     }
+    @Test void splitExpenseOnJustSubmittedSheetKeepsTotalAndRecordsBothRows() throws Exception {
+        JsonObject w = open();
+        long expenseId = execute("MUTATE", mutation(w, "ADD_EXPENSE", expense())).get("expenseId").getAsLong();
+        w = execute("POLL", request(w));
+        long id = execute("MUTATE", mutation(w, "SUBMIT", new JsonObject())).get("submissionId").getAsLong();
+        var original = ServerBalanceSheetService.loadSubmission(c, id);
+        JsonObject nextDraft = execute("OPEN", new JsonObject());
+        JsonObject payload = json("""
+                {edit:{expectedRevision:0,reason:'Split combined expense',expenses:[
+                    {expenseDate:'2026-10-25',category:'Other',payee:'Test',amount:300,paymentMethod:'CASH',status:'PAID'},
+                    {expenseDate:'2026-10-25',category:'Other',payee:'Second',amount:200,paymentMethod:'CASH',status:'PAID'}
+                ],otherIncome:[]}}
+                """);
+        JsonObject edit = payload.getAsJsonObject("edit");
+        edit.addProperty("submissionId", id);
+        edit.getAsJsonArray("expenses").get(0).getAsJsonObject().addProperty("expenseId", expenseId);
+        assertThrows(BalanceSheetWorkspaceService.Validation.class,
+                () -> execute("MUTATE", mutation(nextDraft, "REVISE", payload)));
+        var gson = LanJson.create();
+        var context = gson.fromJson(gson.toJsonTree(ServerBalanceSheetService.loadEditContext(c, id)),
+                BalanceSheetService.EditContext.class);
+        w = execute("OPEN", context.workspaceRange());
+        String form = UUID.randomUUID().toString();
+        JsonObject capture = capture(w, form, 0, "LEAVE", "200");
+        capture.getAsJsonObject("content").addProperty("kind", "Edit Latest Submitted Balance Sheet");
+        w.add("revision", execute("CAPTURE", capture).get("revision"));
+        JsonObject revision = mutation(w, "REVISE", payload);
+        revision.addProperty("formId", form);
+        assertEquals(1, execute("MUTATE", revision).get("revisionNo").getAsInt());
+        var revised = ServerBalanceSheetService.loadSubmission(c, id);
+        assertEquals(2, revised.expenses().size());
+        assertEquals(List.of(200, 300), revised.expenses().stream().map(line -> line.amount().intValueExact()).sorted().toList());
+        assertEquals(500, revised.totalExpenses().intValueExact());
+        assertEquals(original.balanceCf(), revised.balanceCf());
+        assertEquals(2, ServerBalanceSheetService.loadEditContext(c, id).expenses().size());
+    }
+
     @Test void submittedSnapshotSurvivesRevisionAndExpiredEditWindowIsEnforced()throws Exception {
         JsonObject w=open(),submitted=execute("MUTATE",mutation(w,"SUBMIT",json("{notes:'Original notes'}")));
         long id=submitted.get("submissionId").getAsLong();

@@ -85,6 +85,7 @@ public final class NavigationManager {
         CUSTOM_ORDERS,
         OVERSEAS_ORDERS,
         ORDERS,
+        STORE_KEYS,
         TIME_CLOCK,
         PAYROLL_DASHBOARD,
         WEEKLY_SCHEDULE,
@@ -260,6 +261,16 @@ public final class NavigationManager {
                 () -> deferred("Sales Tasks", "Preparing sales tasks...", () -> new ui.screens.SalesTasks(taskId)));
     }
 
+    public static void openStoreKeys(JFrame parent) {
+        if (SessionManager.getCurrentLocationId() != null) openScreen(parent, ScreenType.STORE_KEYS);
+    }
+
+    public static void openStoreKeys(JFrame parent, int location, String name, String timezone) {
+        openScreen(parent, ScreenType.STORE_KEYS,
+                () -> deferred("Store Keys", "Preparing store keys...",
+                        () -> new ui.screens.StoreKeysDialog(null, location, name, timezone)));
+    }
+
     public static void openTimeClock(JFrame parent) {
         openScreen(parent, ScreenType.TIME_CLOCK);
     }
@@ -339,6 +350,8 @@ public final class NavigationManager {
             case OVERSEAS_ORDERS -> deferred("Overseas Orders", "Preparing overseas orders...", ui.screens.OverseasOrders::new);
             case CUSTOM_ORDERS -> deferred("Customer Orders", "Preparing customer orders...", CustomOrders::new);
             case ORDERS -> deferred("Orders", "Preparing orders...", Orders::new);
+            case STORE_KEYS -> deferred("Store Keys", "Preparing store keys...",
+                    () -> new ui.screens.StoreKeysDialog(null, SessionManager.getCurrentLocationId()));
             case TIME_CLOCK -> deferred("Time Clock", "Preparing time clock...", TimeClock::new);
             case PAYROLL_DASHBOARD -> deferred("Payroll", "Preparing payroll...", PayrollDashboard::new);
             case WEEKLY_SCHEDULE -> deferred("Employee Schedule", "Preparing employee schedule...", WeeklySchedule::new);
@@ -393,6 +406,7 @@ public final class NavigationManager {
             case "OverseasOrders" -> ScreenType.OVERSEAS_ORDERS;
             case "CustomOrders" -> ScreenType.CUSTOM_ORDERS;
             case "Orders" -> ScreenType.ORDERS;
+            case "StoreKeys" -> ScreenType.STORE_KEYS;
             case "TimeClock" -> ScreenType.TIME_CLOCK;
             case "PayrollDashboard" -> ScreenType.PAYROLL_DASHBOARD;
             case "WeeklySchedule" -> ScreenType.WEEKLY_SCHEDULE;
@@ -575,7 +589,7 @@ public final class NavigationManager {
             welcome.requestFocus();
 
             for (Window window : Window.getWindows()) {
-                if (window != welcome && window.isDisplayable()) window.dispose();
+                if (window != welcome && window.isDisplayable() && !ui.screens.DeckersTv.owns(window)) window.dispose();
             }
             transitionInProgress = false;
         };
@@ -609,13 +623,19 @@ public final class NavigationManager {
     }
 
     public static void showMainMenuAfterLogin(JFrame login) {
+        showMainMenuAfterLogin(login, null);
+    }
+
+    public static void showMainMenuAfterLogin(JFrame login, Runnable onReady) {
         if (transitionInProgress) return;
         transitionInProgress = true;
         try {
             if (activeMainMenu != null && activeMainMenu.isDisplayable()) {
                 showExistingMainMenu(login);
+                if (onReady != null && activeMainMenu instanceof MainMenu menu) menu.whenMenuReady(onReady);
             } else {
                 JFrame menu = createScreen(ScreenType.MAIN_MENU);
+                if (menu instanceof DeferredScreenFrame shell) shell.onMenuReady = onReady;
                 activeMainMenu = menu;
                 WindowHelper.showPosWindow(menu, login);
             }
@@ -628,6 +648,7 @@ public final class NavigationManager {
     public static void closeApplication(JFrame currentScreen) {
         transitionInProgress = true;
 
+        ui.screens.DeckersTv.stopPlayback();
         services.LanApiClient.logoutWithoutWaiting();
 
         for (Window window : Window.getWindows()) {
@@ -660,6 +681,7 @@ public final class NavigationManager {
         }
         if (shell.mainMenuDestination) {
             activeMainMenu = screen;
+            if (shell.onMenuReady != null && screen instanceof MainMenu menu) menu.whenMenuReady(shell.onMenuReady);
             WindowHelper.showPosWindow(screen, shell);
             shell.dispose();
             services.AppUpdateService.checkForUpdatesAsync(screen, false);
@@ -694,6 +716,7 @@ public final class NavigationManager {
         private final String loadingText;
         private final Supplier<JFrame> screenFactory;
         private final boolean mainMenuDestination;
+        private Runnable onMenuReady;
         private final JLabel statusLabel = new JLabel("", SwingConstants.CENTER);
         private final JButton retryButton = new JButton("Retry");
         private boolean started;

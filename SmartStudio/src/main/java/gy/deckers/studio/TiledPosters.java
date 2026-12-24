@@ -160,7 +160,11 @@ final class TiledPosters {
     }
 
     static List<Integer> printablePages(Publication design) {
-        return IntStream.range(0, design.pages.size()).filter(i -> !design.pages.get(i).reference).boxed().toList();
+        var pages = IntStream.range(0, design.pages.size()).filter(i -> !design.pages.get(i).reference).boxed().toList();
+        if (design.sublimationBleed == null || design.print.quantity <= 1) return pages;
+        if ((long) pages.size() * design.print.quantity > MAX_SHEETS)
+            throw new IllegalArgumentException("Reduce the number of copies to print at most 1,000 sheets.");
+        return pages.stream().flatMap(i -> java.util.Collections.nCopies(design.print.quantity, i).stream()).toList();
     }
 
     static final class Painter {

@@ -5,8 +5,6 @@ import managers.CompanyCustomizationManager;
 
 import java.io.ByteArrayOutputStream;
 import java.awt.Color;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -94,6 +92,7 @@ public class CustomOrderSlipFormatter {
         if (slipSettings.showPaymentSummary()) {
             appendField(builder, "PAYMENT", data.storeExpense() ? "Store Expense" : clean(data.paymentMethod()) + " / " + clean(data.paymentStatus()));
             appendPair(builder, data.pricePending()?"DEPOSIT":"AMT", money(data.amountPaid()), "BAL", data.pricePending()?"Pending":money(data.balanceDue()));
+            if (data.hasBalanceDiscount()) appendField(builder,"BALANCE DISCOUNT","-"+money(data.balanceDiscount()));
             appendField(builder, "TOTAL", data.pricePending()?"Price pending":money(data.totalAmount()));
         }
         if (slipSettings.showPaymentReference() && !clean(data.paymentReference()).isBlank()) {
@@ -115,12 +114,9 @@ public class CustomOrderSlipFormatter {
                                               CompanyCustomizationManager.ReceiptSettings receiptSettings,
                                               CompanyCustomizationManager.CustomOrderSlipSettings slipSettings) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, 0x1B, 0x40);
-        write(out, 0x1B, 0x4D, 0x00);
-        write(out, 0x1D, 0x21, 0x00);
+        ReceiptPaper.initialize(out);
         appendEscPosLogo(out, receiptSettings, slipSettings);
-        write(out, 0x1B, 0x61, 0x00);
-        writeAscii(out, format40Column(data, receiptSettings, slipSettings));
+        ReceiptPaper.writeRows(out, format40Column(data, receiptSettings, slipSettings));
         appendEscPosOrderBarcode(out, data.orderNumber());
         writeAscii(out, "\n\n\n");
         write(out, 0x1D, 0x56, 0x42, 0x00);
@@ -129,7 +125,7 @@ public class CustomOrderSlipFormatter {
 
     private static void appendEscPosOrderBarcode(ByteArrayOutputStream out, String orderNumber) {
         if (!ReceiptBarcodeRenderer.hasScannableText(orderNumber)) return;
-        BufferedImage barcode = ReceiptBarcodeRenderer.renderCode128(orderNumber, 360, 72);
+        BufferedImage barcode = ReceiptBarcodeRenderer.renderCode128(orderNumber, ReceiptPaper.CONTENT_DOTS, 72);
         write(out, 0x1B, 0x61, 0x01);
         appendEscPosRaster(out, barcode);
         write(out, 0x1B, 0x61, 0x00);
@@ -139,11 +135,8 @@ public class CustomOrderSlipFormatter {
                                          CompanyCustomizationManager.ReceiptSettings receiptSettings,
                                          CompanyCustomizationManager.CustomOrderSlipSettings slipSettings) {
         if (slipSettings == null || !slipSettings.showLogo()) return;
-        BufferedImage logo = CompanyCustomizationManager.loadCompanyLogo(receiptSettings);
-        if (logo == null) return;
-
-        BufferedImage prepared = prepareMonochromeLogo(logo, 384, 160);
-        appendEscPosRaster(out, prepared);
+        BufferedImage logo = ReceiptLogoLayout.trim(CompanyCustomizationManager.loadCompanyLogo(receiptSettings));
+        out.writeBytes(ReceiptLogoSupport.escPosLogo(logo));
     }
 
     private static void appendEscPosRaster(ByteArrayOutputStream out, BufferedImage prepared) {
@@ -165,21 +158,6 @@ public class CustomOrderSlipFormatter {
             }
         }
         writeAscii(out, "\n");
-    }
-
-    private static BufferedImage prepareMonochromeLogo(BufferedImage logo, int maxWidth, int maxHeight) {
-        double scale = Math.min((double) maxWidth / logo.getWidth(), (double) maxHeight / logo.getHeight());
-        scale = Math.min(scale, 1.0);
-        int width = Math.max(1, (int) Math.round(logo.getWidth() * scale));
-        int height = Math.max(1, (int) Math.round(logo.getHeight() * scale));
-        BufferedImage prepared = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-        Graphics2D graphics = prepared.createGraphics();
-        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-        graphics.setColor(Color.WHITE);
-        graphics.fillRect(0, 0, width, height);
-        graphics.drawImage(logo, 0, 0, width, height, null);
-        graphics.dispose();
-        return prepared;
     }
 
     private static boolean isDark(int rgb) {

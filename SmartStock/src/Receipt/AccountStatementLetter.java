@@ -86,7 +86,7 @@ public final class AccountStatementLetter implements Printable {
         int y=tableTop+26;
         for(var row:pages.get(pageIndex)){
             var b=row.balance();
-            g.setColor(MUTED);g.setFont(SMALL);g.drawString(type(b.documentType()),8,y+13);
+            g.setColor(MUTED);g.setFont(SMALL);g.drawString(documentLabel(b),8,y+13);
             g.setColor(INK);g.setFont(BOLD);
             int labelY=y+27;for(String line:row.label()){g.drawString(line,8,labelY);labelY+=13;}
             g.setFont(SMALL);
@@ -131,6 +131,9 @@ public final class AccountStatementLetter implements Printable {
     }
 
     private static String type(String value){return switch(value==null?"":value){case "MINUTES"->"Phone minutes";case "SALE"->"Purchase";case "INVOICE"->"Account invoice";case "CUSTOM_ORDER"->"Custom order";case "ACCOUNT"->"Additional account charges";default->clean(value).replace('_',' ');};}
+    static String documentLabel(CustomerOpenBalance b) {
+        return type(b.documentType()) + (b.delivered() ? " · Delivered" : "");
+    }
     private static String money(BigDecimal value){return CurrencyFormatter.format(value==null?BigDecimal.ZERO:value);}
     private static void right(Graphics2D g,String text,int x,int y){g.drawString(text,x-g.getFontMetrics().stringWidth(text),y);}
     private static String clean(String text){return text==null?"":text.replaceAll("[\\p{Cntrl}]"," ").trim();}

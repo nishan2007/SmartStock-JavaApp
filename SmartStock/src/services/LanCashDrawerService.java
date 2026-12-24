@@ -78,7 +78,8 @@ final class LanCashDrawerService {
         // Reproduce the original submitted close, rather than mixing a later correction with its old cash breakdown.
         try(PreparedStatement ps=c.prepareStatement("SELECT denomination_counts,float_counts,counted_cash,float_total,cash_in_hand,expected_cash FROM cash_drawer_count_events WHERE cash_drawer_session_id=? AND event_type='CLOSE' ORDER BY revision_no DESC LIMIT 1")) {
             ps.setLong(1,selected);try(ResultSet rs=ps.executeQuery()){if(rs.next()) {
-                counts=com.google.gson.JsonParser.parseString(rs.getString(1)).getAsJsonObject();floats=com.google.gson.JsonParser.parseString(rs.getString(2)).getAsJsonObject();
+                CashDrawerCountHistoryService.registerCounts(rs.getString(1)).forEach(counts::addProperty);
+                floats=com.google.gson.JsonParser.parseString(rs.getString(2)).getAsJsonObject();
                 savedBreakdown=!counts.isEmpty();
                 if(savedBreakdown){floatCash=rs.getBigDecimal(4);cih=rs.getBigDecimal(5);
                     BigDecimal counted=rs.getBigDecimal(3),expected=rs.getBigDecimal(6);

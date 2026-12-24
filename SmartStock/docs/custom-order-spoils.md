@@ -6,7 +6,9 @@ In Role Management, grant **Record Custom Order Spoils** to employees who may re
 
 Find an order by number or customer, choose its exact line, add one to three spoil photos, and enter a reason. Review the replacement stock effect and submit. Photos are optimized to JPEG (maximum 2 MB each) and remain internal evidence linked to the report, order, and line. They are stored with the database records for atomic save and inclusion in database backup and store-scoped off-site recovery.
 
-Each report consumes one additional unit for an inventory item or its exact variant. Repeated spoils are separate reports. Service and customer-supplied lines do not consume stock. Sales counts, customer prices, payments, and production status remain unchanged. Negative stock is allowed and flagged. Delivered/cancelled orders, delivered lines, and fully returned lines reject new reports.
+Each report consumes one additional unit for an inventory item or its exact variant. Repeated spoils are separate reports. Service and customer-supplied lines do not consume stock. Sales counts, customer prices, payments, and production status remain unchanged. Negative stock is allowed and flagged.
+
+If a customer brings back a damaged item for replacement, find the original delivered order and record a spoil against that line. This also works for a delivered line on a partially delivered order. The item stays delivered and the spoil does not issue a refund or register a return. Cancelled orders and lines already marked fully returned remain read only.
 
 If the phone loses the response, use **Retry / confirm previous spoil**. The report ID and photos are kept in the phone tab session, and the server prevents repeated stock deduction. A definitive validation rejection releases the form for correction. Do not clear the browser session while an uncertain submission is pending; check internal history first.
 

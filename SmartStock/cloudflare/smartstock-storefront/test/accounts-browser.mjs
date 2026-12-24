@@ -8,7 +8,7 @@ import {fixture} from './document-fixture.mjs';
 import {instanceId} from './origin-fixture.mjs';
 const require=createRequire(import.meta.url);
 const {chromium}=require(process.env.CODEX_NODE_MODULES?path.join(process.env.CODEX_NODE_MODULES,'playwright'):'playwright');
-const output=path.resolve(import.meta.dirname,'../../../../output/document-qa');
+const output=process.env.STOREFRONT_TEST_OUTPUT||path.resolve(import.meta.dirname,'../../../../output/document-qa');
 const bundle=path.resolve(import.meta.dirname,'../../../src/storefront-web');
 await mkdir(output,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.STOREFRONT_BROWSER||undefined,headless:true});
@@ -60,8 +60,9 @@ try{
       if(!['www.deckers.gy','upload.deckers.gy'].includes(url.hostname))return route.abort();
       if(url.hostname==='www.deckers.gy'&&!url.pathname.startsWith('/shop/api/v1/')){
         const name=url.pathname==='/shop/'?'index.html':url.pathname.slice('/shop/'.length);
-        if(!/^(index\.html|assets\/[\w.-]+\.(js|css))$/.test(name))return route.abort();
-        await route.fulfill({contentType:name.endsWith('js')?'text/javascript':name.endsWith('css')?'text/css':'text/html',body:await readFile(path.join(bundle,name))});return;
+        if(!/^(index\.html|assets\/[\w.-]+\.(js|css|jpg)|fonts\/[\w.-]+\.ttf)$/.test(name))return route.abort();
+        const type={'.js':'text/javascript','.css':'text/css','.jpg':'image/jpeg','.ttf':'font/ttf','.html':'text/html'}[path.extname(name)];
+        await route.fulfill({contentType:type,body:await readFile(path.join(bundle,name))});return;
       }
       const request=new Request(r.url(),{method:r.method(),headers:await r.allHeaders(),body:r.postDataBuffer()||undefined});
       const result=await worker.fetch(request,env);
@@ -80,7 +81,7 @@ try{
         await page.goto('https://www.deckers.gy/shop/#account');
       }
       await page.getByText('325 points',{exact:true}).waitFor();
-      assert.equal(await page.locator('.bag-icon').count(),0);
+      assert.equal(await page.getByRole('button',{name:/^Shopping bag,/}).count(),0);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await page.screenshot({path:path.join(output,mobile?'account-mobile.png':'account.png'),fullPage:true});
       const nav=page.getByRole('navigation',{name:'Account sections'});

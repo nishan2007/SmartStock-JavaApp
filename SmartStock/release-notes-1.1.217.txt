@@ -1,0 +1,11 @@
+SmartStock 1.1.217
+
+Update store servers first, then registers.
+
+Use Inventory > Deckers TV to show approved product ads on connected displays. Save playlists and assign them to one or more screens.
+
+Custom items can have multiple print types, including Screen Printing and Photo Printing & Framing. Variants inherit the item's print types. Website grouping and shirt designer settings remain separate.
+
+Employees can save social profiles in Account and choose which profiles staff may tag. Tagging starts off.
+
+This update improves cross-store delivery of approved product photos and ads. The storefront also has new navigation for stationery, school and office supplies, arts and crafts, and custom printing.

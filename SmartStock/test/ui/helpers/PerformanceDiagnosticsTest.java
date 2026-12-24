@@ -11,6 +11,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class PerformanceDiagnosticsTest {
     @TempDir Path temp;
 
+    @Test void fastLoginStagesAreLoggedInOrder() throws Exception {
+        String previous = System.getProperty("user.home");
+        Path log = temp.resolve(".smartstock/login-timing.log");
+        try {
+            System.setProperty("user.home", temp.toString());
+            long started = System.nanoTime();
+            PerformanceDiagnostics.record("lan", "/v1/sessions/badge-status", started, true, -1);
+            PerformanceDiagnostics.recordAlways("login", "tap-to-menu", started, true, -1);
+            for (int i = 0; i < 200; i++) {
+                if (Files.exists(log) && Files.readString(log).contains("tap-to-menu")) break;
+                Thread.sleep(10);
+            }
+            var lines = Files.readAllLines(log);
+            assertEquals(2, lines.size());
+            assertTrue(lines.get(0).contains("operation=/v1/sessions/badge-status"));
+            assertTrue(lines.get(1).contains("operation=tap-to-menu durationMs="));
+        } finally {
+            if (previous == null) System.clearProperty("user.home");
+            else System.setProperty("user.home", previous);
+        }
+    }
+
     @Test void checkoutTimingsPersistEvenWhenFastAndSanitizeLabels() throws Exception {
         String previous = System.getProperty("user.home");
         try {

@@ -160,13 +160,13 @@ final class QuotationDetailPanel extends JPanel {
         snapshot = data;
         var quotation = data.quotation();
         number.setText(quotation.quotationNumber());
-        DocumentStudio.setStatusBadge(quotationStatus, quotation.status(), true);
+        DocumentStudio.setStatusBadge(quotationStatus, quotation.displayStatus(), true);
         customer.setText(quotation.customerName());
         loading.setVisible(false);
         loading.setToolTipText(null);
         var docs = new ArrayList<Document>();
         docs.add(new Document(QUOTATION, quotation.quotationId(), 0, 0, quotation.quotationNumber(),
-                quotation.status(), quotation.validUntil() == null ? "" : "Valid until " + quotation.validUntil(), true));
+                quotation.displayStatus(), quotation.validUntil() == null ? "" : "Valid until " + quotation.validUntil(), true));
         for (var invoice : data.invoices()) {
             docs.add(new Document(INVOICE, invoice.id(), invoice.id(), 0, invoice.number(), invoice.status(),
                     date(invoice.date()) + " · " + utils.SalesDocumentCurrency.format(invoice.total(), invoice.usdExchangeRate()), true));

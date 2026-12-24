@@ -46,7 +46,12 @@ final class OrderPieces {
         String source=r.quickPick()!=null?"Quick pick":r.customerItem()!=null?"Customer":
                 r.inventoryProductId()!=null?"Inventory":r.customItemId()!=null?"Custom":"Manual";
         Product p=new Product(source,r.customItemId(),Objects.toString(r.itemName(),""),clean(r.itemColor()));
-        return new Variation(p,r.customVariantId(),r.inventoryProductId(),clean(r.itemSize()),clean(r.variantName()),
+        String size=clean(r.itemSize());
+        if("AREA".equals(r.pricingType())&&r.widthValue()!=null&&r.lengthValue()!=null){
+            String label=r.widthValue()+" × "+r.lengthValue()+" "+clean(r.dimensionUnit())+" · "+CustomOrders.designOrientation(r.customizationDetails());
+            size=size.isBlank()?label:size+" · "+label;
+        }
+        return new Variation(p,r.customVariantId(),r.inventoryProductId(),size,clean(r.variantName()),
                 r.baseItemPrice(),r.customizationDetails(),clean(r.orderInstructions()));
     }
     static Map<Product,Map<Variation,List<CartLine>>> group(List<CartLine> lines){
@@ -168,17 +173,30 @@ final class OrderPieces {
     }
 
     private static CartLine rebuild(CartLine line,Identity identity,List<PrintAddonRequest> shared,List<String> texts){
+        return rebuild(line,identity,shared,texts,null);
+    }
+
+    static CartLine resizeDesign(CartLine line,OrderItemPicker.Choice choice){
+        var texts=line.personalization()==null?List.<String>of():line.personalization().texts();
+        return rebuild(line,line.identity(),templates(line),texts,choice);
+    }
+
+    private static CartLine rebuild(CartLine line,Identity identity,List<PrintAddonRequest> shared,List<String> texts,
+                                    OrderItemPicker.Choice choice){
         var r=line.request();
+        var design=choice==null?null:choice.design();
         var prints=List.copyOf(shared);
         var charge=CustomOrderInventoryBatch.addOnCharge(prints);
         BigDecimal base=r.baseItemPrice()!=null?r.baseItemPrice():
                 Objects.requireNonNullElse(r.originalLineTotal(),r.unitPrice()).subtract(Objects.requireNonNullElse(r.printCharge(),BigDecimal.ZERO));
+        if(design!=null)base=design.base(choice.price());
         var original=base.add(charge);
         var discount=CustomOrderCustomerItems.discount(original,Objects.requireNonNullElse(r.lineDiscountPercent(),BigDecimal.ZERO));
         var amount=CurrencyFormatter.normalize(original.subtract(discount).max(BigDecimal.ZERO));
         var request=new OrderLineRequest(r.customItemId(),r.customVariantId(),r.itemName(),r.variantName(),r.pricingType(),
-                amount,r.customizationDetails(),r.orderInstructions(),r.widthValue(),r.lengthValue(),r.dimensionUnit(),
-                r.areaValue(),r.areaUnit(),r.areaPrice(),base,null,null,null,null,charge,
+                amount,design==null?r.customizationDetails():design.details(line.item()),choice==null?r.orderInstructions():choice.notes(),
+                design==null?r.widthValue():design.width(),design==null?r.lengthValue():design.length(),r.dimensionUnit(),
+                design==null?r.areaValue():design.area(),r.areaUnit(),choice==null?r.areaPrice():choice.price(),base,null,null,null,null,charge,
                 prints.stream().mapToInt(PrintAddonRequest::printLineCount).sum(),original,r.lineDiscountPercent(),discount,
                 r.lineDiscountByUserId(),r.lineDiscountByName(),r.lineDiscountReason(),r.minimumDepositPercent(),
                 r.originalBasePrice(),r.priceOverridePrice(),r.priceOverrideReason(),r.priceOverrideByUserId(),

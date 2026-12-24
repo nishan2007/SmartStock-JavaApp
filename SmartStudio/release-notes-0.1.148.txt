@@ -1,0 +1,5 @@
+SmartStudio 0.1.148
+
+- In Sublimation, drag the transfer in the sheet preview to choose where it prints. Non-cup templates start at the top-left margin. Select Top left to reset the position.
+- Designs sharing a sheet move together. Cups, mugs and tumblers keep their existing layout.
+- SmartStudio warns you if the selected printer's margins will shift the layout.

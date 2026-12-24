@@ -25,6 +25,26 @@ no new cloud catalog authority or register database credential. No cloud catalog
 DDL is required: the existing mirror transports JSON. Fresh local provisioning
 and existing local schema upgrade both install the migration.
 
+## Missing custom items at Skeldon and Rosehall
+
+During production sync, each branch checks the other branch's verified snapshot for active,
+unarchived custom items. The first run covers earlier additions. For an existing
+item, the importer checks the permanent SKU, creation time and barcode before
+adding missing active variants or expanding photo galleries. Variants without
+barcodes must also match by name, size and colour. Conflicts need review.
+The importer
+also checks barcodes before inserting the item and its variants in one transaction.
+New records receive local IDs and zero stock, sales and reorder balances.
+
+The sync status reports added and pending counts. Look for the source custom
+item ID in the server log when a record remains pending. Resolve conflicts at
+the store and allow the next cycle to retry. Check Custom Inventory at the receiving branch
+for the item, sizes, barcodes, POS setting and local balances. An incoming photo
+set must include all local image hashes plus at least one more, with a main
+image and public, active assets present in cloud storage. Equal sets, deletions
+and competing replacements stay local. Prices, archive status, stock on existing
+records and website assignments remain local.
+
 ## Rollout and limits
 
 Upgrade both store servers before relying on bidirectional exports of remapped
@@ -53,3 +73,34 @@ null identities and immutable UUIDs. Enable these with
 
 Installed server rollout, live failed-event replay and physical return/restock
 verification are separate deployment checks.
+
+## Approved product photos and ads
+
+Photo Studio imports and approved ad assignments enqueue a media-only
+`PRODUCT_UPDATED` event in the approval transaction. Its `media_product_id`
+field deliberately replaces `product_id`. This keeps older receivers from
+applying a full product update, which could change a store's price.
+The receiver checks the verified source snapshot and the shared product UUID,
+maps the asset to the local image identity and keeps the existing gallery.
+Main photo promotions retain the old main image. Ads also update the matching
+format in `product_image_coverage`. The receiving store downloads missing
+bytes through the normal image mirror. Approvals do not copy draft records,
+prices, costs, barcodes or inventory.
+
+During the mixed-version rollout, the Windows task `SmartStockApprovedMedia`
+runs every two minutes under the interactive SmartStock server account.
+The helper in `tools/java/MediaApprovalBridge.java` checks Skeldon for new
+approved, cloud-backed media and processes only media events in Rosehall.
+Its JAR contains the helper, `ProductMediaSync` and
+`CrossStoreProductSyncService` with its nested classes. It runs first on the
+installed application's classpath, outside the installation and rollback
+directories. Check the task result and the per-store status file in
+`~/.smartstock/maintenance/approved-media`. A legacy sync cycle can mark a
+media event failed before the helper picks it up. Check the event again
+after the next helper run. Do not resend it as a full product edit.
+
+The helper stops processing when it detects the native media class in
+the installed JAR. After both servers have upgraded, verify a fresh approval
+and its local file, check that no media events are outstanding, then retire
+the compatibility tasks. When replacing a server before that upgrade,
+check the task separately from the normal SmartStock service.

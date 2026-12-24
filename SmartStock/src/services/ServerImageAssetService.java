@@ -464,10 +464,6 @@ public final class ServerImageAssetService {
                     UUID id = ImageAssetReference.isAssetReference(value)
                             ? ImageAssetReference.assetId(value) : registerLegacy(conn, source.category(), value);
                     if (id == null) continue;
-                    try(PreparedStatement categoryUpdate=conn.prepareStatement("UPDATE image_assets SET category=? WHERE asset_id=? AND category IN ('PRODUCT','CUSTOM_ITEM','CUSTOM_VARIANT') AND category IS DISTINCT FROM ?")){
-                        categoryUpdate.setString(1,source.category());categoryUpdate.setObject(2,id);
-                        categoryUpdate.setString(3,source.category());categoryUpdate.executeUpdate();
-                    }
                     boolean known=upsertReference(conn, id, source.table(), rs.getString(1), source.column());
                     markReferenceSeen(conn, source.table(), rs.getString(1), source.column());
                     if(known)active++;
@@ -535,6 +531,24 @@ public final class ServerImageAssetService {
                           AND s.source_key=r.source_key
                           AND s.source_column=r.source_column
                     )
+                    """);
+            // Only classify catalogue assets with a single owner type, including gallery links.
+            // Do not change a shared asset's access level or promote a private asset.
+            stmt.executeUpdate("""
+                    WITH owners AS (
+                        SELECT asset_id, CASE min(source_table)
+                            WHEN 'products' THEN 'PRODUCT'
+                            WHEN 'custom_order_items' THEN 'CUSTOM_ITEM'
+                            WHEN 'custom_order_item_variants' THEN 'CUSTOM_VARIANT'
+                        END AS category
+                        FROM image_asset_references WHERE active
+                        GROUP BY asset_id HAVING count(DISTINCT source_table)=1
+                    )
+                    UPDATE image_assets a SET category=o.category FROM owners o
+                    WHERE a.asset_id=o.asset_id AND o.category IS NOT NULL
+                      AND a.category IN ('PRODUCT','CUSTOM_ITEM','CUSTOM_VARIANT')
+                      AND a.access_level='PUBLIC' AND a.category<>o.category
+                      AND a.lifecycle_status NOT IN ('DELETED','DELETE_PENDING')
                     """);
             stmt.executeUpdate("""
                     UPDATE image_assets a SET lifecycle_status='UNUSED',

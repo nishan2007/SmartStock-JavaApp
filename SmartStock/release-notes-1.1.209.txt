@@ -1,0 +1,8 @@
+SmartStock 1.1.209
+
+Update all Windows store servers first, then the registers. Reload the web workspace before recording payroll payments.
+
+- Balance Draw now has separate register and overseas note counters. Overseas quantities save with the draw draft, and close receipts and reprints show the overseas cash total separately.
+- Balance Sheet lists each drawer's closing date and cashier. Double-click a drawer to review the timeline, handovers, changes and available note breakdowns, or print its history.
+- Edit individual sets in Custom Orders while keeping the other pieces and their approval details intact.
+- Payroll opens the selected store for the same pay period and identifies the paying store before saving. The all-stores view is read-only.

@@ -10,6 +10,169 @@ import javax.print.attribute.standard.*;
 import java.lang.reflect.Proxy;
 import static org.junit.jupiter.api.Assertions.*;
 class PublicationPrintingTest {
+    @Test void draggingARotatedPlaqueMovesPreviewAndPrinterTogether() throws Exception {
+        var job = document();
+        job.title = "Heart plaque";
+        job.sublimationBleed = 3.;
+        job.width = 220;
+        job.height = 80;
+        job.print.rotate = true;
+        job.print.cropMarks = false;
+        var ink = new Publication.Element();
+        ink.type = "RECT";
+        ink.fill = "#000000";
+        ink.x = ink.y = 0;
+        ink.width = job.width;
+        ink.height = job.height;
+        job.pages.get(0).objects.add(ink);
+        PublicationPrinting.prepareTransferLayout(job);
+        assertTrue(TransferPlacement.enabled(job));
+        var placement = new TransferPlacement(job, null);
+        assertEquals(6.35, placement.position().getX(), .001);
+        assertEquals(6.35, placement.position().getY(), .001);
+        var raster = new PublicationRenderer(job).raster(0, 100);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            var preview = new SheetPreview();
+            preview.setSize(1050, 582);
+            preview.setImage(raster);
+            preview.enableDragging(placement);
+            // 425 x 550 paper centred inside a wide panel, 50 pixels per inch.
+            int x = (1050-425)/2 + 40;
+            preview.dispatchEvent(new java.awt.event.MouseEvent(preview, java.awt.event.MouseEvent.MOUSE_PRESSED,
+                    0, 0, x, 56, 1, false, 1));
+            preview.dispatchEvent(new java.awt.event.MouseEvent(preview, java.awt.event.MouseEvent.MOUSE_DRAGGED,
+                    0, 0, x+100, 106, 0, false, 0));
+            var image = new BufferedImage(1050, 582, BufferedImage.TYPE_INT_RGB);
+            var g = image.createGraphics();
+            try { preview.paint(g); } finally { g.dispose(); }
+            assertEquals(Color.WHITE.getRGB(), image.getRGB(x, 56));
+            assertEquals(Color.BLACK.getRGB(), image.getRGB(x+100, 106));
+        });
+        placement.apply(job);
+        var bounds = PublicationPrinting.requiredArea(job);
+        assertEquals(57.15, bounds.getX(), .001);
+        assertEquals(31.75, bounds.getY(), .001);
+        var output = print(job, format(job, 4));
+        assertEquals(0, darkNear(output, 55, 40));
+        assertTrue(darkNear(output, 59, 40) > 0);
+        placement.move(1000, 1000);
+        placement.apply(job);
+        bounds = PublicationPrinting.requiredArea(job);
+        assertEquals(job.print.width-job.print.right, bounds.getMaxX(), .001);
+        assertEquals(job.print.height-job.print.bottom, bounds.getMaxY(), .001);
+        placement.reset();
+        placement.apply(job);
+        assertFalse(PublicationPrinting.mediaCheck(job,format(job,8)).warnings().isEmpty());
+    }
+
+    @Test void onlyNonCupSublimationJobsOfferPlacement() {
+        var job = document();
+        assertFalse(TransferPlacement.enabled(job));
+        job.sublimationBleed = 3.;
+        for (String title : java.util.List.of("15oz magic cup", "Tea Cups", "Coffee Mug", "Tumbler")) {
+            job.title = title;
+            assertFalse(TransferPlacement.enabled(job));
+        }
+        job.title = "Keychain";
+        assertTrue(TransferPlacement.enabled(job));
+    }
+    @Test void reviewedFlaskPrintTrimsOnlyBleedOnEightInchPrintableWidth() throws Exception {
+        var p = document();
+        p.sublimationBleed = 3.;
+        p.width = 253.65;
+        p.height = 209.2;
+        p.print.left = p.print.right = p.print.top = p.print.bottom = 0;
+        p.print.rotate = true;
+        p.print.cropMarks = false;
+        var ink = new Publication.Element();
+        ink.type = "RECT";
+        ink.x = ink.y = 3;
+        ink.width = 247.65;
+        ink.height = 203.2;
+        ink.fill = "#000000";
+        ink.stroke = "none";
+        p.pages.get(0).objects.add(ink);
+        PublicationPrinting.prepareTransferLayout(p);
+        var page = format(p,6.35);
+        var paper = page.getPaper();
+        paper.setImageableArea(12,18,576,756);
+        page.setPaper(paper);
+        assertTrue(PublicationPrinting.mediaCheck(p,page).warnings().get(0).contains("bleed"));
+        var reviewed = PublicationPrinting.reviewedPrintable(p,null,page);
+        var image = print(reviewed,page,0);
+        assertTrue(darkNear(image,4.5,140)>0);
+        assertTrue(darkNear(image,207,140)>0);
+        assertEquals(0,darkNear(image,100,14));
+        assertTrue(darkNear(image,100,16.5)>0);
+        assertThrows(PrinterException.class,()->print(reviewed,format(p,7),0));
+        assertThrows(PrinterException.class,()->PublicationPrinting.mediaCheck(p,format(p,7)));
+        assertTrue(PublicationPrinting.mediaCheck(p,format(p,3)).warnings().isEmpty());
+        assertEquals(3.,p.sublimationBleed);
+    }
+    @Test void speakerFlaskFitsLetterAtActualSizeWithoutChangingSavedMargins() {
+        var source = new Publication();
+        source.width = 253.65;
+        source.height = 209.2;
+        source.sublimationBleed = 3.;
+        source.print.width = 215.9;
+        source.print.height = 279.4;
+        source.print.quantity = 1;
+        assertEquals(0, SheetLayout.pack(source.width,source.height,source.print).capacity());
+        var job = PublicationPrintOptions.select(source,java.util.List.of(0),false,false);
+        var bounds = PublicationPrinting.requiredArea(job);
+        assertEquals(209.2,bounds.getWidth(),.001);
+        assertEquals(253.65,bounds.getHeight(),.001);
+        assertEquals(3.35,bounds.getX(),.001);
+        assertEquals(5,source.print.left);
+        assertEquals(5,source.print.right);
+        source.print.left = 6;
+        PublicationPrinting.prepareTransferLayout(source);
+        assertEquals(6,source.print.left);
+        assertEquals(5,source.print.right);
+    }
+    @Test void fullWrapFitsBeforeAndAfterChoosingDesigns() {
+        var source = new Publication();
+        source.title = "Speaker flask";
+        source.width = 253.65;
+        source.height = 209.2;
+        source.sublimationBleed = 3.;
+        source.print.width = 215.9;
+        source.print.height = 279.4;
+        source.print.quantity = 1;
+        source.pages.add(new Publication.Page());
+        var preview = source.copy();
+        PublicationPrinting.prepareTransferLayout(preview);
+        new TransferPlacement(preview, null).apply(preview);
+        for (var selection : java.util.List.of(java.util.List.of(1), java.util.List.of(0, 1))) {
+            var job = PublicationPrintOptions.select(source, selection, false, false);
+            new TransferPlacement(job, null).apply(job);
+            assertEquals(selection.size(), new PublicationRenderer(job).sheets());
+            assertEquals(209.2, PublicationPrinting.requiredArea(job).getWidth(), .001);
+            assertEquals(5, job.print.top);
+        }
+        assertEquals(5, source.print.left);
+        assertEquals(5, source.print.right);
+    }
+
+    @Test void nearEdgeTransferStillRequiresFinishedSizeToFitPrinter() throws Exception {
+        var source = new Publication();
+        source.width = 212;
+        source.height = 275;
+        source.sublimationBleed = 3.;
+        source.print.width = 215.9;
+        source.print.height = 279.4;
+        var job = PublicationPrintOptions.select(source, java.util.List.of(0), false, false);
+        assertEquals(212, PublicationPrinting.requiredArea(job).getWidth(), .001);
+        assertThrows(PrinterException.class, () -> PublicationPrinting.mediaCheck(job, format(job, 6)));
+        assertFalse(PublicationPrinting.mediaCheck(job, format(job, 3)).warnings().isEmpty());
+        source.print.right = 0;
+        var custom = PublicationPrintOptions.select(source, java.util.List.of(0), false, false);
+        assertEquals(5, custom.print.left);
+        assertEquals(0, custom.print.right);
+        assertEquals(5, custom.print.top);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> PublicationPrinting.requiredArea(custom))
+                .getMessage().contains("Transfer including bleed"));
+    }
     @Test void requestsSupportedQualityWithoutReplacingUserChoices(){
         PrintService supported=(PrintService)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{PrintService.class},(proxy,method,args)->{
             assertEquals("isAttributeValueSupported",method.getName());return true;

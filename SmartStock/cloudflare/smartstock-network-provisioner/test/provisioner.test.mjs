@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve,sep} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createHmac,sign,randomUUID,X509Certificate} from 'node:crypto';
-import worker,{StoreNetwork,authenticate,canonical,hash,listStorefrontOrigins,names,privateAddress} from '../src/index.mjs';
+import worker,{StoreNetwork,activeServer,authenticate,canonical,hash,listStorefrontOrigins,names,privateAddress} from '../src/index.mjs';
 
 const dir=mkdtempSync(join(tmpdir(),'smartstock-network-test-'));
 function generateIdentity(name){
@@ -26,6 +26,54 @@ try {
 const instance=randomUUID(),fingerprint=hash(firstIdentity.certificate.raw);
 const server={serverInstanceId:instance,locationId:7,generation:3,role:'PRIMARY',certificateFingerprint:fingerprint};
 const env={PROVISION_LAN:'true',BASE_DOMAIN:'deckers.gy',CF_ZONE_ID:'zone',CF_ACCOUNT_ID:'account',SUPABASE_URL:'https://registry.example',SUPABASE_SERVER_KEY:'fixture'};
+test('private directory checks each registration, expires lookups and rejects stale proof',async t=>{
+  const id=7,requested=[id],entry={storeId:id,instanceId:instance,edgeKey:'b'.repeat(64)};
+  let revision=randomUUID(),now=Date.now(),registryReads=0,objectReads=0,live=server;
+  const directory={...env,PROVISION_STOREFRONT:'true',PROVISION_STOREFRONT_ENROLLMENT:'true',STOREFRONT_STORE_IDS:'[7]',
+    ENROLLMENT_REVISIONS:{withSession:()=>({prepare:()=>({bind:()=>({first:async()=>revision})})})},
+    STORES:{idFromName:String,get:()=>({fetch:async()=>{
+      objectReads++;
+      return live===server?Response.json({...entry,revision}):new Response(null,{status:404});
+    }})}};
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async()=>{
+    registryReads++;
+    if(!live)throw Error('unavailable');
+    return Response.json({servers:[live]});
+  });
+  for(let i=0;i<10;i++)assert.deepEqual(await listStorefrontOrigins(directory,requested),[entry]);
+  assert.equal(registryReads,10);assert.equal(objectReads,1);
+  now+=120001;
+  assert.deepEqual(await listStorefrontOrigins(directory,requested),[entry]);
+  assert.equal(objectReads,2);
+  revision=randomUUID();
+  assert.deepEqual(await listStorefrontOrigins(directory,requested),[entry]);
+  assert.equal(objectReads,3);
+  for(live of [null,{...server,generation:99},{...server,certificateFingerprint:'0'.repeat(64)},
+    {...server,serverInstanceId:randomUUID()},{...server,role:'STANDBY'}])
+    assert.deepEqual(await listStorefrontOrigins(directory,requested),[]);
+});
+test('registry timeout covers the body and is released after success and failure',async t=>{
+  const pending=new Set();
+  t.mock.method(globalThis,'setTimeout',(callback,delay)=>{
+    assert.equal(delay,10000);
+    pending.add(callback);
+    return callback;
+  });
+  t.mock.method(globalThis,'clearTimeout',timer=>pending.delete(timer));
+  let fail=false;
+  t.mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>{
+    await Promise.resolve();
+    assert.equal(pending.size,1);
+    if(fail)throw Error('invalid body');
+    return {servers:[server]};
+  }}));
+  assert.equal(await activeServer(env,server,fingerprint),server);
+  assert.equal(pending.size,0);
+  fail=true;
+  await assert.rejects(activeServer(env,server,fingerprint),/invalid body/);
+  assert.equal(pending.size,0);
+});
 function signed(path,payload,time=Date.now(),nonce=randomUUID(),{key,certificate}=firstIdentity){
   const body=JSON.stringify(payload),stamp=String(time);
   return new Request('https://networking.deckers.gy'+path,{method:'POST',body,headers:{
@@ -140,7 +188,7 @@ test('two registered stores reconcile separate staff and storefront connectors w
   };
   const broker={...env,PROVISION_REMOTE_ACCESS:'true',PROVISION_STORE_KEYS:'true',PROVISION_STORE_PEERS:'true',PROVISION_STOREFRONT:'true',PROVISION_STORE_DIRECTORY:'true',
     PROVISION_STOREFRONT_ENROLLMENT:'true',STOREFRONT_SESSION_KEY:Buffer.alloc(32,17).toString('base64'),
-    STOREFRONT_STORE_IDS:'[1,2]',SMARTSTOCK_AUXILIARY_ROUTES:'{"1":{"scheduler":true}}',
+    STOREFRONT_STORE_IDS:'[1,2]',SMARTSTOCK_AUXILIARY_ROUTES:'{"1":{"scheduler":true}}',PUBLIC_STAFF_STORE_ID:'1',
     ADMIN_ACCESS_POLICY_ID:'policy',ADMIN_ACCESS_TEAM:'deckers',STORES:{idFromName:String,get:id=>({fetch:(request,init)=>objects.get(id).fetch(new Request(request,init))})}};
   for(const obj of objects.values()){obj.env=broker;obj.api=provider;}
   const original=globalThis.fetch,forwarded=[];
@@ -189,6 +237,20 @@ test('two registered stores reconcile separate staff and storefront connectors w
       {storeId:1,instanceId:skeldon.serverInstanceId,edgeKey:retry.storefrontSettings.edgeKey},
       {storeId:2,instanceId:rosehall.serverInstanceId,edgeKey:second.storefrontSettings.edgeKey}
     ]);
+    assert.deepEqual(await listStorefrontOrigins(broker,[2,2,99]),[
+      {storeId:2,instanceId:rosehall.serverInstanceId,edgeKey:second.storefrontSettings.edgeKey}
+    ]);
+    assert.deepEqual(await listStorefrontOrigins(broker,[]),[]);
+    const savedPrimary=registered.get(2);
+    for(const changed of [{role:'STANDBY'},{generation:savedPrimary.generation+1},
+      {certificateFingerprint:'f'.repeat(64)},{serverInstanceId:randomUUID()}]){
+      registered.set(2,{...savedPrimary,...changed});
+      assert.deepEqual(await listStorefrontOrigins(broker,[2]),[]);
+    }
+    registered.set(2,savedPrimary);
+    const untrustedRequest=new Request('https://networking.deckers.gy/storefront-entry',{
+      headers:{'X-Verified-Registration':JSON.stringify(savedPrimary)}});
+    assert.equal((await worker.fetch(untrustedRequest,broker)).status,404);
     assert.equal(dns.get('store-1-lan.deckers.gy').content,'192.168.15.9');
     assert.equal(dns.get('store-2-lan.deckers.gy').content,'192.168.42.4');
     assert.equal(dns.get('store-2-keys.deckers.gy').content,second.tunnelId+'.cfargotunnel.com');
@@ -197,6 +259,17 @@ test('two registered stores reconcile separate staff and storefront connectors w
     assert.deepEqual(await directory.json(),[{id:1,name:'Skeldon'},{id:2,name:'Rosehall'}]);
     assert.ok(configs.get(retry.tunnelId).some(rule=>rule.service==='https://127.0.0.1:8446'));
     assert.ok(!configs.get(second.tunnelId).some(rule=>rule.service==='https://127.0.0.1:8446'));
+    for(const [host,port,paths] of [['scheduler.deckers.gy',8446,['/','/scheduler','/scheduler/health']],
+      ['careers.deckers.gy',8448,['/register','/register/hooks/send-email']]]){
+      const route=configs.get(retry.tunnelId).find(rule=>rule.hostname===host);
+      assert.equal(route.service,'https://127.0.0.1:'+port);
+      assert.deepEqual(route.originRequest,{originServerName:'test-server',caPool:'C:/private/register.pem'});
+      for(const path of paths)assert.match(path,new RegExp(route.path));
+      assert.doesNotMatch('/employees/',new RegExp(route.path));
+      assert.ok(!configs.get(second.tunnelId).some(rule=>rule.hostname===host));
+      assert.equal(dns.get(host).content,retry.tunnelId+'.cfargotunnel.com');
+      assert.equal(dns.get(host).proxied,true);
+    }
     assert.ok(!JSON.stringify([...configs.values()]).includes(':8443'));
     const invoke=async(store,route,target,request)=>worker.fetch(signed(`/v1/${route}/relay`,{
       locationId:store.locationId,serverInstanceId:store.serverInstanceId,targetLocationId:target,request:JSON.stringify(request)
@@ -204,7 +277,9 @@ test('two registered stores reconcile separate staff and storefront connectors w
     assert.equal((await invoke(skeldon,'overseas',2,{target:2,workflow:{locationId:2}})).status,200);
     assert.equal((await invoke(rosehall,'loyalty',1,{authorityLocationId:1,action:'SETTINGS',body:{}})).status,200);
     assert.equal((await invoke(rosehall,'loyalty',1,{authorityLocationId:2,action:'SETTINGS',body:{}})).status,400);
-    assert.equal((await invoke(skeldon,'custom-orders',2,{target:2,action:'LIST',payload:{}})).status,200);
+    const orders=await invoke(skeldon,'custom-orders',2,{target:2,action:'LIST',payload:{}});
+    assert.equal(orders.status,200);
+    assert.deepEqual(await orders.json(),{ok:true,data:{received:true}});
     assert.equal((await invoke(skeldon,'custom-orders',2,{target:1,action:'LIST',payload:{}})).status,400);
     assert.equal((await invoke(skeldon,'custom-orders',2,{target:2,action:'UNKNOWN',payload:{}})).status,400);
     assert.equal(forwarded.length,3);
@@ -222,11 +297,49 @@ test('two registered stores reconcile separate staff and storefront connectors w
     const orderProof=[endpoint.pathname,1,options.headers['X-SmartStock-Order-Time'],options.body].join('\n');
     assert.equal(options.headers['X-SmartStock-Order-Signature'],
       createHmac('sha256',second.storePeerKeys['custom-orders']).update(orderProof).digest('hex'));
+    const revisions=new Map();
+    let unavailable=false,reads=0;
+    broker.ENROLLMENT_REVISIONS={
+      withSession(mode){assert.equal(mode,'first-primary');return this;},
+      prepare(sql){return {bind:(id,value)=>({
+        async first(column){
+          if(unavailable)throw Error('D1 unavailable');
+          assert.equal(column,'revision');
+          return revisions.get(id)||null;
+        },
+        async run(){
+          if(sql.startsWith('DELETE'))revisions.delete(id);
+          else {assert.match(value,/^[a-f0-9]{48}$/);revisions.set(id,value);}
+        }
+      })};}
+    };
+    const get=broker.STORES.get;
+    broker.STORES.get=id=>{reads++;return get(id);};
+    const initial=await listStorefrontOrigins(broker);
+    assert.equal(initial.length,2);
+    assert.equal(reads,2);
+    assert.deepEqual(await listStorefrontOrigins(broker),initial);
+    assert.equal(reads,2);
+    assert.equal(initial[0].revision,undefined);
+    unavailable=true;
+    assert.deepEqual(await listStorefrontOrigins(broker),initial);
+    assert.equal(reads,4);
+    unavailable=false;
+    await enroll(rosehall,null,{enrollStorefront:false,storefrontRouting:true});
+    assert.equal(revisions.has(2),false);
+    assert.deepEqual(await listStorefrontOrigins(broker,[2]),[]);
+    await enroll(rosehall,null);
+    const renewed=await listStorefrontOrigins(broker,[2]);
+    assert.equal(renewed.length,1);
+    assert.notEqual(renewed[0].edgeKey,initial[1].edgeKey);
+    assert.deepEqual(await listStorefrontOrigins(broker,[2]),renewed);
     const replacement={...skeldon,serverInstanceId:randomUUID(),generation:skeldon.generation+1};
     registered.set(1,replacement);
     assert.deepEqual((await listStorefrontOrigins(broker)).map(store=>store.storeId),[2]);
     const promoted=await enroll(replacement,'192.168.15.10');
     assert.notEqual(promoted.tunnelId,retry.tunnelId);
+    for(const host of ['scheduler.deckers.gy','careers.deckers.gy'])
+      assert.equal(dns.get(host).content,promoted.tunnelId+'.cfargotunnel.com');
     assert.notEqual(promoted.storefrontSettings.edgeKey,retry.storefrontSettings.edgeKey);
     assert.equal(promoted.storefrontSettings.sessionKey,shared);
     for(const id of [retry.tunnelId,retry.storefrontTunnelId])assert.deepEqual(configs.get(id),[{service:'http_status:404'}]);
@@ -265,6 +378,33 @@ test('remote configuration requires a pre-approved MFA policy and never tunnels 
   assert.ok(!JSON.stringify(configuration).includes('8444'));
   assert.ok(!JSON.stringify(configuration).includes('8443'));
   assert.ok(!JSON.stringify(configuration).includes('network-probe'));
+});
+test('independent MFA requires an explicit administrator, every login and no application opt-out',async()=>{
+  const {object:obj}=object();
+  obj.env={...env,ADMIN_ACCESS_POLICY_ID:'policy',ADMIN_ACCESS_TEAM:'deckers'};
+  const hosts=names(7), record={tunnelId:'tunnel',accessApp:'app',accessAud:'aud'};
+  const policy={decision:'allow',include:[{email:{email:'admin@example.test'}}],require:[]};
+  const app={domain:hosts.adminHost,aud:'aud',policies:[{id:'policy'}]};
+  const config={mfa_disabled:false,allowed_authenticators:['totp','security_key'],session_duration:'0m'};
+  obj.api=async path=>{
+    if(path.endsWith('/access/policies/policy'))return policy;
+    if(path.endsWith('/access/apps/app'))return app;
+    if(path.endsWith('/configurations'))return {};
+    if(path.includes('/dns_records'))return [];
+    if(path.endsWith('/token'))return 'fixture-connector-token';
+    assert.fail('Unexpected provider operation: '+path);
+  };
+  for(const change of [{mfa_disabled:true},{allowed_authenticators:[]},{allowed_authenticators:['sms']},{session_duration:'24h'}]){
+    policy.mfa_config={...config,...change};
+    await assert.rejects(()=>obj.remote(record,hosts,server),/Administrator policy/);
+  }
+  policy.mfa_config=config;
+  app.mfa_config={mfa_disabled:true};
+  await assert.rejects(()=>obj.remote(record,hosts,server),/application policy/);
+  app.mfa_config=null;
+  await obj.remote(record,hosts,server);
+  policy.include=[{everyone:{}}];
+  await assert.rejects(()=>obj.remote(record,hosts,server),/Administrator policy/);
 });
 test('the worker is disabled until centrally enabled and rejects unsigned requests',async()=>{
   assert.equal((await worker.fetch(new Request('https://networking.deckers.gy/v1/provision',{method:'POST',body:'{}'}),{})).status,503);
@@ -377,6 +517,14 @@ test('registered primary servers can relay Store Keys only to the owning active 
   };
   try{
     const nonce=randomUUID();
+    const offline={...relayEnv,STORES:{...relayEnv.STORES,get:()=>({fetch:async()=>{throw Error('private provider detail');}})}};
+    const outage=await worker.fetch(signed(relay,payload),offline);
+    assert.equal(outage.status,503);
+    const {error}=await outage.json();
+    assert.equal(error.code,'KEY_ROUTING_UNAVAILABLE');
+    assert.equal(error.retryable,true);
+    assert.doesNotMatch(error.message,/private provider detail/);
+    assert.equal(forwarded,0);
     const response=await worker.fetch(signed(relay,payload,Date.now(),nonce),relayEnv);
     assert.deepEqual(await response.json(),{data:{keys:[]}});
     assert.equal((await worker.fetch(signed('/store-keys-forward',payload),relayEnv)).status,404);

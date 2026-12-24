@@ -1,0 +1,3 @@
+SmartStock 1.1.220
+
+Skeldon now imports missing active custom items from Rosehall during regular server sync. Rosehall continues to import from Skeldon. Each branch keeps its own stock levels. The receiving branch starts new items at zero and leaves existing records unchanged. Conflicting names, SKUs and barcodes remain pending for review.

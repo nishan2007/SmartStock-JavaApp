@@ -25,12 +25,17 @@ if ($CheckLocalRuntime) {
         throw 'Local runtime checks require Windows.'
     }
     $serverTask = Get-ScheduledTask -TaskName 'SmartStockServerService' -ErrorAction SilentlyContinue
-    $tunnelTask = Get-ScheduledTask -TaskName 'SmartStockStorefrontTunnel' -ErrorAction SilentlyContinue
+    $tunnelTask = Get-ScheduledTask -TaskName 'SmartStockManagedStorefrontTunnel' -ErrorAction SilentlyContinue
+    $connectorPattern = '(?i)network-provisioning[\\/]storefront-connector-token'
+    if (-not $tunnelTask) {
+        $tunnelTask = Get-ScheduledTask -TaskName 'SmartStockStorefrontTunnel' -ErrorAction SilentlyContinue
+        $connectorPattern = '(?i)storefront-tunnel'
+    }
     $serverAction = if ($serverTask) { @($serverTask.Actions)[0] } else { $null }
     $protectedSettings = Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.smartstock\storefront-tunnel\website-config.dpapi')
     $websiteListener = [bool](Get-NetTCPConnection -LocalPort 8449 -State Listen -ErrorAction SilentlyContinue)
     $connectorCount = @(Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match '(?i)storefront-tunnel' }).Count
+        Where-Object { $_.CommandLine -match $connectorPattern }).Count
     $report.localRuntime = [ordered]@{
         serverTaskRunning = [bool]($serverTask -and $serverTask.State -eq 'Running')
         serverUsesStorefrontLauncher = [bool]($serverAction -and ($serverAction.Execute -match '(?i)storefront' -or $serverAction.Arguments -match '(?i)storefront'))

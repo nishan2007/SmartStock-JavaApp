@@ -1,0 +1,4 @@
+SmartStudio 0.1.146
+
+- When a single sublimation transfer fits the printer at actual size but the extra bleed does not, Print Check now lets you continue after reviewing the warning. The finished design stays at 100%.
+- If the finished design is too large, SmartStudio shows the required and printable dimensions. This update also includes the Letter layout fix for the 20 oz speaker flask.

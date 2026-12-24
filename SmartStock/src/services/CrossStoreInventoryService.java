@@ -104,7 +104,7 @@ final class CrossStoreInventoryService {
                 if (integer(stock, "location_id") != store.locationId()) continue;
                 int productId = integer(stock, "product_id");
                 JsonObject product = products.get(productId);
-                if (product == null) continue;
+                if (product == null || !visibleInInventory(product)) continue;
                 insert.setInt(1, store.locationId());
                 insert.setInt(2, productId);
                 insert.setString(3, store.name());
@@ -181,6 +181,11 @@ final class CrossStoreInventoryService {
             }
         }
         return rows;
+    }
+
+    static boolean visibleInInventory(JsonObject product) {
+        String active = text(product,"is_active");
+        return active == null || "true".equalsIgnoreCase(active) || "t".equalsIgnoreCase(active) || "1".equals(active);
     }
 
     private static Map<Integer, JsonObject> keyed(List<JsonObject> rows, String key) {

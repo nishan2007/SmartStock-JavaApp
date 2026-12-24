@@ -5,12 +5,14 @@ import java.io.ByteArrayOutputStream;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 class CustomOrderSpoilServiceTest {
- @Test void excludesClosedAndDeliveredOrReturnedLines(){
-  assertTrue(CustomOrderSpoilService.eligible("IN_PROGRESS","PENDING","NONE"));
-  assertTrue(CustomOrderSpoilService.eligible("READY","PENDING","PARTIAL"));
-  for(String status:new String[]{"DELIVERED","CANCELLED"})assertFalse(CustomOrderSpoilService.eligible(status,"PENDING","NONE"));
-  assertFalse(CustomOrderSpoilService.eligible("IN_PROGRESS","DELIVERED","NONE"));
-  assertFalse(CustomOrderSpoilService.eligible("IN_PROGRESS","PENDING","FULL"));
+ @Test void allowsDeliveredOrdersButExcludesCancellationsAndFullReturns(){
+  assertTrue(CustomOrderSpoilService.eligible("IN_PROGRESS","NONE"));
+  assertTrue(CustomOrderSpoilService.eligible("READY","PARTIAL"));
+  assertTrue(CustomOrderSpoilService.eligible("DELIVERED","NONE"));
+  assertTrue(CustomOrderSpoilService.eligible("DELIVERED","PARTIAL"));
+  assertFalse(CustomOrderSpoilService.eligible("CANCELLED","NONE"));
+  assertFalse(CustomOrderSpoilService.eligible("DELIVERED","FULL"));
+  assertFalse(CustomOrderSpoilService.eligible("IN_PROGRESS","FULL"));
  }
  @Test void requiresReasonAndBoundedPhoto(){
   assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.reason(" "));

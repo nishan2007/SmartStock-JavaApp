@@ -1,0 +1,1 @@
+SmartStudio 0.1.151 fixes Letter sheet fit errors for sublimation templates with multiple designs and preserves actual transfer size.

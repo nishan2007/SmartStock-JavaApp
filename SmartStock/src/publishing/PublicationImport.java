@@ -53,7 +53,7 @@ public final class PublicationImport {
       var reader=readers.next();try{reader.setInput(input);String format=reader.getFormatName();if(!format.equalsIgnoreCase("png")&&!format.equalsIgnoreCase("jpeg"))throw new IOException("Choose PNG or JPEG artwork.");int width=reader.getWidth(0),height=reader.getHeight(0);if(width<=0||height<=0||(long)width*height>100000000)throw new IOException("Artwork exceeds 100 megapixels.");}finally{reader.dispose();}
     }
     long total=bytes.length;for(String id:p.assetIds())total+=p.assetSize(id);
-    if(total>PublicationLargeFiles.MAX_BYTES-PublicationLargeFiles.MAX_JSON_BYTES)throw new IOException("Artwork would exceed the 5 GiB template budget.");
+    if(total>PublicationLargeFiles.MAX_BYTES-PublicationLargeFiles.MAX_JSON_BYTES)throw new IOException("Artwork would exceed the 10 GiB template budget.");
     String id=UUID.randomUUID().toString();p.assetFiles.put(id,PublicationLargeFiles.store(new ByteArrayInputStream(bytes),PublicationLargeFiles.cache()));
     Publication.Element element=new Publication.Element();element.type="IMAGE";element.asset=id;element.text="Image";element.x=x;element.y=y;element.width=w;element.height=h;page.objects.add(element);
   }

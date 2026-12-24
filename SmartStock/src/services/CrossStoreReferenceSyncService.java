@@ -341,17 +341,18 @@ final class CrossStoreReferenceSyncService {
         }
         String sql="""
                 INSERT INTO users(user_id,username,first_name,middle_name,last_name,full_name,nickname,email,phone,
-                  employee_photo_url,employee_photo_source_url,employee_photo_frame,employee_id_card_document_url,date_of_birth,hire_date,badge_id,
+                  employee_photo_url,employee_photo_source_url,employee_photo_frame,social_profiles,employee_id_card_document_url,date_of_birth,hire_date,badge_id,
                   badge_generated_at,badge_print_count,badge_rotated_at,badge_rotated_by_user_id,
                   badge_rotated_by_name,compensation_type,salary,role_id,auth_user_id,is_active,deactivated_at,
                   deactivated_by_user_id,deactivated_by_name,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
                   (SELECT role_id FROM roles WHERE UPPER(role_name)=UPPER(?)),?::uuid,?,?,?,?,?,?)
                 ON CONFLICT(user_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name,
                   middle_name=EXCLUDED.middle_name,last_name=EXCLUDED.last_name,full_name=EXCLUDED.full_name,
                   nickname=EXCLUDED.nickname,email=EXCLUDED.email,phone=EXCLUDED.phone,
                   employee_photo_url=EXCLUDED.employee_photo_url,
                   employee_photo_source_url=EXCLUDED.employee_photo_source_url,employee_photo_frame=EXCLUDED.employee_photo_frame,
+                  social_profiles=COALESCE(EXCLUDED.social_profiles,users.social_profiles),
                   employee_id_card_document_url=EXCLUDED.employee_id_card_document_url,
                   date_of_birth=EXCLUDED.date_of_birth,hire_date=EXCLUDED.hire_date,
                   compensation_type=EXCLUDED.compensation_type,salary=EXCLUDED.salary,role_id=EXCLUDED.role_id,
@@ -367,7 +368,7 @@ final class CrossStoreReferenceSyncService {
             p.setInt(i++,integer(r,"user_id"));p.setString(i++,text(r,"username"));nullableText(p,i++,r,"first_name");
             nullableText(p,i++,r,"middle_name");nullableText(p,i++,r,"last_name");p.setString(i++,text(r,"full_name"));
             nullableText(p,i++,r,"nickname");nullableText(p,i++,r,"email");nullableText(p,i++,r,"phone");
-            nullableText(p,i++,r,"employee_photo_url");nullableText(p,i++,r,"employee_photo_source_url");nullableText(p,i++,r,"employee_photo_frame");nullableText(p,i++,r,"employee_id_card_document_url");
+            nullableText(p,i++,r,"employee_photo_url");nullableText(p,i++,r,"employee_photo_source_url");nullableText(p,i++,r,"employee_photo_frame");nullableText(p,i++,r,"social_profiles");nullableText(p,i++,r,"employee_id_card_document_url");
             nullableDate(p,i++,r,"date_of_birth");p.setDate(i++,date(r,"hire_date"));nullableText(p,i++,r,"badge_id");
             nullableTimestamp(p,i++,r,"badge_generated_at");p.setInt(i++,integer(r,"badge_print_count"));
             nullableTimestamp(p,i++,r,"badge_rotated_at");nullableInt(p,i++,r,"badge_rotated_by_user_id");

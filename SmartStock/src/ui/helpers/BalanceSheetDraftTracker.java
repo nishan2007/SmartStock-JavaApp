@@ -199,8 +199,25 @@ public final class BalanceSheetDraftTracker implements AutoCloseable {
     }
     public int confirmEntry(Component parent, Component message, String title, String kind,
                             Map<String, ? extends Component> fields, int option, int type) {
+        return confirmEntry(parent, message, title, kind, fields, option, type, range.get());
+    }
+
+    /** History can be opened while a different period's draft is on screen. */
+    public JsonObject confirmRevision(Component parent, Component message, BalanceSheetService.EditContext edit) {
+        String title = "Edit Latest Submitted Balance Sheet";
+        JsonObject previous = workspace;
+        try {
+            int choice = confirmEntry(parent, message, title, title, Map.of(), JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.PLAIN_MESSAGE, edit.workspaceRange());
+            return choice == JOptionPane.OK_OPTION ? workspace : null;
+        } finally {
+            workspace = previous;
+        }
+    }
+
+    private int confirmEntry(Component parent, Component message, String title, String kind,
+                             Map<String, ? extends Component> fields, int option, int type, JsonObject selected) {
         captureCashChecks();
-        JsonObject selected=range.get();
         JsonObject opened=await("Opening captured balance sheet entry…",()->openWorkspace(selected));
         if(opened==null)return JOptionPane.CANCEL_OPTION;workspace=opened;
         final Form[] holder=new Form[1];Form form=new Form(kind,message,()->capture(holder[0],"INPUT","editing"));holder[0]=form;
@@ -270,15 +287,20 @@ public final class BalanceSheetDraftTracker implements AutoCloseable {
     }
     /** Called on the accounting worker immediately before one financial operation. */
     public void prepareMutation()throws Exception {
-        prepareMutation(true);
+        prepareMutation(true, workspace);
+    }
+    public void prepareRevision(JsonObject selected) throws Exception {
+        if (last == null || !last.workspaceId.equals(selected.get("workspaceId").getAsString()))
+            throw new IllegalStateException("Reopen the submitted balance sheet before saving.");
+        prepareMutation(true, selected);
     }
     public void prepareSheetSubmission() throws Exception {
-        prepareMutation(false);
+        prepareMutation(false, workspace);
     }
-    private void prepareMutation(boolean includeEntry) throws Exception {
+    private void prepareMutation(boolean includeEntry, JsonObject selected) throws Exception {
         drain();if(failure!=null)throw failure;
-        if(workspace==null)throw new IllegalStateException("Open the current Balance Sheet before saving.");
-        JsonObject context=new JsonObject();context.addProperty("workspaceId",workspace.get("workspaceId").getAsString());context.addProperty("expectedRevision",workspace.get("revision").getAsLong());
+        if(selected==null)throw new IllegalStateException("Open the current Balance Sheet before saving.");
+        JsonObject context=new JsonObject();context.addProperty("workspaceId",selected.get("workspaceId").getAsString());context.addProperty("expectedRevision",selected.get("revision").getAsLong());
         if (includeEntry && last!=null) {
             synchronized (pending) {
                 if (redirects.containsKey(last.id)) {

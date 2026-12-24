@@ -64,6 +64,8 @@ final class SalesDocumentWorkspace {
             more.addActionListener(e -> menu.show(more, 0, more.getHeight())); toolbar.add(more);
         }
         list.add(DocumentStudio.stack(filters, toolbar), BorderLayout.NORTH);
+        // Invoice status tracks delivery. Keep the model name for the fulfillment panel.
+        if ("INVOICE".equals(type)) table.getColumn("Status").setHeaderValue("Delivery");
         DocumentStudio.table(table, "QUOTATION".equals(type) || "INVOICE".equals(type));
         JScrollPane rows = DocumentStudio.scroll(table); rows.setColumnHeaderView(table.getTableHeader());
         rows.setMinimumSize(new Dimension(280, 160)); list.add(rows, BorderLayout.CENTER);
@@ -87,8 +89,8 @@ final class SalesDocumentWorkspace {
         if (table.getColumnModel().getColumnCount() > 0 && table.getColumnModel().getColumn(0).getModelIndex() == 0)
             table.removeColumn(table.getColumnModel().getColumn(0));
         // Operational detail columns remain available in the printout and Actions menu.
-        int[] visible = "QUOTATION".equals(type) ? new int[]{1, 2, 5, 3}
-                : "INVOICE".equals(type) ? new int[]{1, 2, 5, 4}
+        int[] visible = "QUOTATION".equals(type) ? new int[]{1, 2, 5, 3, 6, 7}
+                : "INVOICE".equals(type) ? new int[]{1, 2, 5, 4, 3}
                 : "DELIVERY_BILL".equals(type) ? new int[]{1, 3, 4, 6} : null;
         if (visible != null) {
             for (int i = table.getColumnCount() - 1; i >= 0; i--) {

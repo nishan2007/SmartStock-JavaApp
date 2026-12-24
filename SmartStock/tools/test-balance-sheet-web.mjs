@@ -22,7 +22,7 @@ const server=createServer(async(req,res)=>{try{
   if(route==='activate'){assert.equal(b.token,'fixture-activation-token-1234567890');activations++;return send({activated:true});}
   if(route==='auth/login'){authenticated=true;return send({});}
   if(!authenticated)return fail(401,'Sign in again.');
-  if(route==='auth/session')return send({csrfToken:'fixture',userId:12,permissions:['BALANCE_SHEET','EDIT_BALANCE_SHEET',...(historyAllowed?['VIEW_BALANCE_SHEET_HISTORY']:[])]});
+  if(route==='auth/session')return send({csrfToken:'fixture',userId:12,permissions:['BALANCE_SHEET','BALANCE_DRAWER','EDIT_BALANCE_SHEET',...(historyAllowed?['VIEW_BALANCE_SHEET_HISTORY']:[])]});
   assert.equal(req.headers['x-csrf-token'],'fixture');
   if(route==='auth/logout'){authenticated=false;return send({});}
   assert.equal(route,'balance-sheet');
@@ -87,6 +87,8 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port+'/employees/balance-sheet.html');await page.locator('#workspace').waitFor({state:'visible'});
  await page.waitForFunction(()=>document.getElementById('to').value==='2026-10-28');
  assert.equal(await page.locator('#from').inputValue(),'2026-10-26');
+ assert.equal(await page.locator('#actions [data-change="RECOVER_LEGACY_CASH"]').count(),0);
+ assert.equal(await page.locator('#actions [data-change="SET_BALANCE_BF"]').count(),1);
  assert.equal(opens.length,1);
  assert.equal(opens[0].from,undefined);
  assert.equal(opens[0].to,undefined);

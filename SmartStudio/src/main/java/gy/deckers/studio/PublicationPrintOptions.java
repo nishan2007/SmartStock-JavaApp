@@ -56,7 +56,7 @@ final class PublicationPrintOptions extends JPanel {
         else if (result.sublimationBleed != null && !result.print.cutAndStack) {
             result.print.mixPages = indices.size() > 1;
             result.print.quantity = Math.max(1, result.print.quantity);
-            PublicationPrinting.centerSingleTransfer(result);
+            PublicationPrinting.prepareTransferLayout(result);
         }
         result.validate();return result;
     }

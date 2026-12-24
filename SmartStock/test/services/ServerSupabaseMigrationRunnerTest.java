@@ -52,7 +52,8 @@ class ServerSupabaseMigrationRunnerTest {
 
     @Test
     void v1ManifestContainsOnlyTheCanonicalBaselineAndImmutablePostV1Chain() {
-        assertEquals(52, ServerSupabaseMigrationRunner.migrationResources().size());
+        assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains("database/migrations/v1_after/20261223140000_employee_social_profiles.sql"));
+        assertEquals(53, ServerSupabaseMigrationRunner.migrationResources().size());
         assertTrue(ServerSupabaseMigrationRunner.migrationResources().contains(
                 "database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql"));
         assertFalse(ServerSupabaseMigrationRunner.migrationResources().contains(

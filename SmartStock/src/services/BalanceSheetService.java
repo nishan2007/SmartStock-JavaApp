@@ -159,13 +159,17 @@ public final class BalanceSheetService {
     public record EditableOtherIncome(Long otherIncomeId,LocalDate incomeDate,String sourceName,String description,BigDecimal amount,String paymentReference){}
     public record EditEligibility(boolean editable,LocalDateTime expiresAt,int currentRevision,String lockReason){}
     public record RevisionAudit(int revisionNo,LocalDateTime changedAt,String changedByName,String deviceName,String reason,String changeSummary){}
-    public record EditContext(long submissionId,LocalDate periodStart,LocalDate periodEnd,String notes,EditEligibility eligibility,List<EditableExpense>expenses,List<EditableOtherIncome>otherIncome,List<RevisionAudit>auditHistory){}
+    public record EditContext(long submissionId,LocalDate periodStart,LocalDate periodEnd,String notes,EditEligibility eligibility,List<EditableExpense>expenses,List<EditableOtherIncome>otherIncome,List<RevisionAudit>auditHistory){
+        public JsonObject workspaceRange() { return range(periodStart, periodEnd); }
+    }
     public record EditRequest(long submissionId,int expectedRevision,String notes,String reason,List<EditableExpense>expenses,List<EditableOtherIncome>otherIncome){}
     public record EditResult(long submissionId,int revisionNo,BalanceSheet sheet){}
     public record ExpenseOption(long expenseId,LocalDate expenseDate,String category,String payee,String description,BigDecimal amount,String status){public String toString(){String n=payee==null||payee.isBlank()?(description==null||description.isBlank()?category:description):payee;return expenseDate+" - "+n+" - "+zero(amount).toPlainString();}}
     public record PayableOption(long expenseId,LocalDate expenseDate,String category,String payee,String description,BigDecimal amount){public String toString(){String n=payee==null||payee.isBlank()?(description==null||description.isBlank()?category:description):payee;return expenseDate+" - "+n+" - "+zero(amount).toPlainString();}}
     public record ChequeDepositOption(String sourceType,String sourceId,LocalDateTime chequeAt,String sourceLabel,String payer,String reference,BigDecimal amount){public String toString(){String n=payer==null||payer.isBlank()?sourceLabel:sourceLabel+" - "+payer;String ref=reference==null||reference.isBlank()?"":" / "+reference;return(chequeAt==null?"":chequeAt.toLocalDate()+" - ")+n+ref+" - "+zero(amount).toPlainString();}}
-    public record SheetLine(String label,BigDecimal amount){}
+    public record SheetLine(String label, BigDecimal amount, Long drawerSessionId) {
+        public SheetLine(String label, BigDecimal amount) { this(label, amount, null); }
+    }
     public record BankTransactionLine(String transaction,String direction,BigDecimal amount){}
     public record DrawSessionRange(long sessionId,LocalDate openedDate,LocalDate closedDate,String label,String status){}
     public record DrawerHistoryOption(long sessionId,String label,BigDecimal amount,boolean inferred){public String toString(){return "Session #"+sessionId+" - "+label+" - "+zero(amount)+(inferred?" (inferred)":"");}}

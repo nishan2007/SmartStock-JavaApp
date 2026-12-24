@@ -6299,6 +6299,7 @@ CREATE TABLE public.users (
     employee_photo_url text,
     employee_photo_source_url text,
     employee_photo_frame text,
+    social_profiles text,
     employee_id_card_document_url text,
     date_of_birth date,
     hire_date date DEFAULT CURRENT_DATE NOT NULL,
@@ -16747,3 +16748,111 @@ CREATE TABLE IF NOT EXISTS public.lan_override_events (
 
 CREATE INDEX IF NOT EXISTS lan_override_events_code_idx
     ON public.lan_override_events (override_id, event_id);
+
+ALTER TABLE public.store_transfer_items
+    ALTER COLUMN product_id DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS custom_item_id bigint REFERENCES public.custom_order_items(custom_item_id),
+    ADD COLUMN IF NOT EXISTS custom_variant_id bigint REFERENCES public.custom_order_item_variants(custom_variant_id);
+
+ALTER TABLE public.store_transfer_items DROP CONSTRAINT IF EXISTS store_transfer_item_kind;
+ALTER TABLE public.store_transfer_items ADD CONSTRAINT store_transfer_item_kind CHECK (
+    (product_id IS NOT NULL AND custom_item_id IS NULL AND custom_variant_id IS NULL)
+    OR (product_id IS NULL AND custom_item_id IS NOT NULL)
+);
+
+-- Existing identifiers travel with the record, including on reference imports.
+DROP TRIGGER IF EXISTS custom_order_items_refresh_variant_skus ON public.custom_order_items;
+DROP TRIGGER IF EXISTS custom_order_items_set_sku ON public.custom_order_items;
+DROP TRIGGER IF EXISTS custom_order_item_variants_set_sku ON public.custom_order_item_variants;
+DROP FUNCTION IF EXISTS public.refresh_custom_order_variant_skus_for_item();
+
+CREATE OR REPLACE FUNCTION public.assign_permanent_custom_sku() RETURNS trigger
+    LANGUAGE plpgsql SET search_path TO 'public', 'pg_temp'
+AS $$
+DECLARE
+    prefix text;
+    parent_name text;
+    next_number bigint;
+BEGIN
+    IF TG_OP = 'UPDATE' AND NULLIF(btrim(OLD.sku), '') IS NOT NULL THEN
+        NEW.sku := OLD.sku;
+        RETURN NEW;
+    END IF;
+    IF NULLIF(btrim(NEW.sku), '') IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+
+    IF TG_TABLE_NAME = 'custom_order_items' THEN
+        prefix := custom_order_sku_prefix(NEW.item_name);
+    ELSE
+        SELECT item_name INTO parent_name FROM custom_order_items WHERE custom_item_id = NEW.custom_item_id;
+        prefix := custom_order_variant_sku_prefix(parent_name, NEW.variant_name);
+    END IF;
+
+    -- Reserve recovered labels too, even when the last item with this prefix was renamed.
+    PERFORM pg_advisory_xact_lock(hashtext('custom_sku'), hashtext(prefix));
+    SELECT COALESCE(max(substring(code FROM length(prefix)+2)::bigint),0)+1 INTO next_number
+    FROM (
+        SELECT sku AS code FROM custom_order_items
+        UNION ALL SELECT sku FROM custom_order_item_variants
+        -- Variant editors store extra barcodes without punctuation.
+        UNION ALL SELECT prefix || '-' || right(normalized,4)
+        FROM (
+            SELECT upper(regexp_replace(barcode, '[[:space:]-]+', '', 'g')) AS normalized
+            FROM (
+                SELECT barcode FROM custom_order_item_barcodes
+                UNION ALL SELECT barcode FROM custom_order_item_variant_barcodes
+                UNION ALL SELECT barcode FROM custom_order_items
+                UNION ALL SELECT barcode FROM custom_order_item_variants
+            ) labels
+        ) codes WHERE normalized ~ ('^' || prefix || '[0-9]{4}$')
+    ) reserved
+    WHERE code ~* ('^' || prefix || '-[0-9]{4,9}$');
+    NEW.sku := prefix || '-' || lpad(next_number::text, greatest(4,length(next_number::text)), '0');
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER custom_order_items_set_sku BEFORE INSERT OR UPDATE OF sku, item_name
+    ON public.custom_order_items FOR EACH ROW EXECUTE FUNCTION public.assign_permanent_custom_sku();
+CREATE TRIGGER custom_order_item_variants_set_sku BEFORE INSERT OR UPDATE OF sku, variant_name, custom_item_id
+    ON public.custom_order_item_variants FOR EACH ROW EXECUTE FUNCTION public.assign_permanent_custom_sku();
+
+CREATE TABLE IF NOT EXISTS public.deckers_tv_screens (
+    screen_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    location_id integer NOT NULL REFERENCES public.locations(location_id),
+    device_id uuid NOT NULL REFERENCES public.devices(device_id) ON DELETE CASCADE,
+    output_key varchar(160) NOT NULL,
+    label varchar(64) NOT NULL DEFAULT '',
+    product_ids integer[] NOT NULL DEFAULT '{}' CHECK (cardinality(product_ids) <= 200),
+    seconds integer NOT NULL DEFAULT 10 CHECK (seconds BETWEEN 3 AND 120),
+    enabled boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0,
+    last_seen timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (location_id, device_id, output_key)
+);
+
+CREATE TABLE IF NOT EXISTS public.deckers_tv_playlists (
+    location_id integer NOT NULL REFERENCES public.locations(location_id),
+    playlist_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    name varchar(64) NOT NULL CHECK (btrim(name) <> ''),
+    product_ids integer[] NOT NULL CHECK (cardinality(product_ids) BETWEEN 1 AND 200),
+    revision bigint NOT NULL DEFAULT 1,
+    PRIMARY KEY (location_id, playlist_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS deckers_tv_playlist_names
+    ON public.deckers_tv_playlists(location_id, lower(name));
+
+ALTER TABLE public.deckers_tv_screens ADD COLUMN IF NOT EXISTS playlist_id uuid;
+ALTER TABLE public.deckers_tv_screens ADD COLUMN IF NOT EXISTS catalog_ads boolean NOT NULL DEFAULT false;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.deckers_tv_screens'::regclass
+                   AND conname='deckers_tv_playlist_fk') THEN
+        ALTER TABLE public.deckers_tv_screens ADD CONSTRAINT deckers_tv_playlist_fk
+            FOREIGN KEY (location_id, playlist_id) REFERENCES public.deckers_tv_playlists(location_id, playlist_id);
+    END IF;
+END $$;
+
+ALTER TABLE public.deckers_tv_screens ADD COLUMN IF NOT EXISTS presentation jsonb
+    NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(presentation) = 'object');

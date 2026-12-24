@@ -55,6 +55,121 @@ class StorefrontDatabaseIntegrationTest {
         }
     }
 
+    @Test void sharesOnlyStockForVerifiedPeerListingsAndRespectsReservations() throws Exception {
+        String admin = isolatedAdminUrl();
+        String database = "smartstock_dev_sf_branch_" + UUID.randomUUID().toString().replace("-", "");
+        try (var root = DriverManager.getConnection(admin, "storefront_test", "")) {
+            execute(root, "CREATE DATABASE " + database);
+            try (var store = DriverManager.getConnection(admin.replace("/postgres", "/" + database), "storefront_test", "")) {
+                SchemaContractService.installLocalBaseline(store);
+                StorefrontSchema.ensure(store);
+                seed(store);
+                execute(store, """
+                        INSERT INTO custom_order_items(custom_item_id,item_name,product_type,is_sublimation,has_variants)
+                        VALUES (901,'Cup','INVENTORY',true,false),(902,'Plaque','INVENTORY',true,true),
+                               (903,'Private sample','INVENTORY',false,false)
+                        """);
+                execute(store, """
+                        INSERT INTO custom_order_item_variants(custom_variant_id,custom_item_id,variant_name,is_active)
+                        VALUES (911,902,'Square',true),(912,902,'Heart',true)
+                        """);
+                execute(store, "INSERT INTO custom_item_inventory(custom_item_id,location_id,quantity_on_hand) VALUES (901,2,7),(903,2,45)");
+                execute(store, "INSERT INTO custom_variant_inventory(custom_variant_id,location_id,quantity_on_hand) VALUES (911,2,0),(912,2,7)");
+                var peer = publicSyncSnapshot(snapshot(store, 1));
+                String currency = text(peer.getAsJsonObject("settings"), "currency");
+                // Remote numbers deliberately do not equal the local ones.
+                var listing = peer.getAsJsonArray("products").get(0).getAsJsonObject();
+                assertTrue(text(listing, "_productKey").matches("[0-9a-f]{64}"));
+                assertFalse(catalog(peer).toString().contains("_productKey"));
+                listing.addProperty("id", 71);
+                var wrong = listing.deepCopy();
+                wrong.addProperty("id", 72);
+                wrong.addProperty("color", "Different");
+                peer.getAsJsonArray("products").add(wrong);
+                var items = peer.getAsJsonArray("sublimationProducts");
+                items.get(0).getAsJsonObject().addProperty("id", 81);
+                items.get(1).getAsJsonObject().addProperty("id", 82);
+                var variants = items.get(1).getAsJsonObject().getAsJsonArray("variants");
+                variants.get(0).getAsJsonObject().addProperty("id", 91);
+                variants.get(1).getAsJsonObject().addProperty("id", 92);
+                execute(store, "INSERT INTO storefront.snapshots(location_id,captured_at,payload) VALUES(1,now(),?::jsonb)", peer.toString());
+
+                // A newly synced catalogue row has no local inventory yet. Its
+                // own sellable amount is zero even though store 1 has five.
+                var empty = StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1")
+                        .getAsJsonObject("products");
+                assertEquals(JsonParser.parseString("{\"71\":\"Out of Stock\"}"), empty);
+                assertTrue(rows(store, "SELECT 1 FROM inventory WHERE product_id=1001 AND location_id=2").isEmpty());
+                assertEquals(5, integer(one(rows(store,
+                        "SELECT quantity_on_hand FROM inventory WHERE product_id=1001 AND location_id=1")), "quantity_on_hand"));
+
+                // Never infer a zero from a missing product, a different permanent
+                // identity, or conflicting variants. The SKU alone is not proof.
+                String key = text(listing, "_productKey");
+                listing.addProperty("_productKey", "f".repeat(64));
+                execute(store, "UPDATE storefront.snapshots SET payload=?::jsonb WHERE location_id=1", peer.toString());
+                assertFalse(StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").has("products"));
+                // The catalogue may explicitly map a source identity to its
+                // local equivalent. Require that mapping to belong to this SKU's
+                // publishing store and source number.
+                UUID alias = UUID.randomUUID();
+                listing.addProperty("_productKey", text(one(rows(store,
+                        "SELECT " + StorefrontBranchStock.PRODUCT_KEY_SQL
+                                + " AS key FROM (SELECT ?::uuid AS catalog_uid) p", alias)), "key"));
+                execute(store, """
+                        INSERT INTO catalog_source_ids(entity_table,source_location_id,source_id,source_uid,local_uid)
+                        SELECT 'products',1,73,?,catalog_uid FROM products WHERE product_id=1001
+                        """, alias);
+                execute(store, "UPDATE storefront.snapshots SET payload=?::jsonb WHERE location_id=1", peer.toString());
+                assertFalse(StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").has("products"));
+                execute(store, "UPDATE catalog_source_ids SET source_id=71 WHERE source_uid=?", alias);
+                assertEquals(empty, StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").get("products"));
+                listing.addProperty("_productKey", key);
+                listing.addProperty("size", "20g");
+                execute(store, "UPDATE storefront.snapshots SET payload=?::jsonb WHERE location_id=1", peer.toString());
+                // One branch still lacks the size label on the same permanent ID.
+                assertEquals(empty, StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").get("products"));
+                execute(store, "UPDATE products SET size='30g' WHERE product_id=1001");
+                assertFalse(StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").has("products"));
+                execute(store, "UPDATE products SET size='20g' WHERE product_id=1001");
+                listing.remove("_productKey");
+                execute(store, "UPDATE storefront.snapshots SET payload=?::jsonb WHERE location_id=1", peer.toString());
+                assertEquals(empty, StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").get("products"));
+                listing.addProperty("_productKey", key);
+                execute(store, "UPDATE storefront.snapshots SET payload=?::jsonb WHERE location_id=1", peer.toString());
+                execute(store, "UPDATE products SET is_active=false WHERE product_id=1001");
+                assertFalse(StorefrontBranchStock.read(store, 2, currency).getAsJsonObject("1").has("products"));
+                execute(store, "UPDATE products SET is_active=true WHERE product_id=1001");
+                execute(store, "INSERT INTO inventory(product_id,location_id,quantity_on_hand) VALUES(1001,2,5)");
+                var local = catalog(snapshot(store, 2));
+                new StorefrontBranchStock().attach(store, 2, local);
+                assertTrue(local.getAsJsonArray("products").isEmpty());
+                var stocks = local.getAsJsonObject("stockForListings").getAsJsonObject("1");
+                assertEquals(JsonParser.parseString("""
+                        {"products":{"71":"In Stock"},"custom":{"81":{"0":"In Stock"},
+                         "82":{"0":"In Stock","91":"Out of Stock","92":"In Stock"}}}
+                        """), stocks);
+                assertTrue(StorefrontBranchStock.read(store, 1, currency).isEmpty());
+                assertTrue(StorefrontBranchStock.read(store, 2, "other").isEmpty());
+                var order = UUID.randomUUID();
+                execute(store, """
+                        INSERT INTO storefront.orders(order_id,auth_id,location_id,customer_uuid,email,name,request_hash,quote,total,source_server)
+                        VALUES(?,?,2,?,'sample@example.test','Sample','test','{}',100,2)
+                        """, order, UUID.randomUUID(), UUID.randomUUID());
+                execute(store, "INSERT INTO storefront.reservations VALUES(?,1001,2,3)", order);
+                assertEquals("Low Stock", text(StorefrontBranchStock.read(store, 2, currency)
+                        .getAsJsonObject("1").getAsJsonObject("products"), "71"));
+                execute(store, "UPDATE storefront.reservations SET quantity=5 WHERE order_id=?", order);
+                assertEquals("Out of Stock", text(StorefrontBranchStock.read(store, 2, currency)
+                        .getAsJsonObject("1").getAsJsonObject("products"), "71"));
+                execute(store, "UPDATE storefront.snapshots SET captured_at=now()-interval '30 minutes'");
+                assertTrue(StorefrontBranchStock.read(store, 2, currency).isEmpty());
+            } finally {
+                execute(root, "DROP DATABASE " + database + " WITH (FORCE)");
+            }
+        }
+    }
+
     @Test void publishesBrandsForVisibleProductsAtTheSelectedStore() throws Exception {
         String admin = isolatedAdminUrl();
         String database = "smartstock_dev_sf_brands_" + UUID.randomUUID().toString().replace("-", "");
@@ -192,7 +307,7 @@ class StorefrontDatabaseIntegrationTest {
                     finally{primary.rollback();primary.setAutoCommit(true);}
                     StorefrontSchema.ensure(primary);
                 }
-                assertEquals(17,integer(one(rows(backup,"SELECT MAX(version) AS version FROM storefront.schema_version")),"version"));
+                assertEquals(19,integer(one(rows(backup,"SELECT MAX(version) AS version FROM storefront.schema_version")),"version"));
                 primary.createStatement().execute("SET search_path TO public");backup.createStatement().execute("SET search_path TO public");
                 seed(primary);seed(backup);
                 execute(primary,"UPDATE storefront.products SET website_price=120,promotional_price=90 WHERE location_id=1 AND product_id=1001");

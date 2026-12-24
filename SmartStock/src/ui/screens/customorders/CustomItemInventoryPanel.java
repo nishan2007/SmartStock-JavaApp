@@ -40,17 +40,19 @@ final class CustomItemInventoryPanel extends JPanel {
     final JCheckBox archivedOnly=new JCheckBox("Archived items");
     final JComboBox<String> dateSort=new JComboBox<>(new String[]{"Default order","Newest first","Oldest first"});
     final JComboBox<String> itemTypes = new JComboBox<>(new String[]{"All Item Types"});
-    final JComboBox<String> categories = new JComboBox<>(new String[]{"All Categories"});
+    final JComboBox<String> categories = new JComboBox<>(new String[]{"All Website Groups"});
+    final JComboBox<String> methods = new JComboBox<>(new String[]{"All Print Types"});
     final JComboBox<String> brands = new JComboBox<>(new String[]{"All Brands"});
     private final JLabel status=new JLabel("Edit cells, then press Enter or Save Changes.");
     private final JLabel count = new JLabel();
     private final JButton save=new JButton("Save Changes");
     private final Runnable refresh;
     private final BiConsumer<String,JsonObject> writer;
-    private final DefaultTableModel model=new DefaultTableModel(new String[]{"Item / Variant","Size","Colour","Brand","Barcode","Price / Rate","Qty","Reorder","Active","Pricing","Image","Date Added","Sell in POS","Description","Template Size","Category","Shirt setup","Shirt style","Enable designer","Fabric","Shirt type","Neckline","Template Width","Template Height","Item Type"},0){
+    private final DefaultTableModel model=new DefaultTableModel(new String[]{"Item / Variant","Size","Colour","Brand","Barcode","Price / Rate","Qty","Reorder","Active","Pricing","Image","Date Added","Sell in POS","Description","Template Size","Website group","Shirt setup","Shirt style","Enable designer","Fabric","Shirt type","Neckline","Template Width","Template Height","Item Type","Print types"},0){
         public boolean isCellEditable(int row,int col){
             if(archivedOnly.isSelected())return false;
             if(col>=18&&col<=21){if(saving||rowKeys.get(row).startsWith("V:"))return false;JsonObject item=parentRow(row);return flag(item,"isShirt")&&(col!=21||!"COLLARED".equals(text(shirtConfig(item),"shirtType")));}
+            if(col==25) return !saving && state != null && state.printTypes()!=null && !rowKeys.get(row).startsWith("V:");
             if(col==12||col==13||col==15||col==24)return !saving&&!rowKeys.get(row).startsWith("V:");
             return !saving&&!rowKeys.get(row).startsWith("G:")&&col<9
                     && !((col==6||col==7)&&"SERVICE".equals(originals.get(rowKeys.get(row)).get("productType")==null?"":originals.get(rowKeys.get(row)).get("productType").getAsString()));
@@ -73,7 +75,7 @@ final class CustomItemInventoryPanel extends JPanel {
         CustomCatalogDesign.table(table);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        int[] widths = {242, 70, 85, 112, 120, 98, 60, 75, 70, 92, 0, 112, 87, 205, 105, 180, 120, 120, 130, 110, 115, 110, 124, 124, 124};
+        int[] widths = {242, 70, 85, 112, 120, 98, 60, 75, 70, 92, 0, 112, 87, 205, 105, 180, 120, 120, 130, 110, 115, 110, 124, 124, 124, 260};
         for(int i=0;i<model.getColumnCount();i++)table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         table.getColumnModel().getColumn(10).setMinWidth(0);table.getColumnModel().getColumn(10).setMaxWidth(0);
         JButton add = addButton("Add Item", () -> { if (canOpenEditor()) addItem.run(); });
@@ -124,9 +126,12 @@ final class CustomItemInventoryPanel extends JPanel {
         JPanel classificationFilters = surface(new FlowLayout(FlowLayout.LEFT, 8, 0));
         classificationFilters.add(new JLabel("Filter"));
         itemTypes.getAccessibleContext().setAccessibleName("Filter by item type");
-        categories.getAccessibleContext().setAccessibleName("Filter by category");
+        categories.getAccessibleContext().setAccessibleName("Filter by website group");
+        methods.getAccessibleContext().setAccessibleName("Filter by print type");
+        methods.addItem("Unassigned");
+        for (var type : CustomPrintType.values()) methods.addItem(type.toString());
         brands.getAccessibleContext().setAccessibleName("Filter by brand");
-        for (JComboBox<String> filter : List.of(itemTypes, categories, brands)) {
+        for (JComboBox<String> filter : List.of(itemTypes, methods, categories, brands)) {
             classificationFilters.add(filter);
             filter.addActionListener(event -> { if (!rendering) render(); });
         }
@@ -178,8 +183,9 @@ final class CustomItemInventoryPanel extends JPanel {
         table.getColumnModel().getColumn(20).setCellEditor(new DefaultCellEditor(new JComboBox<>(new String[]{"T-shirt","Polo"})));
         table.getColumnModel().getColumn(21).setCellEditor(new DefaultCellEditor(new JComboBox<>(new String[]{"Round neck","V-neck"})));
         table.getColumnModel().getColumn(15).setCellEditor(new DefaultCellEditor(new JComboBox<>(Arrays.stream(CustomItemCategory.values()).map(Object::toString).toArray(String[]::new))));
+        table.getColumnModel().getColumn(25).setCellEditor(new PrintTypePicker.Cell());
         setDateVisible(false);
-        int[] order = {0, 13, 1, 2, 24, 3, 4, 5, 6, 7, 8, 12, 9, 15, 14, 22, 23, 11, 16, 17, 18, 19, 20, 21, 10};
+        int[] order = {0, 13, 1, 2, 24, 25, 3, 4, 5, 6, 7, 8, 12, 9, 15, 14, 22, 23, 11, 16, 17, 18, 19, 20, 21, 10};
         for (int view = 0; view < order.length; view++) table.moveColumn(table.convertColumnIndexToView(order[view]), view);
         setTemplateVisible(false);
         showTemplate.addActionListener(e->setTemplateVisible(showTemplate.isSelected()));
@@ -199,6 +205,23 @@ final class CustomItemInventoryPanel extends JPanel {
         installEnterSave(table,()->save(owner));
         model.addTableModelListener(e->{
             if(!rendering&&e.getFirstRow()>=0&&e.getColumn()>=18&&e.getColumn()<=21){stageShirt(e.getFirstRow(),e.getColumn());return;}
+            if (!rendering && e.getColumn()==25 && e.getFirstRow()>=0) {
+                int row = e.getFirstRow();
+                if (!model.isCellEditable(row,25)) return;
+                var selection = (PrintTypePicker.Selection) model.getValueAt(row,25);
+                var parent = parentRow(row);
+                String key = "I:" + parent.get("itemId").getAsLong();
+                if (selection.equals(printSelection(parent))) return;
+                var draft = drafts.computeIfAbsent(key, k -> originals.get(k).deepCopy());
+                draft.add("printTypes", JSON.toJsonTree(selection.types()));
+                rendering = true;
+                try {
+                    for (int child=row+1; child<rowKeys.size() && rowKeys.get(child).startsWith("V:"); child++)
+                        model.setValueAt(selection,child,25);
+                } finally { rendering=false; }
+                status.setText(drafts.size()+" row(s) changed.");
+                return;
+            }
             if(rendering||e.getType()!=javax.swing.event.TableModelEvent.UPDATE||e.getFirstRow()<0||e.getColumn()<0||(e.getColumn()>=9&&e.getColumn()!=12&&e.getColumn()!=13&&e.getColumn()!=15&&e.getColumn()!=24))return;
             int row=e.getFirstRow();String key=rowKeys.get(row);
             if(e.getColumn()==24&&key.startsWith("V:")){rendering=true;try{model.setValueAt(text(parentRow(row),"itemType"),row,24);}finally{rendering=false;}return;}if(key.startsWith("G:")){if(e.getColumn()!=12&&e.getColumn()!=13&&e.getColumn()!=15&&e.getColumn()!=24)return;key="I:"+key.substring(2);}
@@ -239,6 +262,7 @@ final class CustomItemInventoryPanel extends JPanel {
             JsonObject value=drafts.getOrDefault(key,originals.get(key));
             return List.of(new TableImageHoverPreview.Picture(imageUrl(value),text(value,"name")));
         },DeckersPalette.ORANGE);
+        search.addActionListener(e->selectScan());
         search.getDocument().addDocumentListener(new javax.swing.event.DocumentListener(){
             public void insertUpdate(javax.swing.event.DocumentEvent e){render();}
             public void removeUpdate(javax.swing.event.DocumentEvent e){render();}
@@ -247,6 +271,41 @@ final class CustomItemInventoryPanel extends JPanel {
         reload.addActionListener(e -> { if (discardEdits()) refresh.run(); });
         discard.addActionListener(e -> discardEdits());
         save.addActionListener(e->save(owner));
+    }
+
+    private void selectScan() {
+        String code=search.getText().trim();
+        if (code.isEmpty() || saving || state==null) return;
+        var candidates=services.BarcodeNormalizer.lookupCandidates(code);
+        var matches=new LinkedHashMap<String,ScanChoice.Row>();
+        for(int i=0;i<rowKeys.size();i++){
+            String key=rowKeys.get(i);
+            JsonObject parent=parentRow(i);
+            JsonObject row=key.startsWith("G:")?parent:drafts.getOrDefault(key,originals.get(key));
+            if(!hasCode(row,candidates))continue;
+            String name=key.startsWith("V:")?text(parent,"name")+" / "+text(row,"name"):text(row,"name");
+            matches.put(key,new ScanChoice.Row(name,text(row,"color"),text(row,"size"),text(row,"sku"),
+                    model.getValueAt(i,5),model.getValueAt(i,6),text(row,"imageUrl")));
+        }
+        if(matches.isEmpty())return;
+        table.clearSelection();
+        String key=matches.size()==1 && !services.BarcodeNormalizer.reusedLabel(code)
+                ?matches.keySet().iterator().next():ScanChoice.select(this,code,List.copyOf(matches.keySet()),matches::get);
+        if(key==null)return;
+        int index=rowKeys.indexOf(key);
+        if(index>=0){
+            table.setRowSelectionInterval(index,index);
+            table.scrollRectToVisible(table.getCellRect(index,0,true));
+        }
+    }
+
+    private static boolean hasCode(JsonObject data,List<String> codes) {
+        if(codes.contains(services.BarcodeNormalizer.normalize(text(data,"sku")))
+                || codes.contains(services.BarcodeNormalizer.normalize(text(data,"barcode"))))return true;
+        if(data.has("extraBarcodes") && data.get("extraBarcodes").isJsonArray())
+            for(var alias:data.getAsJsonArray("extraBarcodes"))
+                if(alias.isJsonPrimitive() && codes.contains(services.BarcodeNormalizer.normalize(alias.getAsString())))return true;
+        return false;
     }
 
     boolean canOpenEditor() {
@@ -299,7 +358,10 @@ final class CustomItemInventoryPanel extends JPanel {
         table.getColumnModel().getColumn(table.convertColumnIndexToView(15)).setCellEditor(new DefaultCellEditor(new JComboBox<>(services.CustomItemCategories.choices(loaded.customCategories()))));
         if(!drafts.isEmpty()||saving)return;
         state=loaded;originals.clear();
-        for(Item item:state.items()){originals.put("I:"+item.itemId(),JSON.toJsonTree(item).getAsJsonObject());
+        methods.setEnabled(loaded.printTypes()!=null);
+        for(Item item:state.items()){var parent=JSON.toJsonTree(item).getAsJsonObject();
+            if (loaded.printTypes()!=null) parent.add("printTypes",JSON.toJsonTree(loaded.methods(item.itemId())));
+            originals.put("I:"+item.itemId(),parent);
             for(Variant variant:item.variants()){JsonObject row=JSON.toJsonTree(variant).getAsJsonObject();
                 row.addProperty("pricingType",item.pricingType());row.addProperty("productType",item.productType());
 
@@ -307,7 +369,7 @@ final class CustomItemInventoryPanel extends JPanel {
         rendering = true;
         try {
             updateFilter(itemTypes, loaded.items().stream().map(Item::itemType));
-            updateFilter(categories, loaded.items().stream().map(item -> categoryLabel(originals.get("I:" + item.itemId()))));
+            updateFilter(categories, loaded.items().stream().flatMap(item -> categoryFilters(originals.get("I:" + item.itemId()))));
             updateFilter(brands, loaded.items().stream().flatMap(item -> Stream.concat(
                     Stream.of(item.brand()), item.variants().stream().map(Variant::brand))));
         } finally {
@@ -316,8 +378,27 @@ final class CustomItemInventoryPanel extends JPanel {
         render();
     }
 
-    private String categoryLabel(JsonObject item) {
-        return Objects.toString(CustomItemCategories.displayChoice(item, state.customCategories()), "");
+    private static PrintTypePicker.Selection printSelection(JsonObject item) {
+        return new PrintTypePicker.Selection(CustomPrintType.read(item));
+    }
+
+    private boolean matchesMethod(JsonObject item) {
+        if (!methods.isEnabled() || methods.getSelectedIndex()<=0) return true;
+        var types = CustomPrintType.read(item);
+        return methods.getSelectedIndex()==1 ? types.isEmpty() :
+                types.stream().anyMatch(type -> type.toString().equals(methods.getSelectedItem()));
+    }
+
+    private Stream<String> categoryFilters(JsonObject item) {
+        Object category = CustomItemCategories.choice(item, state.customCategories());
+        // Keep the dedicated card listing while including cards in the broader stationery filter.
+        if (category == CustomItemCategory.BUSINESS_CARDS && state.customCategories() != null) {
+            for (var row : state.customCategories()) {
+                String name = text(row.getAsJsonObject(), "name").strip();
+                if (name.equalsIgnoreCase("Business Stationery")) return Stream.of(category.toString(), name);
+            }
+        }
+        return Stream.of(category.toString());
     }
 
     private static void updateFilter(JComboBox<String> filter, Stream<String> values) {
@@ -359,8 +440,8 @@ final class CustomItemInventoryPanel extends JPanel {
             for(Item item:sortedItems()){
                 if(item.archived()!=archivedOnly.isSelected())continue;
                 String itemKey="I:"+item.itemId();JsonObject itemData=drafts.getOrDefault(itemKey,originals.get(itemKey));
-                if (!selectedFilterMatches(itemTypes, text(itemData, "itemType"))
-                        || !selectedFilterMatches(categories, categoryLabel(itemData))) continue;
+                if (!matchesMethod(itemData) || !selectedFilterMatches(itemTypes, text(itemData, "itemType"))
+                        || categoryFilters(itemData).noneMatch(name -> selectedFilterMatches(categories, name))) continue;
                 if(businessCardsOnly.isSelected()&&!flag(itemData,"isBusinessCards"))continue;
                 if(largeFormatPrintingOnly.isSelected()&&!flag(itemData,"isLargeFormatPrinting"))continue;
                 if(laserOnly.isSelected()&&!flag(itemData,"isLaser"))continue;
@@ -368,18 +449,18 @@ final class CustomItemInventoryPanel extends JPanel {
                 if(shirtsOnly.isSelected()&&(!itemData.has("isShirt")||!itemData.get("isShirt").getAsBoolean()))continue;
                 boolean itemTextMatches=matchesSearch(itemData,query);
                 String parentBrand = text(itemData, "brand");
-                boolean match=itemTextMatches && selectedFilterMatches(brands, parentBrand);
+                boolean match=(!item.hasVariants() || item.variants().isEmpty()) && itemTextMatches && selectedFilterMatches(brands, parentBrand);
                 List<Variant> variants=item.variants().stream().filter(variant -> {
                     String key = "V:" + variant.variantId();
                     JsonObject data = drafts.getOrDefault(key, originals.get(key));
                     String variantBrand = text(data, "brand");
                     return selectedFilterMatches(brands, variantBrand.isBlank() ? parentBrand : variantBrand)
-                            && (itemTextMatches || matchesSearch(data, query, itemData));
+                            && matchesSearch(data, query, itemData);
                 }).toList();
                 if(!match&&variants.isEmpty())continue;
                 if(item.hasVariants()){
                     boolean showVariants = expanded.contains(item.itemId()) || !query.isBlank() || brands.getSelectedIndex() > 0;
-                    rowKeys.add("G:"+item.itemId());model.addRow(new Object[]{(showVariants?"▾ ":"▸ ")+text(itemData,"name"),variantSummary(item,"size"),variantSummary(item,"color"),variantSummary(item,"brand"),"",null,item.quantity(),item.reorderLevel(),item.active(),item.pricingType(),item.imageUrl(),displayDate(item.createdAt()),itemData.has("sellInPos")&&itemData.get("sellInPos").getAsBoolean(),text(itemData,"description"),templateSummary(item,itemData),services.CustomItemCategories.displayChoice(itemData,state.customCategories()),item.shirtReadiness(),item.isShirt()?ShirtDesignerService.styleLabel(item.shirtDesignerConfig()):""});
+                    rowKeys.add("G:"+item.itemId());model.addRow(new Object[]{(showVariants?"▾ ":"▸ ")+text(itemData,"name"),variantSummary(item,variants,"size"),variantSummary(item,variants,"color"),variantSummary(item,variants,"brand"),"",null,item.quantity(),item.reorderLevel(),item.active(),item.pricingType(),item.imageUrl(),displayDate(item.createdAt()),itemData.has("sellInPos")&&itemData.get("sellInPos").getAsBoolean(),text(itemData,"description"),templateSummary(item,itemData),services.CustomItemCategories.displayChoice(itemData,state.customCategories()),item.shirtReadiness(),item.isShirt()?ShirtDesignerService.styleLabel(item.shirtDesignerConfig()):""});
                     if(showVariants)for(Variant v:variants)add("V:"+v.variantId(),true);
                 }else add(itemKey,false);
             }
@@ -388,6 +469,7 @@ final class CustomItemInventoryPanel extends JPanel {
                 String key=rowKeys.get(row);JsonObject parent=parentRow(row);
                 JsonObject value=key.startsWith("G:")?parent:drafts.getOrDefault(key,originals.get(key));
                 model.setValueAt(text(parent,"itemType"),row,24);
+                model.setValueAt(parent.has("printTypes") ? printSelection(parent) : "Update server",row,25);
                 model.setValueAt(templateDimension(value,parent,"templateWidth"),row,22);
                 model.setValueAt(templateDimension(value,parent,"templateHeight"),row,23);
             }
@@ -438,7 +520,8 @@ final class CustomItemInventoryPanel extends JPanel {
         StringBuilder value=new StringBuilder();
         for(String field:List.of("name","description","size","color","brand","itemType","sku","barcode")){
             value.append(' ').append(text(row,field));
-            for(JsonObject parent:parents)value.append(' ').append(text(parent,field));
+            if (text(row,field).isBlank() || !Set.of("color","brand","size").contains(field))
+                for(JsonObject parent:parents)value.append(' ').append(text(parent,field));
         }
         if(row.has("extraBarcodes")&&row.get("extraBarcodes").isJsonArray())
             for(JsonElement barcode:row.getAsJsonArray("extraBarcodes"))if(barcode.isJsonPrimitive())value.append(' ').append(barcode.getAsString());
@@ -450,6 +533,7 @@ final class CustomItemInventoryPanel extends JPanel {
         for(JsonObject parent:parents)value.append(' ').append(ShirtDesignerService.searchLabels(flag(parent,"isShirt"),shirtConfig(parent)));
         List<String> identifiers=new ArrayList<>();
         for(JsonObject source:java.util.stream.Stream.concat(java.util.stream.Stream.of(row),Arrays.stream(parents)).toList()){
+            if (source.has("printTypes")) value.append(' ').append(printSelection(source));
             identifiers.add(text(source,"sku"));identifiers.add(text(source,"barcode"));
             if(source.has("extraBarcodes")&&source.get("extraBarcodes").isJsonArray())
                 for(JsonElement barcode:source.getAsJsonArray("extraBarcodes"))if(barcode.isJsonPrimitive())identifiers.add(barcode.getAsString());
@@ -457,9 +541,12 @@ final class CustomItemInventoryPanel extends JPanel {
         return CustomCatalogSearch.matches(value.toString(),identifiers,query);
     }
     private String variantSummary(Item item,String field){
+        return variantSummary(item,item.variants(),field);
+    }
+    private String variantSummary(Item item,List<Variant> variants,String field){
         JsonObject parent=drafts.getOrDefault("I:"+item.itemId(),originals.get("I:"+item.itemId()));
         Map<String,String> values=new LinkedHashMap<>();
-        for(Variant variant:item.variants()){
+        for(Variant variant:variants){
             String key="V:"+variant.variantId();
             String value=text(drafts.getOrDefault(key,originals.get(key)),field).trim();
             if(value.isBlank())value=text(parent,field).trim();
@@ -550,8 +637,24 @@ final class CustomItemInventoryPanel extends JPanel {
         if(saving)return;
         stopEditing();if(drafts.isEmpty())return;
         Map<String,JsonObject> pending=new LinkedHashMap<>();
+        Map<String,String> actions = new HashMap<>();
         try{for(var entry:drafts.entrySet()){
             JsonObject value=entry.getValue().deepCopy();
+            String key = entry.getKey();
+            actions.put(key, key.startsWith("V:") ? "SAVE_VARIANT" : "SAVE_ITEM");
+            if (value.has("printTypes")) {
+                var original = originals.get(key);
+                if (!printSelection(value).equals(printSelection(original))) {
+                    var comparison = value.deepCopy();
+                    comparison.add("printTypes",original.get("printTypes"));
+                    if (comparison.equals(original)) {
+                        actions.put(key, "SAVE_PRINT_TYPES");
+                        pending.put(key,value);
+                        continue;
+                    }
+                    actions.put(key, "SAVE_ITEM_WITH_PRINT_TYPES");
+                }
+            }
             if(text(value,"name").isBlank())throw new IllegalArgumentException("Item / variant name is required.");
             for(String field:List.of("fixedPrice","quantity","reorderLevel")){
                 String raw=text(value,field).trim();
@@ -572,7 +675,7 @@ final class CustomItemInventoryPanel extends JPanel {
         UiTaskRunner.submit(owner,"custom-catalog.inline-save",()->{
             List<String> saved=new ArrayList<>();
             Exception failure=null;
-            for(var entry:pending.entrySet())try{writer.accept(entry.getKey().startsWith("V:")?"SAVE_VARIANT":"SAVE_ITEM",entry.getValue());saved.add(entry.getKey());}catch(Exception e){failure=e;break;}
+            for(var entry:pending.entrySet())try{writer.accept(actions.get(entry.getKey()),entry.getValue());saved.add(entry.getKey());}catch(Exception e){failure=e;break;}
             return new SaveResult(saved,failure);
         },result->{
             for(String key:result.saved()){originals.put(key,pending.get(key));drafts.remove(key);}

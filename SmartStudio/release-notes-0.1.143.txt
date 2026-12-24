@@ -1,0 +1,3 @@
+SmartStudio 0.1.143
+
+Large Format Printing now checks for Windows drivers that substitute a smaller poster size. On the Canon GP-4600S, a 30.5 x 20.5 inch banner can use 31 x 21 inch paper with the artwork centered at 100%. Confirm the paper size in Page Setup and trim a quarter inch from each edge.

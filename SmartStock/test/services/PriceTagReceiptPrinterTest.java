@@ -17,7 +17,8 @@ class PriceTagReceiptPrinterTest {
 
         byte[] job = PriceTagPrintService.formatReceiptPrinterJob(List.of(first, second));
 
-        assertEquals(2, occurrences(job, new byte[]{0x1B, 0x40, 0x1B, 0x61, 0x01}));
+        assertEquals(2, occurrences(job, new byte[]{0x1D, 0x4C, 60, 0, 0x1D, 0x57, (byte) 224, 1}));
+        assertEquals(2, occurrences(job, new byte[]{0x1B, 0x61, 0x01}));
         assertEquals(2, occurrences(job, new byte[]{0x1D, 0x76, 0x30, 0x00}));
         assertEquals(2, occurrences(job, new byte[]{0x1D, 0x56, 0x42, 0x00}));
         assertTrue(indexOf(job, new byte[]{(byte) 0xFF}) > indexOf(job, new byte[]{0x1D, 0x76, 0x30, 0x00}));

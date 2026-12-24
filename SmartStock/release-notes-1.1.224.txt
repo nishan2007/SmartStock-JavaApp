@@ -1,0 +1,3 @@
+SmartStock 1.1.224
+
+The storefront home and Custom Services pages now share item categories and illustrated covers. Browse phone holders under Accessories, puzzles and photo slates under Home & Decor, and stamps and mouse pads under Stationery & Signs. Choose a printing or engraving technique below the item categories. Product details still show the store's catalogue photos.

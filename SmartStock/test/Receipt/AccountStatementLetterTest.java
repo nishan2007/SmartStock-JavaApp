@@ -12,6 +12,15 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AccountStatementLetterTest {
+    @Test void deliveredOrderShowsStatusBesideItsTypeAndKeepsTheUnpaidRemainder(){
+        var order=new CustomerOpenBalance("CUSTOM_ORDER",1L,"CO-1",1000,
+                new BigDecimal("100"),new BigDecimal("40"),new BigDecimal("60"),true);
+        assertEquals("Custom order · Delivered",AccountStatementLetter.documentLabel(order));
+        var letter=new AccountStatementLetter("Store","Customer","001",List.of(order),Instant.EPOCH,ZoneId.of("UTC"));
+        assertEquals(new BigDecimal("60"),letter.totalDue());
+        assertEquals(612,letter.renderPage(0,1).getWidth());
+    }
+
     @Test void usesUsLetterAndPrintsEveryPageThroughTheSameRenderer(){
         var rows=IntStream.range(0,80).mapToObj(i->new CustomerOpenBalance("SALE",(long)i,
                 "A long receipt reference with several words "+i,1000,BigDecimal.TEN,BigDecimal.ONE,new BigDecimal("9"))).toList();

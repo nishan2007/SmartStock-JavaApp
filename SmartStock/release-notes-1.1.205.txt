@@ -1,0 +1,7 @@
+SmartStock 1.1.205
+
+Update the Windows store server first, then the registers.
+
+- Record a spoil for a damaged item on a delivered custom order, including a delivered line on a partially delivered order.
+- The replacement uses stock as usual. The item stays delivered, and the report does not create a return or refund.
+- Cancelled orders and fully returned lines remain read-only.

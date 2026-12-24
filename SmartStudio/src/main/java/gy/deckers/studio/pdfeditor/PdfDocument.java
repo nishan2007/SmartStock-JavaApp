@@ -56,7 +56,18 @@ public final class PdfDocument implements AutoCloseable {
   private record State(
       byte[] pdf, List<UUID> ids, List<Overlay> objects, Map<UUID, SourceReference> sources) {}
 
-  private record Command(String name, State before, State after) {}
+  private record Command(String name, State before, State after) {
+    long bytes(){
+      if(before.pdf != null)return (long)before.pdf.length+after.pdf.length;
+      long size=0;
+      var images=Collections.newSetFromMap(new IdentityHashMap<BufferedImage,Boolean>());
+      for(var state:List.of(before,after))for(var item:state.objects){
+        size+=128L+(item.text==null?0:2L*item.text.length());
+        if(item.image!=null&&images.add(item.image))size+=4L*item.image.getWidth()*item.image.getHeight();
+      }
+      return size;
+    }
+  }
 
   private final Deque<Command> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
   private long historyBytes;
@@ -103,6 +114,11 @@ public final class PdfDocument implements AutoCloseable {
   }
 
   private void restore(State state) throws IOException {
+    if(state.pdf==null){
+      objects.clear();objects.addAll(state.objects);
+      previews.clear();
+      return;
+    }
     PDDocument replacement =
         PDDocument.load(
             new ByteArrayInputStream(state.pdf), MemoryUsageSetting.setupTempFileOnly());
@@ -118,40 +134,55 @@ public final class PdfDocument implements AutoCloseable {
   }
 
   public synchronized void edit(String name, Edit edit) throws Exception {
+    edit(name, edit, null);
+  }
+
+  private void edit(String name, Edit edit, Set<UUID> overlayPages) throws Exception {
     if (editing) {
       edit.run(document);
       return;
     }
-    State before = state();
+    // Overlay commands never mutate the PDF graph. Keep just their ordered
+    // objects, even when interleaved with full structural edits in history.
+    State before = overlayPages==null?state():overlayState();
     editing = true;
     try {
-      normalizeDestinations(
-          document,
-          document.getDocumentCatalog().getCOSObject(),
-          Collections.newSetFromMap(new IdentityHashMap<>()));
-      edit.run(document);
-      cleanPageReferences(document);
-      while (ids.size() < size()) ids.add(UUID.randomUUID());
-      while (ids.size() > size()) ids.remove(ids.size() - 1);
-      sources.keySet().retainAll(ids);
-      objects.removeIf(object -> !ids.contains(object.page));
-      State after = state();
+      if(overlayPages!=null)edit.run(document);
+      else {
+        normalizeDestinations(
+            document,
+            document.getDocumentCatalog().getCOSObject(),
+            Collections.newSetFromMap(new IdentityHashMap<>()));
+        edit.run(document);
+        cleanPageReferences(document);
+        while (ids.size() < size()) ids.add(UUID.randomUUID());
+        while (ids.size() > size()) ids.remove(ids.size() - 1);
+        sources.keySet().retainAll(ids);
+        objects.removeIf(object -> !ids.contains(object.page));
+      }
+      State after = overlayPages==null?state():overlayState();
       undo.addLast(new Command(name, before, after));
       redo.clear();
       historyBytes = 0;
       for (Command command : undo)
-        historyBytes += command.before.pdf.length + command.after.pdf.length;
-      while (historyBytes > HISTORY_LIMIT && undo.size() > 1) {
+        historyBytes += command.bytes();
+      while ((historyBytes > HISTORY_LIMIT || undo.size()>200) && undo.size() > 1) {
         Command removed = undo.removeFirst();
-        historyBytes -= removed.before.pdf.length + removed.after.pdf.length;
+        historyBytes -= removed.bytes();
       }
-      previews.clear();
+      if (overlayPages == null) previews.clear();
+      else for (UUID page : overlayPages)
+        previews.keySet().removeIf(key -> key.startsWith(page + ":"));
     } catch (Exception ex) {
       restore(before);
       throw ex;
     } finally {
       editing = false;
     }
+  }
+
+  private State overlayState(){
+    return new State(null,List.of(),List.copyOf(objects),Map.of());
   }
 
   /** Drop dangling navigation/widget references after delete or extraction. */
@@ -467,6 +498,10 @@ public final class PdfDocument implements AutoCloseable {
     return document.getPage(page).getRotation();
   }
 
+  public synchronized boolean cached(int page, float scale, java.awt.Image image) {
+    return previews.get(pageId(page) + ":" + scale) == image;
+  }
+
   public synchronized BufferedImage render(int page, float scale) throws IOException {
     String key = pageId(page) + ":" + scale;
     BufferedImage image = previews.get(key);
@@ -476,8 +511,12 @@ public final class PdfDocument implements AutoCloseable {
       if (!Float.isFinite(scale) || scale <= 0 || pixels > 16_000_000 || pixels <= 0)
         throw new IOException(
             "Page preview is too large. Reduce zoom or crop the page before OCR.");
-      try (PDDocument composed = composed()) {
-        image = new PDFRenderer(composed).renderImage(page, scale);
+      if (objects(page).isEmpty()) {
+        image = new PDFRenderer(document).renderImage(page, scale);
+      } else {
+        try (PDDocument composed = composed(pageId(page))) {
+          image = new PDFRenderer(composed).renderImage(0, scale);
+        }
       }
       long total = (long) image.getWidth() * image.getHeight();
       for (BufferedImage cached : previews.values())
@@ -608,17 +647,19 @@ public final class PdfDocument implements AutoCloseable {
 
   public synchronized void addObject(Overlay object) throws Exception {
     validateObject(object);
-    edit("Add " + object.kind, pdf -> objects.add(object));
+    edit("Add " + object.kind, pdf -> objects.add(object), Set.of(object.page));
   }
 
   public synchronized void updateObject(Overlay object) throws Exception {
     validateObject(object);
+    Set<UUID> affected = objectPages(object.id);
+    affected.add(object.page);
     edit(
         "Change object",
         pdf -> {
           objects.removeIf(o -> o.id.equals(object.id));
           objects.add(object);
-        });
+        }, affected);
   }
 
   private void validateObject(Overlay object) throws IOException {
@@ -636,16 +677,43 @@ public final class PdfDocument implements AutoCloseable {
   }
 
   public synchronized void removeObject(UUID id) throws Exception {
-    edit("Delete object", pdf -> objects.removeIf(o -> o.id.equals(id)));
+    edit("Delete object", pdf -> objects.removeIf(o -> o.id.equals(id)), objectPages(id));
+  }
+
+  private Set<UUID> objectPages(UUID id) {
+    Set<UUID> affected = new HashSet<>();
+    for (Overlay o : objects) if (o.id.equals(id)) affected.add(o.page);
+    return affected;
   }
 
   private PDDocument composed() throws IOException {
-    PDDocument copy =
-        PDDocument.load(
-            new ByteArrayInputStream(state().pdf), MemoryUsageSetting.setupTempFileOnly());
+    return composed(null);
+  }
+
+  private PDDocument composed(UUID previewPage) throws IOException {
+    PDDocument copy = previewPage==null
+        ? PDDocument.load(new ByteArrayInputStream(state().pdf), MemoryUsageSetting.setupTempFileOnly())
+        : new PDDocument(MemoryUsageSetting.setupTempFileOnly());
     try {
+      if(previewPage!=null){
+        PDPage original=document.getPage(ids.indexOf(previewPage));
+        PDPage imported=copy.importPage(original);
+        // importPage shares resource dictionaries. Detach the dictionaries
+        // before adding fonts, images or graphics states to the preview.
+        var resources=new org.apache.pdfbox.cos.COSDictionary();
+        if(original.getResources()!=null){
+          var source=original.getResources().getCOSObject();
+          for(var key:source.keySet()){
+            var value=source.getDictionaryObject(key);
+            resources.setItem(key,value instanceof org.apache.pdfbox.cos.COSDictionary dictionary
+                ?new org.apache.pdfbox.cos.COSDictionary(dictionary):value);
+          }
+        }
+        imported.setResources(new PDResources(resources));
+      }
       for (Overlay o : objects) {
-        int index = ids.indexOf(o.page);
+        if (previewPage != null && !previewPage.equals(o.page)) continue;
+        int index = previewPage==null?ids.indexOf(o.page):0;
         if (index < 0) continue;
         PDPage page = copy.getPage(index);
         if (o.kind.equals("Text")) {

@@ -1,0 +1,9 @@
+SmartStock 1.1.215
+
+Update store servers first, then registers.
+
+Search regular inventory and custom items together in Custom Orders. Type a name, brand, color, size or SKU, or scan a barcode. Color searches now narrow the results to matching variants.
+
+Receipt printers leave space on the left for filing with a two-hole punch.
+
+This update also includes order reporting, account statement and balance sheet improvements, mobile inventory changes, NFC sign-in fixes and support for shared SmartStudio template editing.

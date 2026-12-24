@@ -205,10 +205,16 @@ final class DocumentStudio {
         });
         for (int i = 0; i < table.getColumnCount(); i++) {
             String heading = String.valueOf(table.getColumnModel().getColumn(i).getHeaderValue());
-            if ("Status".equals(heading) || "Payment".equals(heading)) table.getColumnModel().getColumn(i).setCellRenderer((t, value, selected, focus, row, column) -> {
+            boolean progress = colorStatuses && ("Delivery".equals(heading) || "Payment".equals(heading));
+            var tableColumn = table.getColumnModel().getColumn(i);
+            if (progress) {
+                String longest = "Delivery".equals(heading) ? "PARTIALLY_DELIVERED" : "PARTIAL";
+                tableColumn.setMinWidth(progressBadge(longest).getPreferredSize().width + 16);
+            }
+            if (progress || "Status".equals(heading) || "Payment".equals(heading)) tableColumn.setCellRenderer((t, value, selected, focus, row, column) -> {
                 JPanel cell = surface(new FlowLayout(FlowLayout.LEFT, 8, 6));
                 cell.setBackground(selected ? DeckersPalette.tilePressed(DeckersPalette.PURPLE) : DeckersPalette.surface());
-                JLabel status = statusBadge(value, colorStatuses);
+                JLabel status = progress ? progressBadge(value) : statusBadge(value, colorStatuses);
                 cell.add(status);
                 cell.setSize(t.getColumnModel().getColumn(column).getWidth(), t.getRowHeight(row));
                 cell.doLayout();
@@ -216,6 +222,17 @@ final class DocumentStudio {
             });
         }
     }
+    private static JLabel progressBadge(Object state) {
+        JLabel badge = statusBadge(state, true);
+        switch (String.valueOf(state)) {
+            case "OPEN" -> badge.setText("Undelivered");
+            case "PARTIAL" -> badge.setText("Part paid");
+            case "PARTIALLY_DELIVERED" -> badge.setText("Part delivered");
+        }
+        badge.setBorder(new EmptyBorder(3, 5, 3, 5));
+        return badge;
+    }
+
     static JLabel statusBadge(Object value, boolean colorStatuses) {
         JLabel status = label("");
         status.setFont(status.getFont().deriveFont(12f));
@@ -239,7 +256,7 @@ final class DocumentStudio {
         Color accent = switch (key) {
             case "DRAFT" -> new Color(0x64748B);
             case "ISSUED" -> new Color(0x2563EB);
-            case "ACCEPTED" -> new Color(0x15803D);
+            case "ACCEPTED", "COMPLETED" -> new Color(0x15803D);
             case "EXPIRED" -> new Color(0xC2410C);
             case "CANCELLED" -> new Color(0xB91C1C);
             case "SUPERSEDED" -> DeckersPalette.PURPLE;

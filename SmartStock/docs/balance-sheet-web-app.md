@@ -111,7 +111,7 @@ node SmartStock/tools/verify-balance-sheet-web.mjs
 ```
 
 The Worker binds `balancesheet.deckers.gy` as a Cloudflare custom domain and uses
-`scheduler.deckers.gy` for the existing employee ingress. It validates the exact
+`store-1-web.deckers.gy` for the existing employee ingress. It validates the exact
 public Origin before forwarding with the employee listener's configured Origin.
 Host-only secure HttpOnly cookies remain local to the Balance Sheet hostname.
 Employee/payroll, Orders, Inventory and register API routes are not exposed.

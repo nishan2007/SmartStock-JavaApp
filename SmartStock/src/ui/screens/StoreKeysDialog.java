@@ -66,63 +66,25 @@ public final class StoreKeysDialog extends JFrame {
         if (owner != null) setIconImages(owner.getIconImages());
         setJMenuBar(AppMenuBar.create(this, "StoreKeys"));
         JPanel content = surface(new BorderLayout());
-        content.add(brandHeader(), BorderLayout.NORTH);
+        content.add(SalesTasks.buildBrandHeader(this, "Store Keys"), BorderLayout.NORTH);
         JPanel root = surface(new BorderLayout(0, 16));
         root.setBorder(BorderFactory.createEmptyBorder(18, 24, 14, 24));
         root.add(keyHeader(), BorderLayout.NORTH);
-        JPanel workspace = surface(new BorderLayout());
-        JPanel keys = surface(new BorderLayout(0, 14));
-        keys.add(keyList(), BorderLayout.CENTER);
-        keys.add(footer(), BorderLayout.SOUTH);
-        workspace.add(keys, BorderLayout.NORTH);
-        root.add(workspace, BorderLayout.CENTER);
+        root.add(keyList(), BorderLayout.CENTER);
+        root.add(footer(), BorderLayout.SOUTH);
         content.add(root, BorderLayout.CENTER);
         setContentPane(content);
-        GraphicsConfiguration graphics = owner == null ? getGraphicsConfiguration() : owner.getGraphicsConfiguration();
-        Rectangle usable = graphics.getBounds();
-        Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(graphics);
-        int width = usable.width - insets.left - insets.right;
-        int height = usable.height - insets.top - insets.bottom;
-        int menuWidth = Math.max(800, getJMenuBar().getPreferredSize().width + 20);
-        setMinimumSize(new Dimension(Math.min(width, menuWidth), Math.min(height, 450)));
-        setSize(Math.min(width, 1260), Math.min(height, 840));
-        setLocation(usable.x + insets.left + (width - getWidth()) / 2,
-                usable.y + insets.top + (height - getHeight()) / 2);
+        getRootPane().putClientProperty("SmartStock.responsiveMinimumSize", new Dimension(900, 540));
         updateTabs();
         refresh();
         loadStores();
     }
     private boolean can(String p){return PermissionManager.hasPermission(p);}
 
-    private JPanel brandHeader() {
-        JPanel brand = new JPanel(new BorderLayout(16, 0));
-        brand.setBackground(DeckersPalette.sectionFill(DeckersPalette.YELLOW));
-        brand.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, DeckersPalette.border()));
-        JPanel name = new JPanel(new FlowLayout(FlowLayout.LEFT, 16, 10));
-        name.setOpaque(false);
-        JLabel deckers = label("Deckers", 24, Font.BOLD);
-        deckers.setForeground(Color.BLACK);
-        JPanel badge = new JPanel(new BorderLayout());
-        badge.setBackground(DeckersPalette.YELLOW);
-        badge.setBorder(BorderFactory.createEmptyBorder(3, 12, 3, 12));
-        badge.add(deckers);
-        name.add(badge);
-        JLabel smartStock = label("SmartStock", 23, Font.PLAIN);
-        smartStock.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 1, 0, 0, DeckersPalette.border()),
-                BorderFactory.createEmptyBorder(4, 16, 4, 0)));
-        name.add(smartStock);
-        brand.add(name, BorderLayout.WEST);
-        JLabel working = label("Working at " + workingStore, 17, Font.BOLD);
-        working.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 24));
-        brand.add(working, BorderLayout.EAST);
-        return brand;
-    }
-
     private JPanel keyHeader() {
         JPanel header = surface(new BorderLayout(16, 0));
         JPanel titleAndStores = surface(new BorderLayout(0, 14));
-        titleAndStores.add(label("Store Keys", 33, Font.BOLD), BorderLayout.NORTH);
+        titleAndStores.add(label("Keys by store", 24, Font.BOLD), BorderLayout.NORTH);
         storeTabs.setLayout(new BoxLayout(storeTabs, BoxLayout.X_AXIS));
         storeTabs.setOpaque(false);
         JScrollPane tabScroll = new JScrollPane(storeTabs, ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER,
@@ -245,8 +207,8 @@ public final class StoreKeysDialog extends JFrame {
                 return this;
             }
         });
-        table.getColumnModel().getColumn(0).setPreferredWidth(480);
-        table.getColumnModel().getColumn(1).setPreferredWidth(215);
+        table.getColumnModel().getColumn(0).setPreferredWidth(390);
+        table.getColumnModel().getColumn(1).setPreferredWidth(390);
         table.getColumnModel().getColumn(2).setPreferredWidth(175);
         table.getColumnModel().getColumn(2).setMinWidth(155);
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
@@ -282,25 +244,20 @@ public final class StoreKeysDialog extends JFrame {
         table.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
                 int row = table.rowAtPoint(event.getPoint());
-                if (SwingUtilities.isLeftMouseButton(event) && event.getClickCount() == 1 && row >= 0 && !busy) {
-                    table.setRowSelectionInterval(row, row);
-                    if (table.columnAtPoint(event.getPoint()) == 2) activateSelectedKey();
-                }
+                if (!SwingUtilities.isLeftMouseButton(event) || row < 0 || busy) return;
+                table.setRowSelectionInterval(row, row);
+                StoreKeys.Key key = selected();
+                if (key == null) return;
+                boolean action = table.columnAtPoint(event.getPoint()) == 2 && !keyAction(key).isEmpty();
+                if (action && event.getClickCount() == 1) activateSelectedKey();
+                if (!action && event.getClickCount() == 2) history(key);
             }
         });
         table.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "open-key");
         table.getActionMap().put("open-key", new AbstractAction() {
             @Override public void actionPerformed(ActionEvent event) { activateSelectedKey(); }
         });
-        JScrollPane scroll = new JScrollPane(table) {
-            @Override public Dimension getPreferredSize() {
-                Dimension size = super.getPreferredSize();
-                int rows = Math.max(1, table.getRowCount());
-                size.height = Math.min(table.getTableHeader().getPreferredSize().height + rows * table.getRowHeight() + 2,
-                        Math.max(90, StoreKeysDialog.this.getHeight() - 275));
-                return size;
-            }
-        };
+        JScrollPane scroll = new JScrollPane(table);
         scroll.setBorder(BorderFactory.createLineBorder(DeckersPalette.border()));
         return scroll;
     }
@@ -342,7 +299,7 @@ public final class StoreKeysDialog extends JFrame {
         JButton more = actionButton("More", false);
         JPopupMenu menu = new JPopupMenu();
         menuItem(menu, "Refresh", () -> { refresh(); if (!storesLoaded) loadStores(); });
-        if (can("STORE_KEYS_HISTORY") || can("STORE_KEYS_SELF")) menuItem(menu, "History", this::history);
+        if (can("STORE_KEYS_HISTORY") || can("STORE_KEYS_SELF")) menuItem(menu, "History", () -> history(null));
         if (can("STORE_KEYS_FORCE_RETURN")) menuItem(menu, "Recover key", this::recover);
         int configurationStart = menu.getComponentCount();
         menu.addSeparator();
@@ -408,6 +365,13 @@ public final class StoreKeysDialog extends JFrame {
         return key.label().equalsIgnoreCase("Key " + key.keyNumber())
                 ? key.label() : key.label() + " · " + storeName.substring(0, storeName.offsetByCodePoints(0, 1))
                         .toUpperCase(Locale.ROOT) + "-" + String.format(Locale.ROOT, "%02d", key.keyNumber());
+    }
+
+    static String statusText(StoreKeys.Key key, boolean mine) {
+        if (key.retired() || key.custodyId() == null) return key.status();
+        String status = mine ? "With you" : "Checked out";
+        return key.holderName() == null || key.holderName().isBlank()
+                ? status : status + " · " + key.holderName();
     }
 
     private String keyDetails(StoreKeys.Key key) {
@@ -481,7 +445,7 @@ public final class StoreKeysDialog extends JFrame {
         if (previous != null) d.employees().stream().filter(employee -> employee.userId() == previous.userId())
                 .findFirst().ifPresent(employees::setSelectedItem);
         for (StoreKeys.Key key : d.keys())
-            model.addRow(new Object[]{keyLabel(key), isMine(key) ? "With you" : key.status(), keyAction(key)});
+            model.addRow(new Object[]{keyLabel(key), statusText(key, isMine(key)), keyAction(key)});
         updatePairCard();
         table.revalidate();
         getContentPane().revalidate();
@@ -523,7 +487,7 @@ public final class StoreKeysDialog extends JFrame {
                 return;
             }
         } else if (returning && !isMine(key)) {
-            status.setText(keyLabel(key) + " is checked out.");
+            status.setText(keyLabel(key) + " · " + statusText(key, false));
             return;
         }
         String name = employee == null ? SessionManager.getCurrentUserDisplayName() : employee.name();
@@ -694,17 +658,111 @@ public final class StoreKeysDialog extends JFrame {
     private void retire(){StoreKeys.Key k=needKey();if(k==null)return;if(confirm("Retire "+k.label()+"? Its history will be retained. Checked-out keys must be returned first."))save("retire",request(k));}
     private String time(String value){return time(value, timezone);}
     private static String time(String value, String zone){if(value==null)return "";try{return OffsetDateTime.parse(value.replace(' ','T')).atZoneSameInstant(ZoneId.of(zone==null||zone.isBlank()?"UTC":zone)).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));}catch(Exception e){return value;}}
-    private void history(){
+    private void history(StoreKeys.Key key) {
+        if (!sameSession()) { dispose(); return; }
         int historyLocation = location;
         String historyZone = timezone;
-        JDialog dialog=new JDialog(this,"Key custody history — " + storeName,false);dialog.setSize(Math.min(getWidth(),1050),Math.min(getHeight(),500));dialog.setLocationRelativeTo(this);
-        DefaultTableModel rows=tableModel("Time","Key","Action","Employee","Recorded by","Method","Reason");JTable historyTable=new JTable(rows);DeckersSwing.styleTable(historyTable);
-        JTextField search=new JTextField(16),from=new JTextField(10),to=new JTextField(10);JLabel pageLabel=new JLabel();int[] page={0};
-        JPanel filters=new JPanel(new GridLayout(2,1));JPanel searchRow=new JPanel(new FlowLayout(FlowLayout.LEFT)),dateRow=new JPanel(new FlowLayout(FlowLayout.LEFT));filters.add(searchRow);filters.add(dateRow);searchRow.add(new JLabel("Key / employee / action:"));searchRow.add(search);dateRow.add(new JLabel("From YYYY-MM-DD:"));dateRow.add(from);dateRow.add(new JLabel("To:"));dateRow.add(to);
-        JButton load=new JButton("Search"),prev=new JButton("Previous"),next=new JButton("Next");searchRow.add(load);searchRow.add(prev);searchRow.add(next);searchRow.add(pageLabel);
-        Runnable fetch=()->{if(!sameSession()){dialog.dispose();return;}JsonObject b=new JsonObject();b.addProperty("locationId",historyLocation);b.addProperty("search",search.getText().trim());b.addProperty("from",from.getText().trim());b.addProperty("to",to.getText().trim());b.addProperty("offset",page[0]*200);load.setEnabled(false);prev.setEnabled(false);next.setEnabled(false);
-            UiTaskRunner.submit(dialog,"key-history",()->LanApiClient.loadStoreKeyHistory(b),h->{rows.setRowCount(0);for(var e:h.events())rows.addRow(new Object[]{time(e.createdAt(),historyZone),e.keyLabel(),e.eventType().equals("FORCED_RETURN")?"Returned by management":e.eventType(),e.holderName(),e.actorName(),e.method(),e.reason()});load.setEnabled(true);prev.setEnabled(page[0]>0);next.setEnabled(h.events().size()==200);pageLabel.setText("Page "+(page[0]+1));},e->{load.setEnabled(true);error(e);});};
-        load.addActionListener(e->{page[0]=0;fetch.run();});prev.addActionListener(e->{page[0]--;fetch.run();});next.addActionListener(e->{page[0]++;fetch.run();});
-        dialog.add(filters,BorderLayout.NORTH);dialog.add(new JScrollPane(historyTable));dialog.setVisible(true);fetch.run();
+        boolean fullHistory = can("STORE_KEYS_HISTORY");
+        boolean mayRead = fullHistory || can("STORE_KEYS_SELF");
+        String title = key == null ? "Key custody history" : "Key details and history";
+        JDialog dialog = new JDialog(this, title + " — " + storeName, false);
+        dialog.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        dialog.getRootPane().registerKeyboardAction(e -> dialog.dispose(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+
+        JPanel content = surface(new BorderLayout(0, 12));
+        content.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+        dialog.setContentPane(content);
+        JPanel top = surface(new BorderLayout(0, 10));
+        content.add(top, BorderLayout.NORTH);
+        if (key != null) {
+            JPanel summary = surface(new GridLayout(0, 1, 0, 5));
+            summary.add(label(keyLabel(key) + " · " + storeName, 22, Font.BOLD));
+            String since = time(key.checkedOutAt(), historyZone);
+            summary.add(label(statusText(key, isMine(key)) + (since.isBlank() ? "" : " since " + since)
+                    + (key.paired() ? " · NFC tag paired" : " · No NFC tag paired"), 16, Font.PLAIN));
+            top.add(summary, BorderLayout.NORTH);
+        }
+        if (!mayRead) {
+            content.add(label("Your role does not include key history.", 15, Font.PLAIN));
+            dialog.pack();
+            dialog.setLocationRelativeTo(this);
+            dialog.setVisible(true);
+            return;
+        }
+
+        DefaultTableModel rows = tableModel("Time", "Key", "Action", "Employee", "Recorded by", "Method", "Reason");
+        JTable events = new JTable(rows);
+        DeckersSwing.styleTable(events);
+        if (key != null) events.removeColumn(events.getColumn("Key"));
+        events.getColumn("Time").setPreferredWidth(155);
+        events.getColumn("Action").setPreferredWidth(180);
+        content.add(new JScrollPane(events), BorderLayout.CENTER);
+
+        JTextField search = new JTextField(16), from = new JTextField(10), to = new JTextField(10);
+        JButton load = actionButton("Search", true);
+        JButton prev = actionButton("Previous", false), next = actionButton("Next", false);
+        JLabel pageLabel = label("", 14, Font.PLAIN);
+        JPanel filters = surface(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        filters.add(label(fullHistory ? "History" : "My history", 16, Font.BOLD));
+        filters.add(search);
+        search.setToolTipText("Search by key, employee or action");
+        filters.add(new JLabel("From YYYY-MM-DD"));
+        filters.add(from);
+        filters.add(new JLabel("To"));
+        filters.add(to);
+        filters.add(load);
+        top.add(filters, BorderLayout.SOUTH);
+        JPanel paging = surface(new FlowLayout(FlowLayout.RIGHT));
+        paging.add(pageLabel);
+        paging.add(prev);
+        paging.add(next);
+        content.add(paging, BorderLayout.SOUTH);
+        dialog.getRootPane().setDefaultButton(load);
+
+        int[] page = {0};
+        Runnable fetch = () -> {
+            if (!sameSession()) { dialog.dispose(); return; }
+            JsonObject request = new JsonObject();
+            request.addProperty("locationId", historyLocation);
+            if (key != null) request.addProperty("keyId", key.keyId().toString());
+            request.addProperty("search", search.getText().trim());
+            request.addProperty("from", from.getText().trim());
+            request.addProperty("to", to.getText().trim());
+            request.addProperty("offset", page[0] * 200);
+            load.setEnabled(false);
+            prev.setEnabled(false);
+            next.setEnabled(false);
+            rows.setRowCount(0);
+            pageLabel.setText("Loading history…");
+            UiTaskRunner.submit(dialog, "key-history", () -> LanApiClient.loadStoreKeyHistory(request), history -> {
+                if (!sameSession()) { dialog.dispose(); return; }
+                load.setEnabled(true);
+                // Older store servers ignore keyId and return the entire store's history.
+                if (key != null && !key.keyId().equals(history.keyId())) {
+                    pageLabel.setText("Update the store server to view history for a single key.");
+                    return;
+                }
+                for (var event : history.events()) {
+                    rows.addRow(new Object[]{time(event.createdAt(), historyZone), event.keyLabel(),
+                            "FORCED_RETURN".equals(event.eventType()) ? "Returned by management" : event.eventType(),
+                            event.holderName(), event.actorName(), event.method(), event.reason()});
+                }
+                prev.setEnabled(page[0] > 0);
+                next.setEnabled(history.events().size() == 200);
+                pageLabel.setText(history.events().isEmpty() ? "No matching history" : "Page " + (page[0] + 1));
+            }, failure -> {
+                load.setEnabled(true);
+                pageLabel.setText("Could not load history");
+                error(failure);
+            });
+        };
+        load.addActionListener(e -> { page[0] = 0; fetch.run(); });
+        prev.addActionListener(e -> { page[0]--; fetch.run(); });
+        next.addActionListener(e -> { page[0]++; fetch.run(); });
+        dialog.setSize(Math.min(getWidth(), 1100), Math.min(getHeight(), 580));
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+        fetch.run();
     }
 }

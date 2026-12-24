@@ -89,7 +89,7 @@ $$('[data-go]').forEach(button=>button.onclick=()=>{
 $('#editorBack').onclick=()=>show(mode==='edit'||mode==='variants'?'search':'kind');
 $$('[data-kind]').forEach(b=>b.onclick=()=>openEditor(b.dataset.kind,null));$$('[data-searchkind]').forEach(b=>b.onclick=()=>{kind=b.dataset.searchkind;$('#searchForm').requestSubmit()});kind='product';
 $('#searchForm').onsubmit=async e=>{e.preventDefault();note('Searching…');const q=val(new FormData(e.target),'query');try{let items;if(mode==='variants'){customState=(await call('/custom/state')).state;items=(customState.items||[]).filter(item=>!item.archived).filter(item=>item.hasVariants&&JSON.stringify(item).toLowerCase().includes(q.toLowerCase()))}else if(kind==='product'){items=(await call('/products/search',{query:q})).products}else{customState=(await call('/custom/state')).state;items=[];(customState.items||[]).filter(item=>!item.archived).forEach(item=>{if(JSON.stringify(item).toLowerCase().includes(q.toLowerCase()))items.push(item);if(item.hasVariants){if(!document.body.classList.contains('edit-items'))items.push({_newVariant:true,itemId:item.itemId,name:`Add variant to ${item.name}`,parent:item});(item.variants||[]).filter(v=>JSON.stringify(v).toLowerCase().includes(q.toLowerCase())).forEach(v=>items.push({...v,_variant:true,parent:item}))}})}$('#results').innerHTML=items.map((x,i)=>`<button class="result" data-result="${i}">${esc(x._variant?`${x.parent.name} / ${x.name}`:x.name)}<small>${esc(mode==='variants'?`${(x.variants||[]).length} existing variants · Select item`:x._newVariant?'New variant':x.sku||x.barcode||x.productType||'')}</small></button>`).join('')||`<p>${mode==='variants'?'No matching custom items with variants enabled.':'No matching items.'}</p>`;$$('[data-result]').forEach(b=>b.onclick=()=>{const x=items[Number(b.dataset.result)];if(mode==='variants')openEditor('variant',{itemId:x.itemId,parent:x});else openEditor(x._variant||x._newVariant?'variant':kind,x._newVariant?{itemId:x.itemId,parent:x.parent}:x)});note('')}catch(x){note(x.message,true)}};
-function openEditor(k,item){kind=k;editing=item;imageRef=item?.imageUrl||'';imageFile=null;const editingExisting=k==='variant'?!!item?.variantId:!!item;$('#editorTitle').textContent=k==='variant'?`${item?.variantId?'Edit':'New'} Custom Variant`:`${item?'Edit':'New'} ${k==='product'?'Inventory Product':'Custom Item'}`;$('#fields').innerHTML=k==='product'?productFields(item):k==='variant'?variantFields(item):customFields(item)+heatingFields(item);wireHeatingFields();$('#save').textContent='Save item';$('#saveAndNew').classList.toggle('hidden',editingExisting);$('#saveAndPrint').classList.toggle('hidden',editingExisting);$('#useLastSaved').classList.toggle('hidden',editingExisting||k!=='product'||!lastSavedProductDetails());$('#generateBarcode').classList.remove('hidden');$('#photoLegend').innerHTML=`Product photo${k==='product'?' <span class="required-marker" aria-hidden="true">*</span>':''}`;renderPreview();show('editor')}
+function openEditor(k,item){kind=k;editing=item;imageRef=item?.imageUrl||'';imageFile=null;const editingExisting=k==='variant'?!!item?.variantId:!!item;$('#editorTitle').textContent=k==='variant'?`${item?.variantId?'Edit':'New'} Custom Variant`:`${item?'Edit':'New'} ${k==='product'?'Inventory Product':'Custom Item'}`;$('#fields').innerHTML=k==='product'?productFields(item):k==='variant'?variantFields(item):customFields(item)+heatingFields(item);wireHeatingFields();prepareItemForm();$('#save').textContent='Save item';$('#saveAndNew').classList.toggle('hidden',editingExisting);$('#saveAndPrint').classList.toggle('hidden',editingExisting);$('#useLastSaved').classList.toggle('hidden',editingExisting||k!=='product'||!lastSavedProductDetails());$('#generateBarcode').classList.remove('hidden');$('#photoLegend').innerHTML=`Product photo${k==='product'?' <span class="required-marker" aria-hidden="true">*</span>':''}`;renderPreview();show('editor')}
 const HEATING_PRESET_COUNT = 4;
 function heatingFields(item) {
  if (!item?.isSublimation) return '';
@@ -114,6 +114,116 @@ function heatingFields(item) {
    + select('heatingUnit'+index, 'Temperature unit', units, preset.temperatureUnit || 'C') + '</details>';
  });
  return '<fieldset><legend>Heating Settings</legend>' + presets.join('') + '</fieldset>';
+}
+function updateCustomRequirements(form) {
+ const fields=form.elements;
+ const area=fields.pricingType.value==='AREA';
+ const required={
+  categoryId:true,
+  fixedPrice:fields.hasVariants.value==='false'&&(area||fields.pricingType.value==='FIXED'),
+  maxWidth:area,maxLength:area,
+  templateWidth:!!fields.templateHeight.value,templateHeight:!!fields.templateWidth.value
+ };
+ for(const [name,needed] of Object.entries(required)){
+  const field=fields.namedItem(name);
+  field.required=needed;
+  const label=field.closest('label');
+  let marker=label.querySelector('.required-marker');
+  if(!marker){
+   const title=document.createElement('span');
+   title.append(label.firstChild);
+   marker=document.createElement('span');
+   marker.className='required-marker';
+   marker.setAttribute('aria-hidden','true');
+   marker.textContent=' *';
+   title.append(marker);
+   label.prepend(title);
+  }
+  marker.hidden=!needed;
+ }
+}
+function markItemError(field,message) {
+ const label=field.closest('label');
+ let error=label.querySelector('.item-field-error');
+ if(!message){
+  if(error){error.remove();field.removeAttribute('aria-invalid');field.removeAttribute('aria-describedby')}
+  return;
+ }
+ if(!error){
+  error=document.createElement('span');
+  error.className='item-field-error';
+  error.id='error-'+field.name;
+  label.append(error);
+  field.setAttribute('aria-invalid','true');
+  field.setAttribute('aria-describedby',error.id);
+ }
+ error.textContent=message;
+}
+function focusItemError(field){
+ const section=field.closest('details');
+ if(section)section.open=true;
+ field.focus({preventScroll:true});
+ field.closest('label').scrollIntoView({block:'center'});
+}
+function validateCustomItem(form,focus){
+ updateCustomRequirements(form);
+ const fields=form.elements;
+ const missing={
+  name:'Enter the item name.',categoryId:'Choose a department.',itemType:'Enter or select an item type.',
+  brand:'Enter or select a brand.',fixedPrice:'Enter the price for this item.',
+  maxWidth:'Enter the maximum width for area pricing.',maxLength:'Enter the maximum length for area pricing.',
+  templateWidth:'Enter the template width or clear the template height.',
+  templateHeight:'Enter the template height or clear the template width.'
+ };
+ let first=null;
+ for(const field of form.querySelectorAll('#fields input, #fields select, #fields textarea')){
+  if(!field.willValidate)continue;
+  const name=field.name;
+  let message='';
+  if(field.validity.badInput)message='Enter a number.';
+  else if(field.required&&!field.value.trim())message=missing[name]||'Complete this field.';
+  else if((name==='maxWidth'||name==='maxLength')&&field.required&&field.valueAsNumber<=0)
+   message='Area pricing requires a value greater than zero.';
+  else if((name==='templateWidth'||name==='templateHeight')&&field.valueAsNumber>10000)
+   message='Use a template dimension of 10,000 or less.';
+  else if(name==='templateUsesOrderArea'&&field.value==='true'&&fields.pricingType.value!=='AREA')
+   message='Choose No here or change Pricing type to AREA.';
+  else if(!field.validity.valid)message=field.validationMessage;
+  if(field.dataset.serverError&&!focus)continue;
+  delete field.dataset.serverError;
+  markItemError(field,message);
+  if(message&&!first)first=field;
+ }
+ if(first&&focus)focusItemError(first);
+ return !first;
+}
+function prepareItemForm(){
+ const form=$('#itemForm');
+ form.noValidate=kind==='custom';
+ delete form.dataset.showErrors;
+ if(kind==='custom')updateCustomRequirements(form);
+}
+function refreshCustomErrors(event){
+ const form=$('#itemForm');
+ if(kind!=='custom')return;
+ delete event.target.dataset.serverError;
+ if(form.dataset.showErrors)validateCustomItem(form,false);
+ else updateCustomRequirements(form);
+}
+$('#fields').addEventListener('input',refreshCustomErrors);
+$('#fields').addEventListener('change',refreshCustomErrors);
+function showItemSaveError(error){
+ const field=kind==='custom'&&error.code==='CUSTOM_ITEM_NAME_EXISTS'?'name':
+  kind==='custom'&&error.code==='BARCODE_EXISTS'?'barcode':null;
+ if(field){
+  const input=$('#itemForm').elements.namedItem(field);
+  input.dataset.serverError='true';
+  markItemError(input,error.message);
+  focusItemError(input);
+ }else{
+  note(error.message,true);
+  $('#message').scrollIntoView({block:'center'});
+ }
 }
 function wireHeatingFields() {
  $$('[data-heating-preset]').forEach(section => {
@@ -174,7 +284,13 @@ $('#barcodeCamera').onchange=async e=>{const file=e.target.files[0];if(!file||!s
 function base64(bytes){let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(binary)}
 async function jpegBytes(file,max=1200,quality=.78){const url=URL.createObjectURL(file),img=new Image();await new Promise((ok,no)=>{img.onload=ok;img.onerror=no;img.src=url});const scale=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',quality));return new Uint8Array(await blob.arrayBuffer())}
 async function upload(f){if(!imageFile)return imageRef;$('#uploadProgress').classList.remove('hidden');const bytes=await jpegBytes(imageFile),parent=editing?.parent||editing||{};const category=kind==='variant'?'CUSTOM_VARIANT':kind==='custom'?'CUSTOM_ITEM':'PRODUCT',d=await call('/images/upload',{category,bytesBase64:base64(bytes),productName:kind==='variant'?(parent.name||''):val(f,'name'),brand:kind==='variant'?(val(f,'brand')||parent.brand||''):val(f,kind==='product'?'brandName':'brand'),type:kind==='variant'?(parent.itemType||''):val(f,kind==='product'?'itemTypeName':'itemType'),size:kind==='product'?val(f,'size'):'',variant:kind==='variant'?val(f,'name'):''},true);imageRef=d.reference;imageFile=null;$('#uploadProgress').classList.add('hidden');return d.reference}
-$('#itemForm').onsubmit=async e=>{e.preventDefault();const saveAndNew=e.submitter?.id==='saveAndNew',saveAndPrint=e.submitter?.id==='saveAndPrint',buttons=$$('#itemForm .save-actions button');buttons.forEach(b=>b.disabled=true);note(saveAndPrint?'Saving item and preparing price tag…':'Saving item…');const f=new FormData(e.target);let saved=null;try{const heating=kind==='custom'&&editing?.isSublimation?readHeatingPresets(f):null;const photo=await upload(f);if(kind==='product'&&!photo)throw new Error('A product photo is required.');const key=crypto.randomUUID();if(kind==='product'){const body={productId:editing?.productId??null,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),flavor:val(f,'flavor'),sku:val(f,'sku'),barcode:val(f,'barcode'),description:val(f,'description'),costPrice:num(f,'costPrice'),price:num(f,'price'),productType:val(f,'productType'),categoryId:Number(val(f,'categoryId')),vendorId:lookupId(bootstrap?.vendors,val(f,'vendorName'),'vendor'),imageUrl:photo,itemTypeName:val(f,'itemTypeName'),brandName:val(f,'brandName'),shelfName:val(f,'shelfName'),storageShelfName:val(f,'storageShelfName'),additionalBarcodes:lines(val(f,'additionalBarcodes')),quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),expectedQuantity:editing?.quantity??null,adjustQuantity:!!editing&&can('MANUAL_ADJUSTMENT')};saved=await call('/products/save',body,true,key);rememberLastSavedProductDetails(f)}else if(kind==='variant'){const variant={variantId:editing?.variantId??null,itemId:editing.itemId,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),brand:val(f,'brand'),barcode:val(f,'barcode'),imageUrl:photo,fixedPrice:val(f,'fixedPrice')?num(f,'fixedPrice'):null,quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),active:val(f,'active')==='true',extraBarcodes:lines(val(f,'extraBarcodes'))};saved=await call('/custom/save',{action:'SAVE_VARIANT',variant},true,key)}else{const item={itemId:editing?.itemId??null,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),barcode:val(f,'barcode'),description:val(f,'description'),imageUrl:photo,productType:val(f,'productType'),pricingType:val(f,'pricingType'),fixedPrice:val(f,'fixedPrice')?num(f,'fixedPrice'):null,areaPriceUnit:val(f,'areaPriceUnit'),dimensionUnit:val(f,'dimensionUnit'),maxWidth:val(f,'maxWidth')?num(f,'maxWidth'):null,maxLength:val(f,'maxLength')?num(f,'maxLength'):null,hasVariants:val(f,'hasVariants')==='true',quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),active:editing?.active??true,sellInPos:val(f,'sellInPos')==='true',templateWidth:val(f,'templateWidth')?num(f,'templateWidth'):null,templateHeight:val(f,'templateHeight')?num(f,'templateHeight'):null,templateUnit:val(f,'templateUnit'),templateUsesOrderArea:val(f,'templateUsesOrderArea')==='true',categoryId:Number(val(f,'categoryId')),itemType:val(f,'itemType'),brand:val(f,'brand'),extraBarcodes:lines(val(f,'extraBarcodes'))};if(heating)item.heatingPresets=heating;saved=await call('/custom/save',{action:'SAVE_ITEM',item},true,key)}rememberSavedLookups(f);if(saveAndPrint){try{const itemId=kind==='product'?saved.productId:saved.recordId;const printed=await call('/price-tags/print',{itemType:kind,itemId},true);note(`Item saved successfully. ${printed.message}`)}catch(printError){note(`Item saved, but the price tag was not printed: ${printError.message}`,true)}show('home')}else{note('Item saved successfully.');if(saveAndNew){const next=kind==='variant'?{itemId:editing.itemId,parent:editing.parent}:null;openEditor(kind,next)}else show('home')}}catch(x){note(saved?`Item saved, but the next action failed: ${x.message}`:x.message,true)}finally{$('#uploadProgress').classList.add('hidden');buttons.forEach(b=>b.disabled=false)}};
+$('#itemForm').onsubmit=async e=>{e.preventDefault();
+ if(kind==='custom'){
+  note('');
+  e.target.dataset.showErrors='true';
+  if(!validateCustomItem(e.target,true))return;
+ }
+ const saveAndNew=e.submitter?.id==='saveAndNew',saveAndPrint=e.submitter?.id==='saveAndPrint',buttons=$$('#itemForm .save-actions button');buttons.forEach(b=>b.disabled=true);note(saveAndPrint?'Saving item and preparing price tag…':'Saving item…');const f=new FormData(e.target);let saved=null;try{const heating=kind==='custom'&&editing?.isSublimation?readHeatingPresets(f):null;const photo=await upload(f);if(kind==='product'&&!photo)throw new Error('A product photo is required.');const key=crypto.randomUUID();if(kind==='product'){const body={productId:editing?.productId??null,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),flavor:val(f,'flavor'),sku:val(f,'sku'),barcode:val(f,'barcode'),description:val(f,'description'),costPrice:num(f,'costPrice'),price:num(f,'price'),productType:val(f,'productType'),categoryId:Number(val(f,'categoryId')),vendorId:lookupId(bootstrap?.vendors,val(f,'vendorName'),'vendor'),imageUrl:photo,itemTypeName:val(f,'itemTypeName'),brandName:val(f,'brandName'),shelfName:val(f,'shelfName'),storageShelfName:val(f,'storageShelfName'),additionalBarcodes:lines(val(f,'additionalBarcodes')),quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),expectedQuantity:editing?.quantity??null,adjustQuantity:!!editing&&can('MANUAL_ADJUSTMENT')};saved=await call('/products/save',body,true,key);rememberLastSavedProductDetails(f)}else if(kind==='variant'){const variant={variantId:editing?.variantId??null,itemId:editing.itemId,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),brand:val(f,'brand'),barcode:val(f,'barcode'),imageUrl:photo,fixedPrice:val(f,'fixedPrice')?num(f,'fixedPrice'):null,quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),active:val(f,'active')==='true',extraBarcodes:lines(val(f,'extraBarcodes'))};saved=await call('/custom/save',{action:'SAVE_VARIANT',variant},true,key)}else{const item={itemId:editing?.itemId??null,name:val(f,'name'),size:val(f,'size'),color:val(f,'color'),barcode:val(f,'barcode'),description:val(f,'description'),imageUrl:photo,productType:val(f,'productType'),pricingType:val(f,'pricingType'),fixedPrice:val(f,'fixedPrice')?num(f,'fixedPrice'):null,areaPriceUnit:val(f,'areaPriceUnit'),dimensionUnit:val(f,'dimensionUnit'),maxWidth:val(f,'maxWidth')?num(f,'maxWidth'):null,maxLength:val(f,'maxLength')?num(f,'maxLength'):null,hasVariants:val(f,'hasVariants')==='true',quantity:num(f,'quantity'),reorderLevel:num(f,'reorderLevel'),active:editing?.active??true,sellInPos:val(f,'sellInPos')==='true',templateWidth:val(f,'templateWidth')?num(f,'templateWidth'):null,templateHeight:val(f,'templateHeight')?num(f,'templateHeight'):null,templateUnit:val(f,'templateUnit'),templateUsesOrderArea:val(f,'templateUsesOrderArea')==='true',categoryId:Number(val(f,'categoryId')),itemType:val(f,'itemType'),brand:val(f,'brand'),extraBarcodes:lines(val(f,'extraBarcodes'))};if(heating)item.heatingPresets=heating;saved=await call('/custom/save',{action:'SAVE_ITEM',item},true,key)}rememberSavedLookups(f);if(saveAndPrint){try{const itemId=kind==='product'?saved.productId:saved.recordId;const printed=await call('/price-tags/print',{itemType:kind,itemId},true);note(`Item saved successfully. ${printed.message}`)}catch(printError){note(`Item saved, but the price tag was not printed: ${printError.message}`,true)}show('home')}else{note('Item saved successfully.');if(saveAndNew){const next=kind==='variant'?{itemId:editing.itemId,parent:editing.parent}:null;openEditor(kind,next)}else show('home')}}catch(x){if(saved)note(`Item saved, but the next action failed: ${x.message}`,true);else showItemSaveError(x)}finally{$('#uploadProgress').classList.add('hidden');buttons.forEach(b=>b.disabled=false)}};
 if(window.smartstockMobileReady)window.smartstockMobileReady();show('activation');document.addEventListener('DOMContentLoaded',boot,{once:true});
 
 function newItemEntry(){const query=new URLSearchParams(location.search);if(query.get('new')!=='1')return;query.delete('new');history.replaceState(null,'',location.pathname+(query.toString()?'?'+query:''));const choice=document.querySelector('[data-go="new"]');if(choice&&!choice.classList.contains('hidden'))choice.click()}

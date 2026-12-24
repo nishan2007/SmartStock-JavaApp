@@ -1,0 +1,3 @@
+SmartStock 1.1.227
+
+Shared SKUs require explicit selection. Regular products and custom items are identified in the chooser. Cross-store inventory excludes archived products and checks that archive decisions match the current product status.

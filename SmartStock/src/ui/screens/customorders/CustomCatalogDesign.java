@@ -389,6 +389,17 @@ final class CustomCatalogDesign {
 
         void markSaved() { baseline = snapshot.get(); }
 
+        boolean onlyChanged(Class<?> fieldType) {
+            List<?> current = snapshot.get();
+            boolean changed = false;
+            for (int i = 0; i < current.size(); i++) {
+                if (Objects.equals(current.get(i), baseline.get(i))) continue;
+                if (!fieldType.isInstance(current.get(i))) return false;
+                changed = true;
+            }
+            return changed;
+        }
+
         void receiveSavedChanges(Runnable update) {
             List<?> before = snapshot.get();
             update.run();

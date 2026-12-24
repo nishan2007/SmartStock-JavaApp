@@ -6,7 +6,20 @@ The native Swing board combines active custom orders and sales tasks from the
 authenticated store LAN API. New/received jobs appear in New orders; assigned,
 in-progress, and completed jobs awaiting pricing appear in In progress. Ready
 jobs with final pricing appear in Ready. Delivered, collected, and cancelled
-jobs are excluded by the server.
+jobs are excluded by the server. A final-priced custom order also leaves the
+queue once all items have been delivered or fully returned, at least one item
+was delivered, and the balance is paid or charged to the customer's account.
+The charge stays on the account until paid. Having a credit account alone
+doesn't clear an unpaid order from Ready.
+
+In **Custom Orders**, select **Delivered** or search for the order number to
+find these orders. The status shows **Delivered** and the balance still shows
+what the customer owes on account.
+
+In **Customer Accounts**, the document status stays **Delivered** while the
+payment status changes from **Unpaid** to **Partial** to **Paid**. Each payment
+applied to the order reduces the amount owed. A fully paid order stays in
+transaction history and leaves the list of open balances.
 
 Search matches job number, customer, phone, staff, and instructions. Work type,
 assigned staff, My work, and deadline filters combine. Deadlines use the store

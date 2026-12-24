@@ -10,6 +10,61 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StudioPublicationTemplateStoreTest {
  @TempDir Path root;
+ @Test void sharedSublimationStreamsLargeArtworkAndEnforcesTenGiBLimit() throws Exception {
+  var store = new StudioPublicationTemplateStore(root, new Cloud(), "SUBLIMATION");
+  var p = PublicationTemplates.clean(new Publication());
+  p.sublimationBleed = 2.0;
+  Path artwork = root.resolve("artwork");
+  try (var file = new java.io.RandomAccessFile(artwork.toFile(), "rw")) {
+   file.setLength(PublicationFiles.MAX_BYTES);
+   file.seek(PublicationFiles.MAX_BYTES);
+   file.write(42);
+  }
+  p.assetFiles.put("artwork", artwork);
+  assertThrows(java.io.IOException.class, () -> PublicationFiles.archive(p));
+  String id = UUID.randomUUID().toString();
+  Path source = root.resolve("large.sspub");
+  PublicationLargeFiles.write(source, p);
+  assertTrue(Files.size(source) > PublicationFiles.MAX_BYTES);
+  var start = request("BEGIN");
+  start.addProperty("id", id);
+  start.addProperty("name", p.title);
+  start.addProperty("expected", "");
+  start.addProperty("size", Files.size(source));
+  String upload = (String)((Map<?,?>)store.execute(1,7,start)).get("uploadId");
+  try (var input = Files.newInputStream(source)) {
+   for (long offset=0; offset<Files.size(source); offset+=524288) {
+    var chunk = request("CHUNK");
+    chunk.addProperty("uploadId", upload);
+    chunk.addProperty("offset", offset);
+    chunk.addProperty("bytes", Base64.getEncoder().encodeToString(input.readNBytes(524288)));
+    store.execute(1,7,chunk);
+   }
+  }
+  var finish = request("FINISH");
+  finish.addProperty("uploadId",upload);
+  var row = (JsonObject)store.execute(1,7,finish);
+  Path saved = root.resolve("store-1/"+row.get("sha256").getAsString()+".sspub");
+  assertEquals(-1, Files.mismatch(source, saved));
+  var reopened = PublicationLargeFiles.read(saved, root.resolve("cache"));
+  var read = request("READ");
+  read.addProperty("id", id);
+  read.add("sha256", row.get("sha256"));
+  read.addProperty("offset", Files.size(saved)-1);
+  assertEquals(1, Base64.getDecoder().decode((String)((Map<?,?>)store.execute(1,7,read)).get("bytes")).length);
+  assertEquals(PublicationTemplates.fingerprint(p), PublicationTemplates.fingerprint(reopened));
+
+  var begin = request("BEGIN");
+  begin.addProperty("id", id);
+  begin.addProperty("name", p.title);
+  begin.addProperty("expected", "");
+  begin.addProperty("size", 10L*1024*1024*1024);
+  var documents = new StudioPublicationTemplateStore(root.resolve("documents"), new Cloud(), "DOCUMENTS");
+  assertThrows(IllegalArgumentException.class, () -> documents.execute(1, 7, begin));
+  assertDoesNotThrow(() -> store.execute(1, 7, begin));
+  begin.addProperty("size", 10L*1024*1024*1024 + 1);
+  assertThrows(IllegalArgumentException.class, () -> store.execute(1, 7, begin));
+ }
  @Test void billBooksRemainEditableAndSeparateFromCardsAndLabels()throws Exception{
   var cloud=new Cloud();var bills=new StudioPublicationTemplateStore(root.resolve("bills"),cloud,"BILL_BOOKS");
   Publication p=PublicationTemplates.clean(new Publication());p.title="Bill book";

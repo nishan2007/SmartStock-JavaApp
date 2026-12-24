@@ -61,7 +61,13 @@ public final class QuotationInvoiceViewService {
     private static <T>List<T> list(String action,JsonObject b,String field,java.lang.reflect.Type type)throws SQLException{try{return GSON.fromJson(LanApiClient.quotationRead(action,b).get(field),type);}catch(Exception e){throw sql(e);}}
     private static SQLException sql(Exception e){return e instanceof SQLException s?s:new SQLException(e.getMessage(),e);}
 
-    public record QuotationSummary(long quotationId,String quotationNumber,String customerName,String status,Date validUntil,BigDecimal totalAmount,BigDecimal usdExchangeRate){}
+    public record QuotationSummary(long quotationId,String quotationNumber,String customerName,String status,Date validUntil,BigDecimal totalAmount,BigDecimal usdExchangeRate,
+                                   String paymentStatus, String deliveryStatus) {
+        public String displayStatus() {
+            return "ACCEPTED".equals(status) && "PAID".equals(paymentStatus) && "DELIVERED".equals(deliveryStatus)
+                    ? "COMPLETED" : status;
+        }
+    }
     public record QuotationEditData(long quotationId,String quotationNumber,int customerId,String customerName,String status,Date validUntil,Date productionDueDate,String notes,List<QuotationEditLine>lines,BigDecimal usdExchangeRate){}
     public record QuotationEditLine(Integer productId,String itemName,String sku,int quantity,BigDecimal unitPrice,BigDecimal originalUnitPrice,BigDecimal discountPercent,String deliveryMethod,String notes,String priceOverrideReason,Integer priceOverrideByUserId,String priceOverrideByName,QuotationInvoiceService.CustomLineInput custom){}
     public record InvoiceSummary(long invoiceId,String invoiceNumber,String customerName,String status,String paymentStatus,BigDecimal balanceDue,String quotationNumber,BigDecimal usdExchangeRate){}

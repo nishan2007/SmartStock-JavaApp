@@ -109,10 +109,11 @@ public final class CustomOrderLabelPrinter {
 
     static byte[] formatEscPosReceiptLabels(CustomOrderSlipData data, int count) {
         parseLabelCount(String.valueOf(count));
-        BufferedImage label = scaleForReceipt(render(data), 384);
+        BufferedImage label = scaleForReceipt(render(data), ReceiptPaper.CONTENT_DOTS);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (int copy = 0; copy < count; copy++) {
-            out.writeBytes(new byte[]{0x1B, 0x40, 0x1B, 0x61, 0x01});
+            ReceiptPaper.initialize(out);
+            out.writeBytes(new byte[]{ 0x1B, 0x61, 0x01});
             appendRaster(out, label);
             out.writeBytes(new byte[]{0x0A, 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x00});
         }

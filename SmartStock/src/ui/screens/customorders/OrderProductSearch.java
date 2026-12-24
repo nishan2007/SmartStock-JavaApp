@@ -1,5 +1,7 @@
 package ui.screens.customorders;
 
+import ui.helpers.ScanChoice;
+
 import services.BarcodeNormalizer;
 import services.CustomOrderDataService.CustomItemOption;
 import services.CustomOrderDataService.ItemSearchOption;
@@ -24,7 +26,7 @@ final class OrderProductSearch extends JPanel {
             if(getText().isEmpty()){
                 g.setColor(DeckersPalette.muted());
                 var fm=g.getFontMetrics();
-                g.drawString("Search by name, SKU or barcode",getInsets().left+2,
+                g.drawString("Name, brand, color, size, SKU or barcode",getInsets().left+2,
                         (getHeight()-fm.getHeight())/2+fm.getAscent());
             }
         }
@@ -59,7 +61,7 @@ final class OrderProductSearch extends JPanel {
         caption.setIcon(OrdersIcons.icon("file",DeckersPalette.PURPLE,23));
         caption.setIconTextGap(10);
         caption.setLabelFor(query);
-        query.setToolTipText("Search by name, SKU or barcode");
+        query.setToolTipText("Name, brand, color, size, SKU or barcode");
         query.getAccessibleContext().setAccessibleName(query.getToolTipText());
         var top=new JPanel(new BorderLayout(16,0));top.setOpaque(false);
         top.add(caption,BorderLayout.WEST);top.add(query);
@@ -145,7 +147,12 @@ final class OrderProductSearch extends JPanel {
                     if(matches.size()==1)items.setSelectedIndex(0);
                     status.setText(matches.isEmpty()?"No custom item found. Check the code or try Inventory.":
                             matches.size()==1?"Press Enter to add this result.":"Select the matching products or sizes.");
-                    if(enter&&matches.size()==1)choose(matches,true);
+                    if(enter && !matches.isEmpty() && (services.BarcodeNormalizer.reusedLabel(term)
+                            || (matches.size()>1 && matches.stream().anyMatch(ItemSearchOption::exactCode)))) {
+                        var selected=ScanChoice.select(OrderProductSearch.this,term,matches,
+                                m->new ScanChoice.Row(m.label(),null,null,null,null,null,m.imageUrl()));
+                        if(selected!=null && request==generation) choose(List.of(selected),true);
+                    } else if(enter&&matches.size()==1)choose(matches,true);
                     else if(enter)query.selectAll();
                 }catch(InterruptedException|ExecutionException failure){
                     status.setText("Cannot search the store catalogue. Press Enter to retry.");
@@ -158,21 +165,12 @@ final class OrderProductSearch extends JPanel {
     static List<ItemSearchOption> matches(Collection<CustomItemOption> catalog,String term,List<ItemSearchOption> remote){
         var exact=remote.stream().filter(ItemSearchOption::exactCode).toList();
         if(!exact.isEmpty())return exact;
-        // Older servers do not mark exact matches. Retain local SKU matching and full name browsing.
+        // Preserve variant IDs and brand labels. A local parent must never replace a server match.
+        if(!remote.isEmpty())return remote;
         String key=BarcodeNormalizer.normalize(term);
-        var local=new ArrayList<ItemSearchOption>();
-        var sku=new ArrayList<ItemSearchOption>();
-        for(var item:catalog){
-            var option=new ItemSearchOption(item.customItemId(),null,item.toString());
-            if(!key.isEmpty()&&key.equals(BarcodeNormalizer.normalize(item.sku())))sku.add(option);
-            if(item.toString().toLowerCase(Locale.ROOT).contains(term.toLowerCase(Locale.ROOT)))local.add(option);
-        }
-        if(!sku.isEmpty())return sku;
-        if(local.isEmpty())return remote;
-        var parents=new HashSet<Long>();
-        local.forEach(i->parents.add(i.customItemId()));
-        for(var match:remote)if(!parents.contains(match.customItemId()))local.add(match);
-        return local;
+        if(key.isEmpty())return List.of();
+        return catalog.stream().filter(item->key.equals(BarcodeNormalizer.normalize(item.sku())))
+                .map(item->new ItemSearchOption(item.customItemId(),null,item.toString())).toList();
     }
 
     private void choose(List<ItemSearchOption> options,boolean scan){

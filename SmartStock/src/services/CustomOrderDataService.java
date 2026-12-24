@@ -69,7 +69,11 @@ public final class CustomOrderDataService {
         return call(() -> LanApiClient.searchCustomOrderItems(search));
     }
 
-    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode) {
+    public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode,
+                                   LanApiClient.CatalogProduct stock) {
+        public ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode) {
+            this(customItemId,customVariantId,label,imageUrl,exactCode,null);
+        }
         public ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl) {
             this(customItemId,customVariantId,label,imageUrl,false);
         }

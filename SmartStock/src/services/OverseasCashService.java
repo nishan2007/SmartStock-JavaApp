@@ -82,9 +82,24 @@ public final class OverseasCashService {
     static void prepareClose(Connection c,long id,JsonObject body)throws SQLException {
         var session=CashDrawerService.getSessionForUpdate(c,id);
         if(session==null||!session.isOpen())throw new SQLException("The draw is already closed or unavailable.");
-        DrawerCash state=drawer(c,id);if(!state.enabled())return;
+        DrawerCash state=drawer(c,id);
+        if(!state.enabled()){
+            if(body.has("overseasDenominationCounts"))throw new SQLException("Overseas cash is disabled for this draw.");
+            return;
+        }
         BigDecimal count;
         try{count=money(body.get("overseasCounted").getAsBigDecimal());}catch(Exception e){throw new SQLException("Count the separate overseas-order cash before closing.",e);}
+        if (body.has("overseasDenominationCounts")) {
+            var notes = CashDrawerCountHistoryService.requestOverseasCounts(body);
+            long total = 0;
+            for (int note : COUNT_DENOMINATIONS) {
+                Integer qty = notes.get(Integer.toString(note));
+                if (qty == null) throw new SQLException("Enter all overseas note quantities before closing.");
+                total += (long) note * qty;
+            }
+            if (BigDecimal.valueOf(total).compareTo(count) != 0)
+                throw new SQLException("The overseas note breakdown does not match the submitted total.");
+        }
         String reason=body.has("overseasReason")&&!body.get("overseasReason").isJsonNull()?body.get("overseasReason").getAsString().trim():"";
         if(reason.length()>2000||count.compareTo(state.expected())!=0&&reason.isBlank())throw new SQLException("A reason is required for the overseas cash shortage or overage (maximum 2000 characters).");
         try(var p=c.prepareStatement("UPDATE cash_drawer_sessions SET overseas_expected=?,overseas_counted=?,overseas_variance_reason=? WHERE cash_drawer_session_id=?")) {

@@ -729,6 +729,15 @@ public class AppMenuBar {
         inventoryMenu.add(photoStudioItem);
         inventoryMenu.add(imageCoverageItem);
         inventoryMenu.add(adReviewsItem);
+        if (atStore && canViewInventory) {
+            JMenuItem deckersTv = new JMenuItem("Deckers TV…");
+            deckersTv.addActionListener(e -> {
+                if (PermissionManager.requirePermission("VIEW_INVENTORY", parent, "Deckers TV")) {
+                    ui.screens.DeckersTv.open(parent);
+                }
+            });
+            inventoryMenu.add(deckersTv);
+        }
 
         employeeMenu.add(employeeMgmtItem);
         employeeMenu.add(timeClockItem);
@@ -737,7 +746,7 @@ public class AppMenuBar {
                 || PermissionManager.hasPermission("STORE_KEYS_HISTORY")) {
             JMenuItem storeKeysItem=new JMenuItem("Store Keys");
             storeKeysItem.setEnabled(atStore && !"StoreKeys".equals(screenKey));
-            storeKeysItem.addActionListener(e->{Integer location=managers.SessionManager.getCurrentLocationId();if(location!=null)new ui.screens.StoreKeysDialog(parent,location).setVisible(true);});
+            storeKeysItem.addActionListener(e -> NavigationManager.openStoreKeys(parent));
             employeeMenu.add(storeKeysItem);
         }
         employeeMenu.add(payrollDashboardItem);

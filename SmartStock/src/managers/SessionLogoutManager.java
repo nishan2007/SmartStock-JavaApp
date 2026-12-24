@@ -32,14 +32,14 @@ public final class SessionLogoutManager {
     }
 
     private static JFrame resolveScreen(JFrame preferred) {
-        if (preferred != null && preferred.isDisplayable()) return preferred;
+        if (preferred != null && preferred.isDisplayable() && !ui.screens.DeckersTv.owns(preferred)) return preferred;
         for (Window window : Window.getWindows()) {
-            if (window instanceof JFrame frame && frame.isActive() && frame.isDisplayable()) {
+            if (window instanceof JFrame frame && frame.isActive() && frame.isDisplayable() && !ui.screens.DeckersTv.owns(frame)) {
                 return frame;
             }
         }
         for (Window window : Window.getWindows()) {
-            if (window instanceof JFrame frame && frame.isVisible() && frame.isDisplayable()) {
+            if (window instanceof JFrame frame && frame.isVisible() && frame.isDisplayable() && !ui.screens.DeckersTv.owns(frame)) {
                 return frame;
             }
         }

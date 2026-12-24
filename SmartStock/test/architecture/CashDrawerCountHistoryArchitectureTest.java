@@ -31,8 +31,10 @@ class CashDrawerCountHistoryArchitectureTest {
         assertTrue(draw.contains("Draft saved"));
         assertTrue(sheet.contains("getClickCount()==2"));
         assertTrue(sheet.contains("loadCashDrawerHistory"));
-        assertTrue(sheet.contains("Legacy balance sheet: session match inferred"));
-        assertTrue(sheet.contains("Float breakdown:"));
-        assertTrue(sheet.contains("CIH to remove breakdown:"));
+        assertTrue(sheet.contains("DrawerHistoryView.show"));
+        String history=read("src/ui/screens/DrawerHistoryView.java");
+        assertTrue(history.contains("Legacy balance sheet: session match inferred"));
+        assertTrue(history.contains("Register cash"));
+        assertTrue(history.contains("Overseas order cash"));
     }
 }

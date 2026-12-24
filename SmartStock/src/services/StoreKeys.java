@@ -18,5 +18,5 @@ public final class StoreKeys {
     public record Stores(List<Store> stores) { }
     public record Event(UUID eventId, String keyLabel, String eventType, String actorName,
                         String holderName, String method, String reason, String createdAt) { }
-    public record History(List<Event> events) { }
+    public record History(List<Event> events, UUID keyId) { }
 }

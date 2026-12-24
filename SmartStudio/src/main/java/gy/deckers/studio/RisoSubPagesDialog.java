@@ -34,7 +34,11 @@ final class RisoSubPagesDialog extends JDialog {
     private BufferedImage canvasImage;
     private boolean updating,syncing,busy;
     private int revision;
-    private SwingWorker<Map<String,BufferedImage>,Void> previewWorker;
+    private record Preview(String id,BufferedImage image,String error){
+        Preview(String id,BufferedImage image){this(id,image,null);}
+    }
+    private SwingWorker<Void,Preview> previewWorker;
+    private String previewMessage;
     private final javax.swing.Timer refresh=new javax.swing.Timer(160,e->renderPreviews());
     private final List<JButton> buttons=new ArrayList<>();
     private final Deque<Publication> undo=new ArrayDeque<>(),redo=new ArrayDeque<>();
@@ -87,6 +91,7 @@ final class RisoSubPagesDialog extends JDialog {
     private void record(){if(canvas.gestureActive())return;LinkedRiso.prune(document);document.validate();if(!Publication.JSON.toJson(history).equals(Publication.JSON.toJson(document))||!history.assets.equals(document.assets)||!history.assetFiles.equals(document.assetFiles)){undo.addLast(history);while(undo.size()>30)undo.removeFirst();redo.clear();history=document.copy();}}
     private void history(boolean forward){finish();record();var from=forward?redo:undo;var to=forward?undo:redo;if(from.isEmpty())return;to.addLast(history);document=from.removeLast().copy();history=document.copy();rebuild();}
     private void rebuild(){
+        thumbnails.clear();
         LinkedRiso.prune(document);updating=true;try{
             views.clear();views.addElement(new View(LinkedRiso.MAIN,"Main design"));views.addElement(new View(LinkedRiso.UNASSIGNED,"Unassigned ("+LinkedRiso.visible(document,page,LinkedRiso.UNASSIGNED).size()+")"));
             for(var sub:document.pages.get(page).risoPages)views.addElement(new View(sub.id,sub.name+" ("+LinkedRiso.visible(document,page,sub.id).size()+")"));
@@ -104,16 +109,65 @@ final class RisoSubPagesDialog extends JDialog {
             public void move(int i,double x,double y){TableGeometry.move(document.pages.get(page),visible.get(i),x,y);}public void resize(int i,Rectangle2D b){TableGeometry.resize(document.pages.get(page),visible.get(i),b);}
             public void remove(int i){var e=visible.get(i);if(view.equals(LinkedRiso.MAIN))LinkedRiso.deleteSource(document,e);else if(!view.equals(LinkedRiso.UNASSIGNED))LinkedRiso.assign(document,page,List.of(e.id),LinkedRiso.UNASSIGNED);}
             public String text(int i){var e=visible.get(i);return e.type.equals("TEXT")?e.text:null;}public boolean setText(int i,String value){var e=visible.get(i);String old=e.text;e.text=value;try{document.validate();return true;}catch(Exception ex){e.text=old;return false;}}
-            public void paint(Graphics2D g,double scale){if(canvasImage!=null)g.drawImage(canvasImage,0,0,(int)Math.round(document.width*scale),(int)Math.round(document.height*scale),null);}
+            public void paint(Graphics2D g,double scale){
+                if(canvasImage!=null)g.drawImage(canvasImage,0,0,(int)Math.round(document.width*scale),(int)Math.round(document.height*scale),null);
+                else {g.setColor(DeckersPalette.PURPLE);g.drawString(previewMessage,8,20);}
+            }
         },row->{syncing=true;try{objects.clearSelection();for(int i:canvas.selectedIndices())if(i<objects.getRowCount())objects.addRowSelectionInterval(i,i);}finally{syncing=false;}},()->{LinkedRiso.prune(document);model.fireTableRowsUpdated(0,Math.max(0,visible.size()-1));queuePreviews();});
         help.setText(view.equals(LinkedRiso.MAIN)?"Main design • Move/edit objects here; every linked sub-page follows. Delete removes the original object.":"Linked view • Moving/editing an object also updates its original. Delete removes it from this sub-page.");canvasImage=null;queuePreviews();canvas.repaint();
     }
-    private void queuePreviews(){revision++;refresh.restart();}
+    private void queuePreviews(){
+        revision++;
+        if(previewWorker!=null)previewWorker.cancel(true);
+        previewMessage="Loading preview…";
+        refresh.restart();
+    }
     private void renderPreviews(){
-        if(previewWorker!=null)previewWorker.cancel(true);var snapshot=document.copy();int selectedPage=page,stamp=revision;String active=view;List<View> rows=Collections.list(views.elements());
+        var snapshot=document.copy();int selectedPage=page,stamp=revision;String active=view;List<View> rows=Collections.list(views.elements());
         previewWorker=new SwingWorker<>(){
-            protected Map<String,BufferedImage> doInBackground(){Map<String,BufferedImage> result=new HashMap<>();result.put("@canvas",LinkedRiso.preview(snapshot,selectedPage,active,900));for(var item:rows){if(isCancelled())break;result.put(item.id(),LinkedRiso.preview(snapshot,selectedPage,item.id(),220));}return result;}
-            protected void done(){if(stamp!=revision||!isDisplayable())return;try{var result=get();canvasImage=result.remove("@canvas");thumbnails.clear();thumbnails.putAll(result);canvas.repaint();list.repaint();}catch(java.util.concurrent.CancellationException ignored){}catch(Exception ex){status.setText("Could not preview sub-pages: "+ex.getMessage());}}
+            protected Void doInBackground(){
+                try{
+                    var image=LinkedRiso.preview(snapshot,selectedPage,active,900);
+                    publish(new Preview(null,image));
+                    publish(new Preview(active,PublicationPages.thumbnail(image,220)));
+                }catch(RuntimeException ex){
+                    if(isCancelled())return null;
+                    publish(new Preview(null,null,ex.getMessage()));
+                }
+                for(var item:rows){
+                    if(isCancelled())break;
+                    if(item.id().equals(active))continue;
+                    try{publish(new Preview(item.id(),LinkedRiso.preview(snapshot,selectedPage,item.id(),220)));}
+                    catch(RuntimeException ex){if(!isCancelled())publish(new Preview(item.id(),null));}
+                }
+                return null;
+            }
+            protected void process(List<Preview> results){
+                if(stamp!=revision||!isDisplayable())return;
+                for(var preview:results){
+                    if(preview.id()==null){
+                        canvasImage=preview.image();
+                        if(canvasImage==null){
+                            thumbnails.remove(active);
+                            previewMessage="Preview unavailable";
+                            status.setText("Could not preview page "+(selectedPage+1)+" — "+preview.error());
+                        }
+                        canvas.repaint();
+                    }else if(preview.image()!=null)thumbnails.put(preview.id(),preview.image());
+                    else {thumbnails.remove(preview.id());if(canvasImage!=null)status.setText("Some thumbnails could not be loaded.");}
+                }
+                list.repaint();
+            }
+            protected void done(){
+                if(stamp!=revision||!isDisplayable()||isCancelled())return;
+                try{get();}
+                catch(Exception ex){
+                    canvasImage=null;
+                    previewMessage="Preview unavailable";
+                    status.setText("Could not preview page "+(selectedPage+1)+" — "+(ex.getCause()==null?ex:ex.getCause()).getMessage());
+                    canvas.repaint();
+                }
+            }
         };previewWorker.execute();
     }
     private void installDragAndDrop(){

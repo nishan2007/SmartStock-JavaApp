@@ -507,6 +507,30 @@ public final class LanApiClient {
         return commands == null ? List.of() : List.of(commands);
     }
 
+    public record BadgeTapResult(boolean pinRequired, boolean pinConfigured, LoginResult session) {}
+
+    public static BadgeTapResult loginWithBadgeTap(String badgeId, int locationId) throws Exception {
+        JsonObject request = new JsonObject();
+        request.addProperty("badgeId", badgeId);
+        request.addProperty("locationId", locationId);
+        request.addProperty("loginIfAllowed", true);
+        JsonObject data = post("/v1/sessions/badge-status", request, true, false);
+        return finishBadgeTap(data, () -> saveSession(data),
+                () -> loginWithCredentials(badgeId, new char[0], locationId));
+    }
+
+    static BadgeTapResult finishBadgeTap(JsonObject data, java.util.concurrent.Callable<LoginResult> save,
+                                         java.util.concurrent.Callable<LoginResult> legacyLogin) throws Exception {
+        if (data.has("sessionToken")) return new BadgeTapResult(false, false, save.call());
+        if (!data.has("pinRequired") || !data.has("pinConfigured")) {
+            throw new IOException("The store server returned incomplete badge settings.");
+        }
+        boolean configured = data.get("pinConfigured").getAsBoolean();
+        if (data.get("pinRequired").getAsBoolean()) return new BadgeTapResult(true, configured, null);
+        // Older servers only return status and still require a separate login.
+        return new BadgeTapResult(false, configured, legacyLogin.call());
+    }
+
     public static BadgeStatus badgeStatus(String badgeId, int locationId) throws Exception {
         JsonObject request = new JsonObject();
         request.addProperty("badgeId", badgeId);
@@ -581,6 +605,143 @@ public final class LanApiClient {
         } finally {
             java.util.Arrays.fill(password, '\0');
         }
+    }
+
+    public static final String TV_MAIN = "Main screen";
+    public static final String TV_CATALOG = "catalog";
+    public record TvPlaylist(String id, String name, List<Integer> ids, long revision) {
+        @Override public String toString() { return name; }
+    }
+
+    public static List<TvPlaylist> tvPlaylists() throws Exception {
+        var data = post("/v1/tv/playlists", new JsonObject(), true, true);
+        return List.of(GSON.fromJson(data.get("playlists"), TvPlaylist[].class));
+    }
+
+    public static TvPlaylist saveTvPlaylist(TvPlaylist playlist) throws Exception {
+        return GSON.fromJson(post("/v1/tv/playlist", GSON.toJsonTree(playlist).getAsJsonObject(),
+                true, true), TvPlaylist.class);
+    }
+
+    public static void deleteTvPlaylist(TvPlaylist playlist) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("id", playlist.id());
+        body.addProperty("revision", playlist.revision());
+        post("/v1/tv/remove-playlist", body, true, true);
+    }
+
+    public static List<TvAd> tvCatalogPreview(String format) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("format", format);
+        return List.of(GSON.fromJson(post("/v1/tv/preview", body, true, true).get("ads"), TvAd[].class));
+    }
+
+    public record TvScreen(String id, String computer, String output, String label, List<Integer> ids,
+                           int seconds, boolean enabled, long revision, boolean online, boolean local, TvNow now,
+                           String playlistId, DeckersTvStyle style) {
+        public TvScreen {
+            if (style == null) style = DeckersTvStyle.DEFAULT;
+        }
+        public TvScreen(String id, String computer, String output, String label, List<Integer> ids,
+                        int seconds, boolean enabled, long revision, boolean online, boolean local, TvNow now,
+                        String playlistId) {
+            this(id, computer, output, label, ids, seconds, enabled, revision, online, local, now, playlistId, null);
+        }
+        public TvScreen(String id, String computer, String output, String label, List<Integer> ids,
+                        int seconds, boolean enabled, long revision, boolean online, boolean local, TvNow now) {
+            this(id, computer, output, label, ids, seconds, enabled, revision, online, local, now, null);
+        }
+        public boolean main() { return TV_MAIN.equals(output); }
+        @Override public String toString() {
+            return (local ? "This PC  ·  " : "") + computer + "  ·  " + output
+                    + (label.isBlank() ? "" : "  ·  " + label)
+                    + (online ? "  ·  Online" : "  ·  Offline") + (enabled ? "  ·  Enabled" : "  ·  Stopped");
+        }
+    }
+    public record TvSettings(String id, String label, List<Integer> ids, int seconds, boolean enabled,
+                             long revision, boolean mainConfirmed, String playlistId, long playlistRevision,
+                             DeckersTvStyle style) {
+        public TvSettings(String id, String label, List<Integer> ids, int seconds, boolean enabled,
+                          long revision, boolean mainConfirmed, String playlistId, long playlistRevision) {
+            this(id, label, ids, seconds, enabled, revision, mainConfirmed, playlistId, playlistRevision, null);
+        }
+        public TvSettings(String id, String label, List<Integer> ids, int seconds, boolean enabled,
+                          long revision, boolean mainConfirmed) {
+            this(id, label, ids, seconds, enabled, revision, mainConfirmed, null, 0);
+        }
+        public TvSettings(String id, String label, List<Integer> ids, int seconds, boolean enabled, long revision) {
+            this(id, label, ids, seconds, enabled, revision, false);
+        }
+    }
+    public record TvAd(int productId, String name, String size, String color, String flavor,
+                       BigDecimal price, String imageUrl, String artwork) {
+        public TvAd(int productId, String name, String size, String color, String flavor,
+                    BigDecimal price, String imageUrl) {
+            this(productId, name, size, color, flavor, price, imageUrl, null);
+        }
+    }
+    public enum TvState { PLAYING, IDLE, PAUSED, IDENTIFYING, WAITING }
+    public record TvReport(TvState state, long revision, TvAd ad, boolean photo, int cue, int width, int height) {
+        public TvReport(TvState state, long revision, TvAd ad, boolean photo) {
+            this(state, revision, ad, photo, 0, 0, 0);
+        }
+    }
+    public record TvNow(TvState state, long revision, TvAd ad, boolean photo, int position, int total,
+                        int cue, int width, int height) {
+        public TvNow(TvState state, long revision, TvAd ad, boolean photo, int position, int total) {
+            this(state, revision, ad, photo, position, total, 0, 0, 0);
+        }
+        public double aspect() { return width > 0 && height > 0 ? width / (double)height : 16.0 / 9; }
+    }
+
+    public static List<TvScreen> tvScreens() throws Exception {
+        JsonObject data = post("/v1/tv/screens", new JsonObject(), true, true);
+        return List.of(GSON.fromJson(data.get("screens"), TvScreen[].class));
+    }
+
+    public static void saveTv(TvSettings settings) throws Exception {
+        post("/v1/tv/configure", GSON.toJsonTree(settings).getAsJsonObject(), true, true);
+    }
+
+    public static void assignTvPlaylist(List<TvSettings> assignments) throws Exception {
+        var body = new JsonObject();
+        body.add("assignments", GSON.toJsonTree(assignments));
+        post("/v1/tv/configure", body, true, true);
+    }
+
+    public record TvPlayback(int seconds, List<TvAd> ads, long revision, boolean enabled, DeckersTvStyle style) {
+        public TvPlayback {
+            ads = List.copyOf(ads);
+            if (!ads.isEmpty()) enabled = true; // Also read older servers which only return ads.
+            if (style == null) style = DeckersTvStyle.DEFAULT;
+        }
+        public TvPlayback(int seconds, List<TvAd> ads, long revision) { this(seconds, ads, revision, !ads.isEmpty(), null); }
+        public TvPlayback(int seconds, List<TvAd> ads) { this(seconds, ads, 0); }
+        String contentTag() { return LanSecurity.sha256(GSON.toJson(this)); }
+    }
+
+    public static TvPlayback tvPlayback(String output, TvReport report, String format) throws Exception {
+        return tvPlayback(output, report, format, null);
+    }
+
+    public static TvPlayback tvPlayback(String output, TvReport report, String format, TvPlayback previous) throws Exception {
+        JsonObject request = new JsonObject();
+        request.addProperty("output", output);
+        request.add("report", GSON.toJsonTree(report));
+        request.addProperty("format", format);
+        if (previous != null && previous.ads().size() >= 10) request.addProperty("known", previous.contentTag());
+        JsonObject data = post("/v1/tv/play", request, true, false);
+        if (previous != null && data.has("unchanged") && data.get("unchanged").getAsBoolean()) return previous;
+        return GSON.fromJson(data, TvPlayback.class);
+    }
+
+    public static byte[] tvImage(String output, String reference, String format) throws Exception {
+        JsonObject request = new JsonObject();
+        request.addProperty("format", format);
+        request.addProperty("output", output);
+        request.addProperty("reference", reference);
+        return java.util.Base64.getDecoder().decode(post("/v1/tv/image", request, true, false)
+                .get("bytesBase64").getAsString());
     }
 
     public static List<CatalogProduct> searchCatalog(String query) throws Exception {
@@ -702,7 +863,11 @@ public final class LanApiClient {
     }
 
     public static List<LookupItem> searchReceivingItems(String query)throws Exception{
+        return searchReceivingItems(query,false);
+    }
+    public static List<LookupItem> searchReceivingItems(String query,boolean scan)throws Exception{
         JsonObject request=new JsonObject();request.addProperty("query",query==null?"":query);
+        request.addProperty("scan",scan);
         JsonObject data=post("/v1/inventory/receiving-search",request,true,true);
         LookupItem[]rows=GSON.fromJson(data.getAsJsonArray("items"),LookupItem[].class);
         return rows==null?List.of():List.of(rows);
@@ -1173,7 +1338,11 @@ public final class LanApiClient {
         return GSON.fromJson(post("/v1/customer-accounts/payments",request,true,true),CustomerPaymentResult.class);
     }
     public static List<CustomerOpenBalance> loadCustomerOpenBalances(int customerId)throws Exception{
+        return loadCustomerOpenBalances(customerId,false);
+    }
+    public static List<CustomerOpenBalance> loadCustomerOpenBalances(int customerId,boolean includeItems)throws Exception{
         JsonObject request=new JsonObject();request.addProperty("customerId",customerId);
+        if(includeItems)request.addProperty("includeItems",true);
         JsonObject data=post("/v1/customer-accounts/open-balances",request,true,true);
         CustomerOpenBalance[] rows=GSON.fromJson(data.getAsJsonArray("balances"),CustomerOpenBalance[].class);
         return rows==null?List.of():List.of(rows);
@@ -1213,7 +1382,11 @@ public final class LanApiClient {
         JsonObject r=new JsonObject();r.addProperty("sessionId",sessionId);r.addProperty("countedCash",count);r.addProperty("notes",notes);r.add("denominationCounts",GSON.toJsonTree(denominations));r.add("floatCounts",GSON.toJsonTree(floats));r.addProperty("floatTotal",floatTotal);r.addProperty("cashInHand",cashInHand);r.addProperty("complete",true);
         return GSON.fromJson(post("/v1/cash/drawer/close",r,true,true,Map.of("Idempotency-Key",key)),CashDrawerCloseResult.class);}
     public static CashDrawerCloseResult closeCashDrawer(long sessionId,BigDecimal count,String notes,Map<String,Integer>denominations,Map<String,Integer>floats,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal overseasCounted,String overseasReason,String key)throws Exception{
+        return closeCashDrawer(sessionId,count,notes,denominations,floats,floatTotal,cashInHand,overseasCounted,overseasReason,null,key);
+    }
+    public static CashDrawerCloseResult closeCashDrawer(long sessionId,BigDecimal count,String notes,Map<String,Integer>denominations,Map<String,Integer>floats,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal overseasCounted,String overseasReason,Map<String,Integer> overseasNotes,String key)throws Exception{
         JsonObject r=new JsonObject();r.addProperty("sessionId",sessionId);r.addProperty("countedCash",count);r.addProperty("notes",notes);r.add("denominationCounts",GSON.toJsonTree(denominations));r.add("floatCounts",GSON.toJsonTree(floats));r.addProperty("floatTotal",floatTotal);r.addProperty("cashInHand",cashInHand);r.addProperty("complete",true);r.addProperty("overseasCounted",overseasCounted);r.addProperty("overseasReason",overseasReason);
+        if (overseasNotes != null) r.add("overseasDenominationCounts", GSON.toJsonTree(overseasNotes));
         return GSON.fromJson(post("/v1/cash/drawer/close",r,true,true,Map.of("Idempotency-Key",key)),CashDrawerCloseResult.class);}
     public static List<CashDrawerSession> loadRecentCashDrawers()throws Exception{JsonObject d=post("/v1/cash/drawer/recent",new JsonObject(),true,true);
         CashDrawerSession[] rows=GSON.fromJson(d.getAsJsonArray("sessions"),CashDrawerSession[].class);return rows==null?List.of():List.of(rows);}
@@ -1419,6 +1592,16 @@ public final class LanApiClient {
         var rows=GSON.fromJson(post("/v1/custom-orders/dashboard",body,true,true).get("delivered"),LanOrdersDashboardService.DeliveredRow[].class);
         return rows==null?List.of():List.of(rows);
     }
+    public static OrdersManagementReport loadOrdersManagement(java.time.LocalDate start, java.time.LocalDate end) throws Exception {
+        JsonObject body=new JsonObject();
+        body.addProperty("view","MANAGEMENT");
+        body.addProperty("start",start.toString());
+        body.addProperty("end",end.toString());
+        var report=post("/v1/custom-orders/dashboard",body,true,true).get("report");
+        if (report==null) throw new java.io.IOException("Update the store server to use the management dashboard.");
+        return GSON.fromJson(report,OrdersManagementReport.class);
+    }
+
     public static LanOrdersDashboardService.Dashboard loadCustomOrderDashboard()throws Exception{return GSON.fromJson(post("/v1/custom-orders/dashboard",new JsonObject(),true,true).get("dashboard"),LanOrdersDashboardService.Dashboard.class);}
     public static void assignCustomOrderProduction(long orderId,Integer employeeId,String status,String productionStatus,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("orderId",orderId);if(employeeId!=null)r.addProperty("employeeId",employeeId);r.addProperty("status",status);if(productionStatus!=null)r.addProperty("productionStatus",productionStatus);post("/v1/custom-orders/assign",r,true,true,Map.of("Idempotency-Key",key));}
     public static void assignCustomOrder(long orderId,Integer employeeId,String status,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("orderId",orderId);if(employeeId!=null)r.addProperty("employeeId",employeeId);r.addProperty("status",status);post("/v1/custom-orders/assign",r,true,true,Map.of("Idempotency-Key",key));}
@@ -1452,6 +1635,26 @@ public final class LanApiClient {
     }
 
     public static void correctTimeClockSession(long clockId,TimeClockAutoCloseService.Correction correction,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("clockId",clockId);r.add("correction",GSON.toJsonTree(correction));post("/v1/time-clock/correct",r,true,true,Map.of("Idempotency-Key",key));}
+    public static ShiftGreetings.Card shiftGreeting(int location, ShiftGreetings.Punch punch) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("locationId", location);
+        body.addProperty("action", "CURRENT");
+        body.addProperty("punch", punch.name());
+        return GSON.fromJson(post(ShiftGreetings.PATH, body, true, true).get("card"), ShiftGreetings.Card.class);
+    }
+
+    public static ShiftGreetings.Schedule greetingSchedule(int location, ShiftGreetings.Schedule update) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("locationId", location);
+        body.addProperty("action", update == null ? "LIST" : "SAVE");
+        if (update != null) {
+            body.add("schedule", GSON.toJsonTree(update));
+            if (GSON.toJson(body).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1_800_000)
+                throw new IllegalArgumentException("Reduce the number of custom backgrounds.");
+        }
+        return GSON.fromJson(post(ShiftGreetings.PATH, body, true, true).get("schedule"), ShiftGreetings.Schedule.class);
+    }
+
     public static managers.TimeClockManager.TimeClockDashboard loadTimeClockDashboard()throws Exception{return GSON.fromJson(post("/v1/time-clock/dashboard",new JsonObject(),true,true).get("dashboard"),managers.TimeClockManager.TimeClockDashboard.class);}
     public static TimeClockPunchState loadTimeClockPunchState()throws Exception{return GSON.fromJson(post("/v1/time-clock/punch-state",new JsonObject(),true,true),TimeClockPunchState.class);}
     public static void timeClockPunch(String action,String approvalToken,String approvalReason,String key)throws Exception{JsonObject r=new JsonObject();r.addProperty("action",action);if(approvalToken!=null)r.addProperty("approvalToken",approvalToken);if(approvalReason!=null)r.addProperty("approvalReason",approvalReason);post("/v1/time-clock/punch",r,true,true,Map.of("Idempotency-Key",key));}
@@ -1939,6 +2142,16 @@ public final class LanApiClient {
             this(revision, surfaces, photos, null);
         }
     }
+    public static void saveStudioSublimationSize(int location, SublimationTemplate before, SublimationTemplate sized) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("locationId", location);
+        body.add("expected", GSON.toJsonTree(before));
+        body.addProperty("templateWidth", sized.width());
+        body.addProperty("templateHeight", sized.height());
+        body.addProperty("templateUnit", sized.unit());
+        post(StudioSublimationCatalog.SIZE_PATH, body, true, true);
+    }
+
     public static SublimationSetup studioSublimationSetup(int location, SublimationTemplate template, SublimationSetup update) throws Exception {
         JsonObject body = new JsonObject();
         body.addProperty("locationId", location);
@@ -2146,7 +2359,10 @@ public final class LanApiClient {
         URI endpoint = baseUri();
         JsonObject payload = remoteOverridePayload(path, body);
         HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint.resolve(path))
-                .timeout(postTimeout(path, imageUpload))
+                // FINISH validates the ZIP64 artwork and queues the recovery envelope on disk.
+                .timeout("/v1/studio/templates".equals(path) && body.has("action")
+                        && "FINISH".equals(body.get("action").getAsString())
+                        ? Duration.ofMinutes(30) : postTimeout(path, imageUpload))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload), StandardCharsets.UTF_8));
@@ -2175,6 +2391,7 @@ public final class LanApiClient {
         } catch (Exception ex) {
             PerformanceDiagnostics.record("lan", path, started, false, -1);
             if (isConnectionFailure(ex)) {
+                if (path.equals("/v1/tv/play") || path.equals("/v1/tv/image")) throw ex;
                 ConnectionProbe probe = confirmServerReachable(
                         attempt -> probeServerReachable(endpoint, client, attempt));
                 PerformanceDiagnostics.recordLanConnectionFailure(path, started, ex, probe.failureType());
@@ -2470,10 +2687,12 @@ public final class LanApiClient {
     }
 
     private static void saveEmployeeSession(String session, boolean persistent) throws Exception {
+        long started = System.nanoTime();
         if (persistent) SecureCredentialStore.write(API_SESSION_SECRET, session);
         else SecureCredentialStore.delete(API_SESSION_SECRET);
         cachedEmployeeSession = session;
         SessionDataCache.clear();
+        PerformanceDiagnostics.recordAlways("login", "local-session", started, true, -1);
     }
 
     private static HttpClient clientForTrustManager(X509TrustManager trustManager) throws Exception {
@@ -2712,7 +2931,10 @@ public final class LanApiClient {
     }
     public record ReceiveInventoryResult(String receiveId,int lineCount) { }
     public record TransferLocation(int locationId,String name) { }
-    public record TransferProduct(int productId,String sku,String name,int availableQuantity,String color,String flavor,String size,String description) {
+    public record TransferProduct(int productId,String sku,String name,int availableQuantity,String color,String flavor,String size,String description,TransferCustom custom,String imageUrl,BigDecimal price) {
+        public TransferProduct(int id,String sku,String name,int available,String color,String flavor,String size,String description,TransferCustom custom,String imageUrl){this(id,sku,name,available,color,flavor,size,description,custom,imageUrl,null);}
+        public TransferProduct(int id,String sku,String name,int available,String color,String flavor,String size,String description,TransferCustom custom){this(id,sku,name,available,color,flavor,size,description,custom,"");}
+        public TransferProduct(int id,String sku,String name,int available,String color,String flavor,String size,String description){this(id,sku,name,available,color,flavor,size,description,null);}
         public TransferProduct(int productId,String sku,String name,int availableQuantity){this(productId,sku,name,availableQuantity,"","","","");}
         public String details(){
             java.util.List<String> parts=new java.util.ArrayList<>();
@@ -2729,11 +2951,20 @@ public final class LanApiClient {
                                    int itemCount,int unitCount,String status,int destinationLocationId) {
         public OutgoingTransfer(long id,String store,long created,String sender,String note,int items,int units,String status){this(id,store,created,sender,note,items,units,status,0);}
     }
-    public record TransferDetailItem(int productId,String sku,String name,int quantity,Integer availableQuantity) {
+    public record TransferDetailItem(int productId,String sku,String name,int quantity,Integer availableQuantity,TransferCustom custom) {
+        public TransferDetailItem(int id,String sku,String name,int quantity,Integer available){this(id,sku,name,quantity,available,null);}
         public TransferDetailItem(int id,String sku,String name,int quantity){this(id,sku,name,quantity,null);}
     }
     public record CreateTransferRequest(int destinationLocationId,String note,List<TransferLine>lines) { }
-    public record TransferLine(int productId,int quantity) { }
+    public record TransferCustom(long itemId,Long variantId) { }
+    public record TransferLine(int productId,int quantity,TransferCustom custom) {
+        public TransferLine(int productId,int quantity){this(productId,quantity,null);}
+        public Object key(){return custom==null?productId:custom;}
+        public boolean validIdentity(){
+            return custom==null ? productId>0 : productId==0 && custom.itemId()>0
+                    && (custom.variantId()==null || custom.variantId()>0);
+        }
+    }
     public record CreateTransferResult(long transferId,int lineCount) { }
     public record ReceiveTransferResult(long transferId,String receiveId,int lineCount) { }
     public record DepartmentListResult(List<DepartmentRecord> departments,boolean vatEditable) { }
@@ -2827,8 +3058,21 @@ public final class LanApiClient {
         public CustomerAccountAdjustmentRequest(int customerId,BigDecimal amount,String action,String paymentMethod,String paymentReference,List<CustomerPaymentAllocationRequest> allocations){this(customerId,amount,action,paymentMethod,paymentReference,allocations,null);}
     }
     public record CustomerPaymentAllocationRequest(String documentType,Long documentId,BigDecimal amount) { }
+    public record StatementItem(String name,int quantity,BigDecimal amount,int returnedQty,BigDecimal refunded) { }
     public record CustomerOpenBalance(String documentType,Long documentId,String documentNumber,long createdAtEpochMillis,
-                                      BigDecimal total,BigDecimal paid,BigDecimal balanceDue) { }
+                                      BigDecimal total,BigDecimal paid,BigDecimal balanceDue,boolean delivered,List<StatementItem> items) {
+        public CustomerOpenBalance {
+            items=items==null?List.of():List.copyOf(items);
+        }
+        public CustomerOpenBalance(String documentType,Long documentId,String documentNumber,long createdAtEpochMillis,
+                                   BigDecimal total,BigDecimal paid,BigDecimal balanceDue,boolean delivered) {
+            this(documentType,documentId,documentNumber,createdAtEpochMillis,total,paid,balanceDue,delivered,List.of());
+        }
+        public CustomerOpenBalance(String documentType,Long documentId,String documentNumber,long createdAtEpochMillis,
+                                   BigDecimal total,BigDecimal paid,BigDecimal balanceDue) {
+            this(documentType,documentId,documentNumber,createdAtEpochMillis,total,paid,balanceDue,false);
+        }
+    }
     public record CustomerAccountAdjustmentResult(long transactionId,String paymentId,BigDecimal balanceAfter) { }
     public record CustomerTransactionResult(List<CustomerTransactionRecord> transactions,int count,
                                             BigDecimal totalCharges,BigDecimal totalPayments) { }
@@ -2876,9 +3120,11 @@ public final class LanApiClient {
         JsonObject body=new JsonObject();body.addProperty("date",date);body.addProperty("sessionId",sessionId);
         return GSON.fromJson(post("/v1/cash/drawer/reprint",body,true,true),CashDrawerReprint.class);
     }
-    public record DrawerDraftRequest(long sessionId,int expectedRevision,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,boolean complete,String reason) { }
-    public record DrawerCountDraft(long sessionId,int revisionNo,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal expectedCash,boolean complete,String reason,String changedByName,String deviceName,String createdAt) { }
-    public record DrawerCountEvent(int revision,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal expectedCash,boolean complete,String reason,String changedByName,String deviceName,String createdAt) { }
+    public record DrawerDraftRequest(long sessionId,int expectedRevision,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,boolean complete,String reason,Map<String,Integer> overseasDenominationCounts) { }
+    public record DrawerCountDraft(long sessionId,int revisionNo,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal expectedCash,boolean complete,String reason,String changedByName,String deviceName,String createdAt,Map<String,Integer> overseasDenominationCounts) { }
+    public record DrawerCountEvent(int revision,String eventType,Map<String,Integer>denominationCounts,Map<String,Integer>floatCounts,BigDecimal countedCash,BigDecimal floatTotal,BigDecimal cashInHand,BigDecimal expectedCash,boolean complete,String reason,String changedByName,String deviceName,String createdAt,
+                                   Map<String,Integer> overseasDenominationCounts, BigDecimal overseasExpected,
+                                   BigDecimal overseasCounted, String overseasReason) { }
     public record CashDrawerAdminState(List<CashDrawerService.StoreOption>stores,List<CashDrawerService.DeviceOption>devices,
                                        List<CashDrawer>drawers,List<CashDrawerAssignment>assignments,BigDecimal changeBasketTarget) { }
     public record CashDrawerSaveRequest(Long drawerId,int locationId,String drawerName,String description,BigDecimal startingCashAmount,

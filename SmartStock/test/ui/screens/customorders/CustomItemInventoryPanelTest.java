@@ -9,6 +9,58 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CustomItemInventoryPanelTest {
+    @Test void printTypesAreInheritedAndIndependentOfTheWebsiteGroup() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var state = LanJson.create().fromJson("""
+                {"items":[{"itemId":1,"name":"Polo","active":true,"isShirt":true,"hasVariants":true,
+                    "shirtDesignerConfig":{"fabric":"NORMAL"},"variants":[{"variantId":11,"itemId":1,"name":"M","active":true}]},
+                    {"itemId":2,"name":"Cup","active":true,"variants":[]}],
+                 "printTypes":{"1":["HTV","EMBROIDERY"],"2":["SUBLIMATION"]},"materials":[],"presets":[],"placements":[]}
+                """, State.class);
+            var panel = new CustomItemInventoryPanel(null, () -> {}, (a,b) -> {}, id -> {});
+            panel.setState(state);
+            panel.methods.setSelectedItem("Embroidery");
+            assertEquals(1, panel.table.getRowCount());
+            toggle(panel);
+            var model = panel.table.getModel();
+            assertTrue(model.isCellEditable(0,25));
+            assertFalse(model.isCellEditable(1,25));
+            var next = new PrintTypePicker.Selection(java.util.Set.of(
+                    services.CustomPrintType.LASER,services.CustomPrintType.TRANSFER_PAPER));
+            model.setValueAt(next,0,25);
+            assertEquals(next,model.getValueAt(1,25));
+            var staged = panel.staged("I:1");
+            assertEquals(next.types(),services.CustomPrintType.read(staged));
+            assertTrue(staged.get("isShirt").getAsBoolean());
+            assertEquals("NORMAL",staged.getAsJsonObject("shirtDesignerConfig").get("fabric").getAsString());
+            assertEquals("Shirts",model.getValueAt(0,15));
+            assertTrue(model.isCellEditable(0,18));
+            panel.methods.setSelectedItem("Laser Engraving");
+            assertEquals(2,panel.table.getRowCount());
+            panel.methods.setSelectedItem("Embroidery");
+            assertEquals(0,panel.table.getRowCount());
+        });
+    }
+
+    @Test void stationeryIncludesCardsAndBillBooksWhileCardsRemainSelectable() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var state = LanJson.create().fromJson("""
+                {"customCategories":[{"id":"s","name":"Business Stationery"}],"items":[
+                  {"itemId":1,"name":"Cards","isBusinessCards":true,"active":true,"variants":[]},
+                  {"itemId":2,"name":"Bill book","customCategoryId":"s","active":true,"variants":[]},
+                  {"itemId":3,"name":"Mug","active":true,"variants":[]}
+                ],"materials":[],"presets":[],"placements":[]}
+                """, State.class);
+            var panel = new CustomItemInventoryPanel(null, () -> {}, (action, input) -> {}, id -> {});
+            panel.setState(state);
+            panel.categories.setSelectedItem("Business Stationery");
+            assertEquals(2, panel.table.getRowCount());
+            panel.categories.setSelectedItem("Business Cards");
+            assertEquals(1, panel.table.getRowCount());
+            assertEquals("Cards", panel.table.getModel().getValueAt(0, 0));
+        });
+    }
+
     @Test void classificationFiltersUseTheParentTypeAndCategoryAndTheEffectiveVariantBrand() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             var state = LanJson.create().fromJson("""
@@ -32,6 +84,27 @@ class CustomItemInventoryPanelTest {
             panel.brands.setSelectedItem("Gildan");
             assertEquals(2, panel.table.getRowCount());
             assertEquals("    Inherited brand", panel.table.getModel().getValueAt(1, 0));
+        });
+    }
+
+    @Test void typingColorAndBrandNarrowsCollaredShirtsToMatchingVariants() throws Exception {
+        SwingUtilities.invokeAndWait(()->{
+            var state=LanJson.create().fromJson("""
+                {"items":[{"itemId":1,"name":"Collared shirt","color":"Red","brand":"Gildan","active":true,"hasVariants":true,"variants":[
+                  {"variantId":11,"itemId":1,"name":"Small","size":"S","active":true},
+                  {"variantId":12,"itemId":1,"name":"Large","size":"L","color":"White","brand":"Russell","active":true}
+                ]}],"materials":[],"presets":[],"placements":[]}
+                """,State.class);
+            var panel=new CustomItemInventoryPanel(null,()->{},(a,b)->{},id->{});panel.setState(state);
+            for(String query:java.util.List.of("re","red","red gil","gil red shirt")){
+                panel.search.setText(query);
+                assertEquals(2,panel.table.getRowCount(),query);
+                assertEquals("Red",panel.table.getModel().getValueAt(0,2));
+                assertEquals("    Small",panel.table.getModel().getValueAt(1,0));
+            }
+            panel.search.setText("white gil");assertEquals(0,panel.table.getRowCount());
+            panel.search.setText("russ wh");assertEquals(2,panel.table.getRowCount());
+            assertEquals("    Large",panel.table.getModel().getValueAt(1,0));
         });
     }
 
@@ -59,7 +132,7 @@ class CustomItemInventoryPanelTest {
                 {"items":[{"itemId":1,"name":"Item","active":true,"isShirt":true,"variants":[]}],"materials":[],"presets":[],"placements":[]}
                 """,State.class);
             var panel=new CustomItemInventoryPanel(null,()->{},(a,b)->{},id->{});panel.setState(state);
-            var model=panel.table.getModel();assertEquals("Category",model.getColumnName(15));assertEquals(25,model.getColumnCount());
+            var model=panel.table.getModel();assertEquals("Website group",model.getColumnName(15));assertEquals("Print types",model.getColumnName(25));assertEquals(26,model.getColumnCount());
             assertTrue(model.isCellEditable(0,18));model.setValueAt(services.CustomItemCategory.LASER,0,15);
             assertFalse(panel.staged("I:1").get("isShirt").getAsBoolean());assertTrue(panel.staged("I:1").get("isLaser").getAsBoolean());assertFalse(model.isCellEditable(0,18));
             model.setValueAt(services.CustomItemCategory.BUSINESS_CARDS,0,15);

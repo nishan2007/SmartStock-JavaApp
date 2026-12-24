@@ -11,7 +11,29 @@ Employees can set, edit or remove their nickname. The endpoint accepts only a
 nickname, takes the employee ID from the authenticated session, and records an
 audit event. It accepts up to 100 characters and rejects control characters.
 No pay, banking, identity documents or other personnel fields are selected or
-included in the profile response. No new database schema is required.
+included in the profile response.
+
+## Social profiles
+
+Under Account → Social profiles, employees can add, edit or remove their own
+Instagram, Facebook, TikTok and LinkedIn profiles. Enter a username or a direct
+HTTPS profile URL. Saving an empty field removes that platform. Employee
+management can see all saved links, including profiles with tagging off.
+
+Tagging starts off for each new profile. Editing a handle or link preserves
+the checkbox unless the employee changes it. Only the signed-in employee can
+save this choice. The account/social endpoint uses the session identity and
+records an audit event without the handle. The local users.social_profiles
+column follows employee reference sync. Apply the employee social profiles
+migration when upgrading stores.
+
+The paired social tool requires a configured employee alias and platform for
+a tag lookup. Only use a fresh approvedProfile for the requested branch and
+platform. Facebook and LinkedIn links identify the profile to select in the
+platform's own composer. A pasted URL alone does not create a native tag.
+
+## Password
+
 
 Change password asks for the current password, new password, confirmation, and
 an authenticator code when MFA is enrolled. Online Auth verifies the current

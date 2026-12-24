@@ -29,6 +29,74 @@ class OrderCatalogPickerTest {
                 .map(JButton.class::cast).findFirst().orElseThrow();
     }
 
+    @Test void reopeningManualSetsRestoresNotesAndAllowsQuantityAndCardChanges() throws Exception {
+        SwingUtilities.invokeAndWait(()->{
+            var item=new CustomItemOption(null,"Manual mug","11 oz","Red",null,"SERVICE","FIXED",
+                    null,false,null,null,null,null,null);
+            var cart=new ArrayList<CustomOrders.CartLine>();
+            new Choice(item,null,2,BigDecimal.TEN,"Red logo").append(cart);
+            var edit=new OrderSetEdit(cart,List.of());
+            var picker=new OrderCatalogPicker(edit,false);
+            assertTrue(action(picker,"Save changes").isEnabled());
+            var notes=children(picker).filter(JTextArea.class::isInstance).map(JTextArea.class::cast).findFirst().orElseThrow();
+            assertEquals("Red logo",notes.getText());
+            notes.setText("Blue logo");
+            action(picker,"−").doClick();
+            action(picker,"Add another set").doClick();
+            assertEquals(2,edit.getRowCount());
+            assertEquals(2,edit.apply(cart,false).size());
+            assertEquals("Blue logo",edit.apply(cart,false).get(0).request().orderInstructions());
+            assertEquals("Red logo",cart.get(0).request().orderInstructions());
+            children(picker).filter(c->c instanceof JButton b&&"Remove".equals(b.getText()))
+                    .map(JButton.class::cast).skip(1).findFirst().orElseThrow().doClick();
+            assertEquals(1,edit.apply(cart,false).size());
+        });
+    }
+
+    @Test void bannerSetsRequireDimensionsAndBillByRollWidth()throws Exception{
+        SwingUtilities.invokeAndWait(()->{
+            var banner=new CustomItemOption(9L,"Banner",null,null,"B","SERVICE","AREA",
+                    null,false,BigDecimal.valueOf(100),"SQ_FT","IN",BigDecimal.valueOf(48),null);
+            var choices=new ArrayList<Choice>();
+            var model=new DefaultTableModel(0,6);
+            OrderItemPicker.addProduct(choices,model,banner,java.util.Collections.singletonList(null),null,false);
+            assertEquals(choices.get(0).price(),new OrderCartScan.Match(banner,null,null).choice().price());
+            var picker=new OrderCatalogPicker(choices,model,false);
+            picker.select(0);
+            var confirm=action(picker,"Add to order");
+            assertFalse(confirm.isEnabled());
+            var fields=children(picker).filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                    .filter(l->l.getLabelFor() instanceof JTextField && l.getText().endsWith("(IN)"))
+                    .map(l->(JTextField)l.getLabelFor()).toList();
+            fields.get(0).setText("36");
+            fields.get(1).setText("24");
+            assertFalse(confirm.isEnabled());
+            children(picker).filter(JComboBox.class::isInstance).map(JComboBox.class::cast)
+                    .filter(c->"Select orientation".equals(c.getSelectedItem())).findFirst().orElseThrow().setSelectedItem("Landscape");
+            assertTrue(confirm.isEnabled());
+            fields.get(0).setText("0");
+            assertFalse(confirm.isEnabled());
+            fields.get(0).setText("36");
+            action(picker,"Add another set").doClick();
+            model.setValueAt("12",1,7);
+            model.setValueAt("Portrait",1,8);
+            picker.select(0);
+            assertTrue(children(picker).anyMatch(c->c instanceof JLabel l&&"2 pieces    |    G$1,200".equals(l.getText())));
+            var result=OrderItemPicker.read(model,choices,false,false);
+            var lines=new ArrayList<CustomOrders.CartLine>();
+            result.forEach(c->c.append(lines));
+            var first=lines.get(0);
+            assertEquals(36,first.request().widthValue().intValueExact());
+            assertEquals(8,first.request().areaValue().intValueExact());
+            assertEquals(800,first.request().unitPrice().intValueExact());
+            assertTrue(OrderPieces.variation(first).label().contains("Landscape"));
+            var edited=OrderPieces.resizeDesign(first,result.get(1));
+            assertEquals(first.identity(),edited.identity());
+            assertEquals(400,edited.request().unitPrice().intValueExact());
+            assertEquals("Portrait",CustomOrders.designOrientation(edited.request().customizationDetails()));
+        });
+    }
+
     @Test void photosPreferActualVariantAndMatchAllBillbookLayouts()throws Exception{
         var variant=book(201,"5.5X8.5","variant.png");
         assertEquals("variant.png",OrderCatalogPicker.photoReference(new Choice(books,variant,1,null)));

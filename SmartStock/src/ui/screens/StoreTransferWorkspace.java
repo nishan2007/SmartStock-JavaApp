@@ -1,5 +1,9 @@
 package ui.screens;
 
+import ui.helpers.ScanChoice;
+
+import ui.helpers.TableImageHoverPreview;
+
 import services.LanApiClient;
 import ui.design.DeckersPalette;
 import ui.helpers.UiDebouncer;
@@ -43,7 +47,7 @@ final class StoreTransferWorkspace extends JPanel {
     record Destination(int id,String name){@Override public String toString(){return name;}}
     private Handler handler;
     final JPanel brandHeader;
-    final TransferDeskVisuals.SearchField queueSearch=new SearchField("Search transfer #, store or note…"),productSearch=new SearchField("Search by product name or SKU…");
+    final TransferDeskVisuals.SearchField queueSearch=new SearchField("Search transfer #, store or note…"),productSearch=new SearchField("Search products or custom items…");
     final DefaultListModel<Transfer> queueModel=new DefaultListModel<>();
     final JList<Transfer> queue=new JList<>(queueModel){@Override public Color getBackground(){return DeckersPalette.surface();}@Override protected void paintComponent(Graphics graphics){super.paintComponent(graphics);if(getModel().getSize()==0){graphics.setColor(DeckersPalette.muted());graphics.setFont(font(Font.PLAIN,14));graphics.drawString(queueSearch.getText().isBlank()?"No transfers in this queue.":"No matching transfers.",14,32);}}};
     final JButton create=button("New transfer","plus",false),incoming=button("Incoming (0)",null,false),outgoing=button("Outgoing (0)",null,true);
@@ -64,7 +68,7 @@ final class StoreTransferWorkspace extends JPanel {
     final JLabel localStatus=label("Connecting to local server…",Font.PLAIN,13,DeckersPalette::muted),syncStatus=label("Store sync status not checked",Font.PLAIN,13,DeckersPalette::muted),message=new JLabel(""){ {setFont(font(Font.PLAIN,14));putClientProperty("SmartStock.preserveForeground",true);setVisible(false);} @Override public Color getForeground(){return DeckersPalette.muted();} @Override public void setText(String text){super.setText(text);setVisible(text!=null&&!text.isBlank());if(getParent()!=null)getParent().revalidate();}};
     final DefaultTableModel items=new DefaultTableModel(new String[]{"Product ID","SKU","Item","Available at store","Transfer qty","Actions"},0){
         @Override public boolean isCellEditable(int r,int c){return editable()&&(c==4||c==5);}
-        @Override public Class<?> getColumnClass(int c){return c==0||c==4?Integer.class:Object.class;}
+        @Override public Class<?> getColumnClass(int c){return c==4?Integer.class:Object.class;}
     };
     final JTable table=new JTable(items){@Override public void doLayout(){int mode=getParent()!=null&&getParent().getWidth()<780?AUTO_RESIZE_OFF:AUTO_RESIZE_ALL_COLUMNS;if(getAutoResizeMode()!=mode)setAutoResizeMode(mode);super.doLayout();}@Override public Color getBackground(){return DeckersPalette.surface();}@Override public Color getForeground(){return DeckersPalette.text();}@Override public Color getGridColor(){return DeckersPalette.border();}};
     final DefaultListModel<LanApiClient.TransferProduct> productModel=new DefaultListModel<>();
@@ -117,7 +121,7 @@ final class StoreTransferWorkspace extends JPanel {
         listen(queueSearch,()->{if(!busy)renderQueue();});
         listen(productSearch,()->{searchPending=!productSearch.getText().isBlank();if(handler!=null)handler.dismissSearch();productModel.clear();productPopup.setVisible(false);});
         UiDebouncer.bind(productSearch,220,()->{if(searchPending&&handler!=null&&editable())handler.search(productSearch.getText().trim());});
-        productSearch.addActionListener(e->{if(editable()){if(products.getSelectedValue()!=null)addScannedProduct();else handler.submitSearch(productSearch.getText().trim());}});
+        productSearch.addActionListener(e->{if(editable()){searchPending=false;handler.submitSearch(productSearch.getText().trim());}});
         add.addActionListener(e->addProduct());
         destination.addActionListener(e->{if(!loading){dirty=true;updateSummary();}});
         listen(note,()->{if(!loading)dirty=true;});items.addTableModelListener(e->{if(!loading){dirty=true;updateSummary();}});
@@ -145,7 +149,11 @@ final class StoreTransferWorkspace extends JPanel {
         JPanel summary=new JPanel(new BorderLayout(14,8)){{setOpaque(false);setBorder(new EmptyBorder(20,20,14,18));}@Override protected void paintComponent(Graphics gr){gr.setColor(DeckersPalette.tileFill(DeckersPalette.ORANGE));gr.fillRect(0,0,getWidth(),getHeight());super.paintComponent(gr);}};
         stockHint.setEditable(false);stockHint.setFocusable(false);stockHint.setLineWrap(true);stockHint.setWrapStyleWord(true);stockHint.setOpaque(false);stockHint.setFont(font(Font.PLAIN,14));stockHint.setBorder(new EmptyBorder(0,0,0,0));summary.add(new JLabel(SalesTaskVisuals.icon("box",DeckersPalette.dark()?new Color(255,170,115):new Color(116,55,22),32)),BorderLayout.WEST);JPanel sumText=clear(new BorderLayout(0,8));sumText.add(totals,BorderLayout.NORTH);sumText.add(stockHint);summary.add(sumText);summary.setPreferredSize(new Dimension(0,114));summary.setMinimumSize(new Dimension(0,114));n.gridx=1;n.weightx=.36;n.insets=new Insets(0,0,0,0);lower.add(summary,n);editor.add(lower,BorderLayout.SOUTH);body.add(editor);
         products.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);products.setFixedCellHeight(78);products.setFixedCellWidth(540);products.setCellRenderer(new ProductRenderer());
-        JScrollPane matches=new JScrollPane(products);matches.setPreferredSize(new Dimension(540,162));productPopup.add(matches);JButton hide=button("Hide results","close",false);hide.addActionListener(e->dismissProducts());productPopup.add(hide,BorderLayout.NORTH);productPopup.setVisible(false);finder.add(productPopup,BorderLayout.SOUTH);
+        Runnable hidePreview=TableImageHoverPreview.install(products,
+                product->new TableImageHoverPreview.Picture(product.imageUrl(),product.name()));
+        JScrollPane matches=new JScrollPane(products);
+        matches.getViewport().addChangeListener(e->hidePreview.run());
+        matches.setPreferredSize(new Dimension(540,162));productPopup.add(matches);JButton hide=button("Hide results","close",false);hide.addActionListener(e->dismissProducts());productPopup.add(hide,BorderLayout.NORTH);productPopup.setVisible(false);finder.add(productPopup,BorderLayout.SOUTH);
         products.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE,0),"dismiss-results");products.getActionMap().put("dismiss-results",new AbstractAction(){public void actionPerformed(ActionEvent e){dismissProducts();productSearch.requestFocusInWindow();}});
         productSearch.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE,0),"dismiss-results");productSearch.getActionMap().put("dismiss-results",new AbstractAction(){public void actionPerformed(ActionEvent e){dismissProducts();}});
     }
@@ -182,14 +190,14 @@ final class StoreTransferWorkspace extends JPanel {
         if(!commitEditor())throw new IllegalArgumentException("Enter a valid whole transfer quantity.");
         if(note.getText().length()>1000)throw new IllegalArgumentException("The transfer note can contain up to 1,000 characters.");
         Destination target=(Destination)destination.getSelectedItem();List<TransferDraftStore.Line> lines=new ArrayList<>();
-        for(int i=0;i<items.getRowCount();i++)lines.add(new TransferDraftStore.Line(number(items.getValueAt(i,0)),Objects.toString(items.getValueAt(i,1),""),Objects.toString(items.getValueAt(i,2),""),number(items.getValueAt(i,4))));
+        for(int i=0;i<items.getRowCount();i++)lines.add(new TransferDraftStore.Line(transferLine(i).productId(),Objects.toString(items.getValueAt(i,1),""),Objects.toString(items.getValueAt(i,2),""),number(items.getValueAt(i,4)),transferLine(i).custom()));
         return new TransferDraftStore.Draft(id,target==null?0:target.id(),target==null?"":target.name(),note.getText(),List.copyOf(lines));
     }
     void savedDrafts(List<TransferDraftStore.Draft> drafts){savedDrafts.removeAllItems();for(var draft:drafts)savedDrafts.addItem(draft);updateState();}
     void restoreDraft(TransferDraftStore.Draft draft){
         newDraft();loading=true;destination.setSelectedIndex(-1);
         for(int i=0;i<destination.getItemCount();i++)if(destination.getItemAt(i).id()==draft.destinationId())destination.setSelectedIndex(i);
-        note.setText(draft.note());for(var line:draft.lines())items.addRow(new Object[]{line.productId(),line.sku(),line.name(),"Check when sent",line.quantity(),""});
+        note.setText(draft.note());for(var line:draft.lines())items.addRow(new Object[]{line.custom()==null?line.productId():line.custom(),line.sku(),line.name(),"Check when sent",line.quantity(),""});
         loading=false;dirty=false;title.setText("Saved transfer draft");mode.setText("Saved locally");updateSummary();updateState();
         message.setText("Draft reopened. Stock availability is checked by the server when sent.");
     }
@@ -218,24 +226,41 @@ final class StoreTransferWorkspace extends JPanel {
         Destination missing=new Destination(t.destinationId,t.store);destination.addItem(missing);destination.setSelectedItem(missing);
     }
     void detail(List<LanApiClient.TransferDetailItem> lines){
-        loading=true;items.setRowCount(0);for(var line:lines)items.addRow(new Object[]{line.productId(),line.sku(),line.name(),line.availableQuantity()==null?"—":line.availableQuantity(),line.quantity(),""});loading=false;detailReady=!lines.isEmpty();dirty=false;message.setText(lines.isEmpty()?"No transfer items found. Refresh to retry.":"");updateState();updateSummary();
+        loading=true;items.setRowCount(0);for(var line:lines)items.addRow(new Object[]{line.custom()==null?line.productId():line.custom(),line.sku(),line.name(),line.availableQuantity()==null?"—":line.availableQuantity(),line.quantity(),""});loading=false;detailReady=!lines.isEmpty();dirty=false;message.setText(lines.isEmpty()?"No transfer items found. Refresh to retry.":"");updateState();updateSummary();
     }
     void detailFailed(String text){detailReady=false;loading=true;items.setRowCount(0);loading=false;updateSummary();updateState();message.setText(text);}
     void products(List<LanApiClient.TransferProduct> matches){message.setText(matches.isEmpty()?"No matching inventory items.":"");productModel.clear();for(var p:matches)productModel.addElement(p);if(!matches.isEmpty())products.setSelectedIndex(0);showProducts();}
     private void dismissProducts(){searchPending=false;if(handler!=null)handler.dismissSearch();productPopup.setVisible(false);inventoryFinder.revalidate();body.revalidate();}
     private void showProducts(){boolean visible=editable()&&!productModel.isEmpty();productPopup.setPreferredSize(new Dimension(400,Math.min(286,products.getFixedCellHeight()*productModel.size()+46)));productPopup.setVisible(visible);productPopup.revalidate();body.revalidate();}
+    void chooseScan(String code,List<LanApiClient.TransferProduct> matches) {
+        products.clearSelection();
+        var picked=ScanChoice.select(this,code,matches,p->
+                new ScanChoice.Row((p.custom()==null?"Product · ":"Custom · ")+p.name(),p.color(),p.size(),p.sku(),p.price(),p.availableQuantity(),p.imageUrl()));
+        if(picked!=null && editable() && code.equals(productSearch.getText().trim())) {
+            products.setSelectedValue(picked,false);
+            if(products.getSelectedValue()==picked)addScannedProduct();
+        }
+    }
     void addScannedProduct(){
         int before=0;for(int i=0;i<items.getRowCount();i++)before+=number(items.getValueAt(i,4));
         addProduct();
         int after=0;for(int i=0;i<items.getRowCount();i++)after+=number(items.getValueAt(i,4));
         if(after>before){productSearch.setText("");productSearch.requestFocusInWindow();}
     }
+    LanApiClient.TransferLine transferLine(int row) {
+        Object key=items.getValueAt(row,0);
+        int quantity=number(items.getValueAt(row,4));
+        return key instanceof LanApiClient.TransferCustom custom
+                ? new LanApiClient.TransferLine(0,quantity,custom)
+                : new LanApiClient.TransferLine(number(key),quantity);
+    }
+
     void addProduct(){
         if(!editable())return;var p=products.getSelectedValue();if(p==null){message.setText("Search and select an inventory item first.");if(handler!=null)handler.search(productSearch.getText().trim());return;}
         if(!commitEditor())return;try{quantity.commitEdit();}catch(java.text.ParseException e){message.setText("Enter a whole quantity between 1 and 1,000,000.");return;}
         int qty=((Number)quantity.getValue()).intValue();if(qty<1||qty>1_000_000){message.setText("Enter a valid quantity.");return;}
-        for(int i=0;i<items.getRowCount();i++)if(number(items.getValueAt(i,0))==p.productId()){long next=(long)number(items.getValueAt(i,4))+qty;if(next>1_000_000){message.setText("Transfer quantity cannot exceed 1,000,000 per item.");return;}items.setValueAt((int)next,i,4);productSearch.setText("");dismissProducts();productSearch.requestFocusInWindow();return;}
-        if(items.getRowCount()>=300){message.setText("A transfer can contain up to 300 products.");return;}items.addRow(new Object[]{p.productId(),p.sku(),p.name(),p.availableQuantity(),qty,""});productSearch.setText("");dismissProducts();productSearch.requestFocusInWindow();
+        for(int i=0;i<items.getRowCount();i++)if(items.getValueAt(i,0).equals(p.custom()==null?p.productId():p.custom())){long next=(long)number(items.getValueAt(i,4))+qty;if(next>1_000_000){message.setText("Transfer quantity cannot exceed 1,000,000 per item.");return;}items.setValueAt((int)next,i,4);productSearch.setText("");dismissProducts();productSearch.requestFocusInWindow();return;}
+        if(items.getRowCount()>=300){message.setText("A transfer can contain up to 300 products.");return;}items.addRow(new Object[]{p.custom()==null?p.productId():p.custom(),p.sku(),p.name(),p.availableQuantity(),qty,""});productSearch.setText("");dismissProducts();productSearch.requestFocusInWindow();
     }
     void removeRow(int row){if(editable()&&row>=0&&row<items.getRowCount()){if(table.isEditing())table.getCellEditor().cancelCellEditing();items.removeRow(row);}}
     boolean commitEditor(){return !table.isEditing()||table.getCellEditor().stopCellEditing();}
@@ -246,7 +271,7 @@ final class StoreTransferWorkspace extends JPanel {
         if(id<=0)throw new IllegalArgumentException("Choose a destination store. Refresh if it is unavailable.");
         if(items.getRowCount()==0)throw new IllegalArgumentException("Add at least one item to transfer.");
         if(note.getText().trim().length()>1000)throw new IllegalArgumentException("The transfer note can contain up to 1,000 characters.");
-        List<LanApiClient.TransferLine> lines=new ArrayList<>();for(int i=0;i<items.getRowCount();i++){int qty=number(items.getValueAt(i,4));if(qty<1||qty>1_000_000)throw new IllegalArgumentException("Every transfer quantity must be between 1 and 1,000,000.");lines.add(new LanApiClient.TransferLine(number(items.getValueAt(i,0)),qty));}
+        List<LanApiClient.TransferLine> lines=new ArrayList<>();for(int i=0;i<items.getRowCount();i++){int qty=number(items.getValueAt(i,4));if(qty<1||qty>1_000_000)throw new IllegalArgumentException("Every transfer quantity must be between 1 and 1,000,000.");lines.add(transferLine(i));}
         return new LanApiClient.CreateTransferRequest(id,note.getText().trim(),List.copyOf(lines));
     }
     void busy(boolean value){busy=value;updateState();}

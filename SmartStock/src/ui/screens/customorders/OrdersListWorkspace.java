@@ -311,7 +311,7 @@ final class OrdersListWorkspace extends JPanel {
     if (mine.isSelected() && !isMine(r)) return false;
     if (unassigned.isSelected() && !assignee.isBlank()) return false;
     if (status.getSelectedIndex() > 1
-        && !CustomOrderListColumns.displayStatus(value(r, "Status"), value(r, "Production"))
+        && !CustomOrderListColumns.displayStatus(value(r, "Status"), value(r, "Production"), value(r, "Delivery"))
             .equals(status.getSelectedItem())) return false;
     if (staff.getSelectedIndex() > 0 && !assignee.equals(staff.getSelectedItem())) return false;
     if (production.getSelectedIndex() > 0
@@ -338,7 +338,7 @@ final class OrdersListWorkspace extends JPanel {
   private boolean inCurrentScope(int row) {
     if (status.getSelectedIndex() != 0) return true;
     if ("CANCELLED".equals(value(row,"Status"))) return false;
-    if (!"DELIVERED".equals(value(row,"Status"))) return true;
+    if (!"DELIVERED".equals(value(row,"Status")) && !"DELIVERED".equals(value(row,"Delivery"))) return true;
     String balance=value(row,"Balance");
     if ("Price pending".equals(value(row,"Total")) || balance.isBlank()) return true;
     try {

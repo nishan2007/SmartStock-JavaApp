@@ -55,7 +55,7 @@ public final class CustomOrderPricingService {
                 options.add(new AdditionOption(item.customItemId(),variant.variantId(),item.name(),variant.name(),variant.effectiveSize(),variant.effectiveColor(),item.pricingType(),"AREA".equals(item.pricingType())?item.areaPrice():variant.fixedPrice()==null?item.fixedPrice():variant.fixedPrice(),item.dimensionUnit(),item.areaPriceUnit(),item.maxWidth()));
             else options.add(new AdditionOption(item.customItemId(),null,item.name(),null,item.size(),item.color(),item.pricingType(),"AREA".equals(item.pricingType())?item.areaPrice():item.fixedPrice(),item.dimensionUnit(),item.areaPriceUnit(),item.maxWidth()));
         }
-        try(var p=c.prepareStatement("SELECT product_id,name,size,color,price FROM products WHERE is_active AND COALESCE(product_type,'INVENTORY')='INVENTORY' ORDER BY name");var r=p.executeQuery()){while(r.next())options.add(new AdditionOption(null,null,r.getString(2),null,r.getString(3),r.getString(4),"FIXED",r.getBigDecimal(5),null,null,null,r.getInt(1)));}
+        try(var p=c.prepareStatement("SELECT product_id,name,size,color,price FROM products WHERE is_active AND COALESCE(product_type,'INVENTORY') IN ('INVENTORY','SERVICE','NON_INVENTORY') ORDER BY name");var r=p.executeQuery()){while(r.next())options.add(new AdditionOption(null,null,r.getString(2),null,r.getString(3),r.getString(4),"FIXED",r.getBigDecimal(5),null,null,null,r.getInt(1)));}
         return options;
     }
 

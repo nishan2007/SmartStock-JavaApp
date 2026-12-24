@@ -13,6 +13,7 @@ final class StudioRibbonBands implements LayoutManager {
  private StudioRibbonBands(String tab){this.tab=tab;}
  static void install(JComponent panel,String tab){
   var layout=new StudioRibbonBands(tab);panel.setLayout(layout);
+  if(panel instanceof ImageFormattingToolbar image)image.styleLock();
   for(Component c:panel.getComponents())if(c instanceof JLabel l&&(l.getText().equals("Picture size")||l.getText().equals("Text")))panel.remove(l);
   for(Component c:panel.getComponents())if(c instanceof JButton b){String text=b.getText();if(b.getIcon()==null&&!text.equals("A−")&&!text.equals("A+")&&!text.contains("colour"))b.setIcon(StudioVisuals.icon(text,18));b.setIconTextGap(6);b.setForeground(StudioVisuals.PURPLE);b.setPreferredSize(null);Dimension d=b.getPreferredSize();b.setPreferredSize(new Dimension(d.width+4,40));}
   if(panel instanceof TextFormattingToolbar text){JToggleButton[] buttons={text.bold,text.italic,text.underline,text.strike};String[] names={"Bold","Italic","Underline","Strikethrough"};for(int i=0;i<buttons.length;i++){var b=buttons[i];b.setText("");b.setIcon(StudioVisuals.icon(names[i],18));b.setPreferredSize(new Dimension(40,40));b.setToolTipText(names[i]);b.getAccessibleContext().setAccessibleName(names[i]);}}
@@ -29,6 +30,7 @@ final class StudioRibbonBands implements LayoutManager {
   if(parent instanceof ImageFormattingToolbar t){if(c==t.angle||s.contains("90")||s.contains("180")||s.contains("rotation"))return "Rotation";if(c==t.transparency||s.contains("recolour")||s.contains("transparency")||s.contains("crop"))return "Appearance";return "Picture size";}
   if(parent instanceof TextFormattingToolbar t){if(c==t.fonts||c==t.styles)return "Font";if(c==t.size||s.startsWith("a"))return "Font size";if(c==t.bold||c==t.italic||c==t.underline||c==t.strike)return "Emphasis";if(c==t.outline||c==t.width||s.contains("outline"))return "Text outline";return "Colour";}
   if(tab.equals("Layout")){if(s.startsWith("paper"))return "Paper";if(s.contains("page layout"))return "Page layout";if(s.equals("layers")||s.equals("align…"))return "Selection";if(s.contains("template")||s.contains("page"))return "Pages & templates";return "Template size";}
+  if(s.startsWith("paper"))return "Paper";
   if(s.contains("left")||s.contains("right")||s.contains("top")||s.contains("bottom"))return "Margins";
   if(s.contains("gap")||s.contains("rotation"))return "Spacing";
   if(s.contains("copies")||s.equals("sheet"))return "Output";

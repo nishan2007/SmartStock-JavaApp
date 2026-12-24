@@ -32,6 +32,17 @@ final class SublimationPanel extends JPanel {
     private final BusinessCardsPanel editor = new BusinessCardsPanel(false, false, false, false, this::showPicker);
     private final TemplateRows rows = new TemplateRows();
     private final SublimationItemTemplates.Locator itemTemplates;
+    private final JLabel templateState = DeckersSwing.metaLabel("Shared template for this product");
+    private final Timer checkTemplate = new Timer(250, e -> checkSelectedTemplate());
+    private final boolean useSharedStatus;
+    private long templateRequest;
+    java.util.function.BiFunction<SublimationTemplate, Double, SublimationTemplate> sizePrompt =
+            (item, margin) -> SublimationSizeDialog.ask(this, item, margin, this.canEditSetup);
+    @FunctionalInterface
+    interface SizeWriter {
+        void save(int location, SublimationTemplate item, SublimationTemplate sized) throws Exception;
+    }
+    SizeWriter sizeWriter = LanApiClient::saveStudioSublimationSize;
     private final JTable templates = new JTable(rows);
     private final JComboBox<SurfaceChoice> surfaces = new JComboBox<>();
     private final JComboBox<VariantChoice> mockupVariants = new JComboBox<>();
@@ -77,9 +88,15 @@ final class SublimationPanel extends JPanel {
     private List<SublimationTemplateGroup> catalog = List.of();
     private SublimationSetup setup;
 
-    SublimationPanel() { this(null); }
+    private final java.util.concurrent.Callable<LanApiClient.SublimationCatalog> catalogSource;
 
-    SublimationPanel(SublimationItemTemplates.Locator itemTemplates) {
+    SublimationPanel() { this(null, LanApiClient::studioSublimationCatalog); }
+
+    SublimationPanel(SublimationItemTemplates.Locator itemTemplates,
+                     java.util.concurrent.Callable<LanApiClient.SublimationCatalog> catalogSource) {
+        this.catalogSource = catalogSource;
+        useSharedStatus = itemTemplates == null;
+        checkTemplate.setRepeats(false);
         this.itemTemplates = itemTemplates == null ? editor::sublimationDestination : itemTemplates;
         setLayout(cards);
         var picker = DeckersSwing.panel();
@@ -156,7 +173,7 @@ final class SublimationPanel extends JPanel {
         details.add(measurements);
         var actions = row();
         var sharedHeading = row();
-        sharedHeading.add(DeckersSwing.metaLabel("Shared template for this product"));
+        sharedHeading.add(templateState);
         details.add(sharedHeading);
         openTemplate.setToolTipText("Open this product’s latest shared template from the store.");
         create.setToolTipText("Add a page to this product’s shared template, or start its first page.");
@@ -281,7 +298,7 @@ final class SublimationPanel extends JPanel {
     }
 
     void open() {
-        if (!editor.hasSublimationTemplate() && online && !catalogLoaded && !loading) loadCatalog();
+        if (!editor.isVisible() && online && !loading && !savingSetup && !loadingSetup) loadCatalog();
     }
 
     boolean discard() { return editor.discard(); }
@@ -318,14 +335,71 @@ final class SublimationPanel extends JPanel {
 
     private void showCatalogPicker() {
         cards.show(this, "picker");
+        scheduleTemplateCheck();
         refresh();
         if (online && !catalogLoaded && !loading) loadCatalog();
+    }
+
+    private void scheduleTemplateCheck() {
+        templateRequest++;
+        checkTemplate.stop();
+        templateState.setText(selected() == null ? "Shared template for this product" : "Checking shared template…");
+        if (online && selected() != null) checkTemplate.restart();
+    }
+
+    private void checkSelectedTemplate() {
+        var product = selected();
+        if (!online || product == null) return;
+        long request = templateRequest;
+        int location = locationId;
+        new SwingWorker<Boolean, Void>() {
+            protected Boolean doInBackground() throws Exception {
+                return useSharedStatus ? editor.missingSublimationItem(product.itemId(), location)
+                        : itemTemplates.find(product.itemId(), location).missing();
+            }
+            protected void done() {
+                if (request != templateRequest) return;
+                try {
+                    templateState.setText(get() ? "No shared template yet" : "Shared template available");
+                } catch (Exception ex) {
+                    templateState.setText("Couldn’t check shared template");
+                }
+            }
+        }.execute();
+    }
+
+    private java.util.concurrent.Callable<Publication> firstPage(SublimationTemplate item, int location, double margin) {
+        var sized = sizePrompt.apply(item, margin);
+        if (sized == null) return null;
+        var sheet = SublimationSheet.from(sized, margin);
+        var design = sheet.document(sized);
+        boolean changed = !SublimationSheet.finishedSize(sized).equals(SublimationSheet.finishedSize(item));
+        long session = generation;
+        return () -> {
+            if (changed) {
+                sizeWriter.save(location, item, sized);
+                SwingUtilities.invokeLater(() -> {
+                    if (generation == session && locationId == location) {
+                        catalogLoaded = false;
+                        catalog = SublimationTemplateGroup.group(catalog.stream().flatMap(group -> group.variants().stream())
+                                .map(t -> t.itemId() == item.itemId() && Objects.equals(t.variantId(), item.variantId()) ? sized : t).toList());
+                        filterCatalog(true);
+                    }
+                });
+            }
+            return design;
+        };
     }
 
     private void openSelectedTemplate() {
         if (!openTemplate.isEnabled()) return;
         var template = selected();
-        editor.openSublimationItem(template, locationId, itemTemplates);
+        try { bleed.commitEdit(); }
+        catch (java.text.ParseException ex) { status.setText("Enter a valid bleed in millimetres."); return; }
+        double margin = ((Number) bleed.getValue()).doubleValue();
+        int location = locationId;
+        editor.openSublimationItem(template, location, itemTemplates, catalogSource, this::applyCatalog,
+                latest -> firstPage(latest, location, margin));
     }
 
     private void createTemplate() {
@@ -334,13 +408,20 @@ final class SublimationPanel extends JPanel {
             bleed.commitEdit();
             SublimationTemplate template = selected();
             SublimationSheet sheet = sheet();
-            if (sheet == null) {
+            if (sheet == null && SublimationSheet.finishedSize(template) != null) {
                 status.setText("The finished size and bleed exceed the supported sheet size.");
                 return;
             }
             var surface = surface();
-            Publication selection = surface == null ? sheet.document(template) : sheet.document(template, setup, surface);
-            editor.appendSublimationItem(template.itemId(), locationId, selection, itemTemplates);
+            Publication selection = sheet == null ? null : surface == null ? sheet.document(template) : sheet.document(template, setup, surface);
+            double margin = ((Number) bleed.getValue()).doubleValue();
+            int location = locationId;
+            editor.appendSublimationItem(template.itemId(), location, selection, itemTemplates, () -> {
+                if (surface == null) return firstPage(template, location, margin);
+                int answer = JOptionPane.showConfirmDialog(this, "Use the verified surface size of "
+                        + sizeInMillimetres(surface.widthMm(), surface.heightMm()) + "?", "New template", JOptionPane.OK_CANCEL_OPTION);
+                return answer == JOptionPane.OK_OPTION ? () -> selection : null;
+            });
         } catch (Exception ex) {
             status.setText(Objects.toString(ex.getMessage(), "Enter a valid bleed in millimetres."));
         }
@@ -382,7 +463,7 @@ final class SublimationPanel extends JPanel {
         long request = generation;
         new SwingWorker<LanApiClient.SublimationCatalog, Void>() {
             @Override protected LanApiClient.SublimationCatalog doInBackground() throws Exception {
-                return LanApiClient.studioSublimationCatalog();
+                return catalogSource.call();
             }
 
             @Override protected void done() {
@@ -460,8 +541,9 @@ final class SublimationPanel extends JPanel {
         loadingSetup = false;
         savingSetup = false;
         var template = selected();
+        scheduleTemplateCheck();
         status.setText(template == null ? term.isEmpty() ? "No active sublimation products loaded." : "No matching products."
-                : SublimationSheet.finishedSize(template) == null ? "Save the printable size in SmartStock." : "Ready to design");
+                : SublimationSheet.finishedSize(template) == null ? "No finished size in SmartStock." : "Ready to design");
         if (template != null && setupSupported) fetchSetup(template, null, request, null);
         else refresh();
     }
@@ -658,7 +740,8 @@ final class SublimationPanel extends JPanel {
         reload.setEnabled(available && !loadingSetup);
         search.setEnabled(available && !savingSetup);
         openTemplate.setEnabled(available && !savingSetup && selected != null);
-        create.setEnabled(available && !savingSetup && sheet != null && (surface == null || idle && verifiedSurface()));
+        create.setEnabled(available && !savingSetup && selected != null && (sheet != null || !hasSize)
+                && (surface == null || idle && verifiedSurface()));
         link.setVisible(editor.canLinkSublimation());
         link.setEnabled(idle && verifiedSurface());
         previewDesign.setVisible(editor.hasSublimationTemplate());
@@ -685,7 +768,7 @@ final class SublimationPanel extends JPanel {
         surfaceLabel.setVisible(hasSurfaces);
         surfaces.setVisible(hasSurfaces);
         surfaces.setEnabled(idle && hasSurfaces);
-        bleed.setEnabled(available && !savingSetup && (hasSize || surface != null));
+        bleed.setEnabled(available && !savingSetup && selected != null);
         productName.setText(selected == null ? "Choose a template" : selected.product());
         productName.setToolTipText(selected == null ? null : selected.product());
         variantName.setText(group == null ? " " : groupSummary(group));

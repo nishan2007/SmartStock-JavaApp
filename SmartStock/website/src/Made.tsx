@@ -2,16 +2,68 @@ import React,{useState} from 'react';
 import {ArrowRight,ArrowUpRight,Image as ImageIcon} from 'lucide-react';
 import {relatedProjects,alternativeMethods} from './projectDiscovery.mjs';
 import {projectShareLinks} from './projectShare.mjs';
+import customImage from './imagery/hero-custom.jpg';
+import {FeaturePhotos,type ShopPhotos} from './shopPhotos';
+import {StoreLink} from './StoreLink';
+import type {SearchGroup} from './search.mjs';
+import type {CustomServiceItem} from './ServiceItemDetail';
+import {StockLine} from './StockNotice';
+import {ServiceProductImage} from './ServiceProductImage';
+import {servicePriceLabel} from './servicePrice.mjs';
+import {serviceLabel} from './imagery';
 
 export type Project={id:string;title:string;summary:string;category:string;materials:string;productionMethod:string;serviceSlug?:string;customization:string;tags:string[];productIds?:number[];gallery?:{id:string;role:string;caption:string;position:number}[];startingPrice:number|null;cover:string;featured:boolean;updatedAt?:string};
 type ShopProduct={id:number;name:string;price:number;image:string;availability:string;canOrder:boolean};
-type Props={projects:Project[];storeId:number;onProject:(id:string)=>void;onCreate:(project:Project)=>void;onCustom:()=>void;money:(value:number)=>string;browseOnly?:boolean};
-export function Made({projects,storeId,onProject,onCreate,onCustom,money,browseOnly=false}:Props){
+type Props={
+  projects:Project[];storeId:number;onProject:(id:string)=>void;onCreate:(project:Project)=>void;
+  onCustom:()=>void;onServices:()=>void;money:(value:number)=>string;browseOnly?:boolean;photos?:ShopPhotos;
+  groups?:SearchGroup[];onItem?:(selection:{topic:string;item:CustomServiceItem})=>void;onShirt?:(id:number)=>void;
+};
+export function Made({projects,storeId,onProject,onCreate,onCustom,onServices,money,browseOnly=false,photos,groups=[],onItem,onShirt}:Props){
   const [category,setCategory]=useState('All');
   const categories=['All',...new Set(projects.map(p=>p.category).filter(Boolean))];
   const visible=projects.filter(p=>category==='All'||p.category===category);
-  return <section className="made-page"><div className="made-intro"><p className="home-overline">Our work, your next idea</p><h1>Made at<br/><em>Deckers.</em></h1><p>See what we’ve been making. Get inspired. Make it yours.</p></div>
-    {projects.length?<><div className="made-filters" aria-label="Project categories">{categories.map(c=><button key={c} aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div><div className="made-project-grid">{visible.map((p,i)=><article className={'made-project-card'+(i===0&&category==='All'?' lead':'')} key={p.id}><button className="made-project-image" onClick={()=>onProject(p.id)} aria-label={`View ${p.title}`}>{p.cover?<img loading="lazy" src={`/shop/image?storeId=${storeId}&kind=project&projectId=${p.id}`} alt={p.title}/>:<ImageIcon size={54} strokeWidth={1}/>}</button><div className="made-project-copy"><span>{p.category}</span><h2>{p.title}</h2><p>{p.summary}</p>{p.startingPrice!=null&&<small>Starting from {money(p.startingPrice)}</small>}<div><button onClick={()=>onProject(p.id)}>View project <ArrowUpRight size={16}/></button><button onClick={()=>onCreate(p)}>{browseOnly?'Explore this idea':'Make something like this'} <ArrowRight size={16}/></button></div></div></article>)}</div></>:<div className="made-empty"><p>Our project collection is coming together.</p><button className="campaign-primary" onClick={onCustom}>{browseOnly?'Explore custom work':'Start with your idea'} <ArrowRight size={18}/></button></div>}</section>;
+  if(!projects.length){
+    const shirt=onShirt&&photos?.tiles['Custom T-Shirts'];
+    const examples=groups.flatMap(({topic,items})=>{
+      const item=items.find(i=>i.image&&!i.outOfStock);
+      return item?[{topic,item}]:[];
+    }).slice(0,shirt?7:8);
+    return <div className="site-width directory">
+    <section className="editorial-banner">
+      <FeaturePhotos photos={photos?.custom} cover={customImage}/>
+      <div><h1>Made at Deckers</h1>
+        <p>Start with an item from our catalogue. Choose a colour or size, then talk to your store about artwork and finishes.</p>
+        <StoreLink href="/shop/services" follow={onServices} className="button-solid">Explore custom services <ArrowRight size={17}/></StoreLink>
+      </div>
+    </section>
+    {!!examples.length&&onItem&&<section className="home-block">
+      <div className="block-title"><h2>Items you can personalise</h2></div>
+      <div className="product-grid custom-examples">
+        {examples.map(({topic,item})=><button className="product-card" key={topic} onClick={()=>onItem({topic,item})}>
+          <ServiceProductImage item={item} storeId={storeId}/>
+          <span>{serviceLabel(topic)}</span>
+          <strong>{item.name}</strong>
+          <span className="more-link">{servicePriceLabel(item)} <ArrowRight size={16}/></span><StockLine stock={item.stock}/>
+        </button>)}
+        {shirt&&onShirt&&<button className="product-card" onClick={()=>onShirt(shirt.id)}>
+          <div className="service-product-photo"><img src={shirt.src} loading="lazy" alt=""/></div>
+          <span>T-Shirt Printing</span><strong>{shirt.name}</strong>
+          <span className="more-link">Try your design <ArrowRight size={16}/></span><StockLine stock={shirt.stock}/>
+        </button>}
+      </div>
+    </section>}
+  </div>;
+  }
+  return <section className="made-page">
+    <div className="made-intro"><h1>Made at Deckers</h1>
+      <p>Browse projects from our team and pick one as a starting point for your own.</p>
+      <button className="more-link" onClick={onCustom}>
+        {browseOnly?'Explore custom services':'Start a custom project'} <ArrowRight size={18}/>
+      </button>
+    </div>
+    <div className="made-filters" aria-label="Project categories">{categories.map(c=><button key={c} aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div><div className="made-project-grid">{visible.map((p,i)=><article className={'made-project-card'+(i===0&&category==='All'?' lead':'')} key={p.id}><button className="made-project-image" onClick={()=>onProject(p.id)} aria-label={`View ${p.title}`}>{p.cover?<img loading="lazy" src={`/shop/image?storeId=${storeId}&kind=project&projectId=${p.id}`} alt={p.title}/>:<ImageIcon size={54} strokeWidth={1}/>}</button><div className="made-project-copy"><span>{p.category}</span><h2>{p.title}</h2><p>{p.summary}</p>{p.startingPrice!=null&&<small>Starting from {money(p.startingPrice)}</small>}<div><button onClick={()=>onProject(p.id)}>View project <ArrowUpRight size={16}/></button><button onClick={()=>onCreate(p)}>{browseOnly?'Explore this idea':'Make something like this'} <ArrowRight size={16}/></button></div></div></article>)}</div>
+  </section>;
 }
 export function ProjectPage({project,projects,products,storeId,onBack,onProject,onProduct,onCreate,money,browseOnly=false}:{project?:Project;projects:Project[];products:ShopProduct[];storeId:number;onBack:()=>void;onProject:(id:string)=>void;onProduct:(id:number)=>void;onCreate:(project:Project)=>void;money:(value:number)=>string;browseOnly?:boolean}){
   const [shareMessage,setShareMessage]=useState('');

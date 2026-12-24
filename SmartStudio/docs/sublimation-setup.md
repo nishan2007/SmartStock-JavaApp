@@ -1,8 +1,40 @@
 # Set up sublimation templates and proofs
 
+## Printing on one Letter sheet
+
+Choose **Letter** in **Print Setup**, select one design and set **Copies** to 1. Leave rotation enabled for a 9 × 8.25 inch design. If the transfer exceeds the paper, select **One Letter sheet…**. After printer setup, Studio checks the printable area reported by the driver.
+
+- **Fit including bleed** keeps the entire transfer inside the printable area with 1 mm of clearance on each side. With 8 inches of printable width and 3 mm bleed per edge, a 9 × 8.25 inch design prints at about 93.34%. Check the reduced finished dimensions before pressing.
+- **Actual size** preserves the finished dimensions and bleed. If the transfer exceeds the printable area, choose **Actual size – change printer settings…** and enable borderless Letter if the printer supports it. Studio checks the margins again.
+- **Actual size with edge cropping** centers the design at 100%. Review the amount removed from each edge before confirming. The amount includes any bleed removed.
+
+The one-sheet sizing options center the transfer and omit cut marks. They leave the saved design unchanged. Studio requests device margins before opening the print dialog and checks again after printer selection.
+
+## Printing a transfer wider than Letter
+
+For a 9.75 × 9.8 inch design with 3 mm bleed, the transfer measures 253.65 × 254.92 mm. Neither orientation fits Letter. Choose **Print**, select the designs and check **Mirror transfer** if needed. Use only one mirroring setting across Studio and the printer driver.
+
+- For a single sheet, choose **Use 11 × 17 paper** and select the same stock in the printer dialog. You can also select this paper in **Print Setup** before printing.
+- For a Letter printer, choose **Divide across sheets…**, Letter and Portrait. The default quarter-inch overlap helps align the sections. Review the final sheet count after printer setup. Trim the duplicate overlap on one section and align the artwork before pressing. Use a single larger sheet when a seam would be unacceptable.
+
+Both options preserve the finished size. If printing a tiled PDF, select **Actual size** or **100%** in the PDF viewer.
+
+## Opening a template
+
 In Smart Studio, open **Sublimation** and search by product, size, color, or variant. Variants of the same item with matching product sizes and finished print dimensions share one catalog entry. Select **Open template** to return to the page you were on when you saved. Templates saved before this feature open to their final page. Select **New design** to add one blank page to the selected item's template or start its first page. When you start a new design, all pages use the selected catalog size. Existing artwork keeps its dimensions and its position relative to the red finished-size border. Bleed defaults to 3 mm per edge and can be adjusted in the selector. **Heat settings** opens the saved product presets.
 
-After changing a size in SmartStock, refresh the selector and choose **New design** to apply that size across the item template and add the next page. Printing or exporting the transfer PDF saves the item template first and starts with the current page selected. Item templates are stored on the shared SmartDrive when configured. Without SmartDrive, Save writes to the shared Sublimation library of the signed-in store. **Open template** and **New design** use only the shared template for the selected product. Open template reports when none exists. New design starts the first page or adds a page to the latest shared revision. Save to make the new page available on other computers. Older local files and separately named copies are never substituted. Use **Open template file** for local files and **Shared library** for named copies. The store server accepts templates up to 48 MiB including expanded artwork.
+When the selected product shows **No shared template yet**, choose **Open template** or **New design**. Check the product and variant in the dialog. Enter the finished width and height in inches, centimetres or millimetres, excluding bleed. **Save size and continue** immediately saves changed measurements in SmartStock for the displayed item or variant. Closing the editor later leaves that size in SmartStock. Choose **Save** in the editor to share the template and its artwork.
+
+Changing measurements requires catalog permission and an updated SmartStock server. Other users can accept an existing catalog size. A verified mockup surface uses its own measured dimensions. Products sized by order measurements must be switched to a fixed size in SmartStock first.
+
+After changing a size in SmartStock, refresh the selector and choose **New design** to apply that size across the item template and add the next page. Printing or exporting the transfer PDF saves the item template first and starts with the current page selected. Item templates are stored on the shared SmartDrive when configured. Without SmartDrive, Save writes to the shared Sublimation library of the signed-in store. **Open template** and **New design** use only the shared template for the selected product. Older local files and separately named copies are never substituted. Use **Open template file** for local files and **Shared library** for named copies.
+
+Local, SmartDrive and shared Sublimation templates support up to **10 GiB**
+for both the saved `.sspub` file and its expanded contents, including artwork.
+Design metadata has a separate 48 MiB limit. Update SmartStudio and the
+SmartStock server before sharing large files. Allow space on the workstation
+for a temporary archive and cached artwork. The server also needs room for
+the revision, its Base64 backup and a temporary backup verification copy.
 
 ## Add a product mockup
 

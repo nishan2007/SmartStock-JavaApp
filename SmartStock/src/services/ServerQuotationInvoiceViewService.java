@@ -24,15 +24,37 @@ public final class ServerQuotationInvoiceViewService {
             )
             """;
 
+    private static final String QUOTE_SUMMARY = """
+            SELECT q.quotation_id, q.quotation_number, q.customer_name, q.status, q.valid_until,
+                   q.total_amount, q.usd_exchange_rate, progress.payment_status, progress.delivery_status
+            FROM quotations q
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN COUNT(*) = 0 THEN NULL
+                            WHEN BOOL_AND(i.payment_status = 'PAID' AND i.balance_due <= 0) THEN 'PAID'
+                            WHEN BOOL_OR(i.amount_paid > 0) THEN 'PARTIAL'
+                            ELSE 'UNPAID' END AS payment_status,
+                       CASE WHEN COUNT(*) = 0 THEN NULL
+                            WHEN BOOL_AND(i.status = 'DELIVERED') THEN 'DELIVERED'
+                            WHEN BOOL_OR(i.status IN ('PARTIALLY_DELIVERED', 'DELIVERED')) THEN 'PARTIALLY_DELIVERED'
+                            ELSE 'OPEN' END AS delivery_status
+                FROM invoices i
+                WHERE i.quotation_id = q.quotation_id AND i.status <> 'CANCELLED'
+            ) progress
+            """;
+
+    private static QuotationInvoiceViewService.QuotationSummary quoteSummary(ResultSet row) throws SQLException {
+        return new QuotationInvoiceViewService.QuotationSummary(row.getLong("quotation_id"),
+                row.getString("quotation_number"), row.getString("customer_name"), quotationStatus(row),
+                row.getDate("valid_until"), row.getBigDecimal("total_amount"), row.getBigDecimal("usd_exchange_rate"),
+                row.getString("payment_status"), row.getString("delivery_status"));
+    }
+
     private ServerQuotationInvoiceViewService() {
     }
 
     public static QuotationWorkspace loadQuotationWorkspace(Connection connection, long quotationId) throws SQLException {
-        var quotations = workspaceRows(connection, quotationId, """
-                SELECT quotation_id, quotation_number, customer_name, status, valid_until, total_amount, usd_exchange_rate
-                FROM quotations WHERE quotation_id = ?
-                """, row -> new QuotationInvoiceViewService.QuotationSummary(row.getLong(1), row.getString(2),
-                row.getString(3), quotationStatus(row), row.getDate(5), row.getBigDecimal(6), row.getBigDecimal(7)));
+        var quotations = workspaceRows(connection, quotationId, QUOTE_SUMMARY + " WHERE q.quotation_id = ?",
+                ServerQuotationInvoiceViewService::quoteSummary);
         if (quotations.isEmpty()) return null;
 
         var invoices = workspaceRows(connection, quotationId, RELATED_INVOICES + """
@@ -129,27 +151,14 @@ public final class ServerQuotationInvoiceViewService {
         return QuotationExpiry.effectiveStatus(row.getString("status"), row.getObject("valid_until", java.time.LocalDate.class));
     }
 
-    public static List<QuotationSummary> listQuotations() throws SQLException {
+    public static List<QuotationInvoiceViewService.QuotationSummary> listQuotations() throws SQLException {
         try (Connection conn = DB.getConnection()) {
             QuotationInvoiceSchemaInstaller.ensureSchema(conn);
-            try (PreparedStatement ps = conn.prepareStatement("""
-                    SELECT quotation_id, quotation_number, customer_name, status, valid_until, total_amount, usd_exchange_rate
-                    FROM quotations
-                    ORDER BY created_at DESC, quotation_id DESC
-                    LIMIT 300
-                    """);
+            try (PreparedStatement ps = conn.prepareStatement(QUOTE_SUMMARY
+                    + " ORDER BY q.created_at DESC, q.quotation_id DESC LIMIT 300");
                  ResultSet rs = ps.executeQuery()) {
-                List<QuotationSummary> rows = new ArrayList<>();
-                while (rs.next()) {
-                    rows.add(new QuotationSummary(
-                            rs.getLong("quotation_id"),
-                            rs.getString("quotation_number"),
-                            rs.getString("customer_name"),
-                            quotationStatus(rs),
-                            rs.getDate("valid_until"),
-                            rs.getBigDecimal("total_amount"), rs.getBigDecimal("usd_exchange_rate")
-                    ));
-                }
+                List<QuotationInvoiceViewService.QuotationSummary> rows = new ArrayList<>();
+                while (rs.next()) rows.add(quoteSummary(rs));
                 return rows;
             }
         }
@@ -554,10 +563,6 @@ public final class ServerQuotationInvoiceViewService {
                 }
             }
         }
-    }
-
-    public record QuotationSummary(long quotationId, String quotationNumber, String customerName, String status,
-                               java.sql.Date validUntil, BigDecimal totalAmount, BigDecimal usdExchangeRate) {
     }
 
     public record QuotationEditData(long quotationId, String quotationNumber, int customerId, String customerName,

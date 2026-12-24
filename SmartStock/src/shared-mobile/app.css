@@ -98,3 +98,5 @@ body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden])) #workspaceTitle,
 #screenPanel[data-app="EMPLOYEES"] .screen-heading{display:none}
 body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden]))>main{padding:24px 18px calc(96px + env(safe-area-inset-bottom));max-width:800px}
 body:has(#screenPanel[data-app="EMPLOYEES"]:not([hidden])) .header-inner{grid-template-columns:1fr auto auto}
+
+#socialDialog{overflow:auto;max-height:90dvh}#socialDialog .tag-choice{grid-template-columns:auto 1fr;align-items:center;min-height:44px}#socialTag{width:22px;height:22px;min-height:0;accent-color:var(--orange)}#socialSection dd{white-space:pre-line}#socialSection dd a{color:inherit}

@@ -38,6 +38,7 @@ import javax.swing.Timer;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
@@ -67,6 +68,11 @@ public class WelcomeFrame extends JFrame {
     private final JLabel modeLabel = new JLabel();
     private final JLabel deckersLogoLabel = new JLabel("Deckers", SwingConstants.CENTER);
     private final JLabel smartStockLogoLabel = new JLabel("SmartStock", SwingConstants.CENTER);
+    private final CardLayout headerLayout = new CardLayout();
+    private final JPanel header;
+    private final JPanel systemPanel;
+    private final JPanel actionsPanel;
+    private ChristmasWelcome christmas;
     private final JLabel helperLabel = new JLabel();
     private final JButton refreshStatusBtn = new JButton(createRefreshIcon());
     private final JButton startProcessesBtn = new JButton("Start Server Processes");
@@ -147,10 +153,25 @@ public class WelcomeFrame extends JFrame {
 
         JPanel centerPanel = new JPanel(new GridLayout(1, 2, 16, 0));
         centerPanel.setOpaque(false);
-        centerPanel.add(buildStatusPanel());
-        centerPanel.add(buildActionPanel());
+        systemPanel = buildStatusPanel();
+        actionsPanel = buildActionPanel();
+        centerPanel.add(systemPanel);
+        centerPanel.add(actionsPanel);
 
-        root.add(heroPanel, BorderLayout.NORTH);
+        header = new JPanel(headerLayout) {
+            @Override public Dimension getPreferredSize() {
+                Dimension size = super.getPreferredSize();
+                if (christmas != null && christmas.isVisible()) {
+                    Insets margin = root.getInsets();
+                    int space = root.getHeight() - margin.top - margin.bottom
+                            - ((BorderLayout) root.getLayout()).getVgap() - centerPanel.getPreferredSize().height;
+                    size.height = Math.min(size.height, Math.max(130, space));
+                }
+                return size;
+            }
+        };
+        header.add(heroPanel, "standard");
+        root.add(header, BorderLayout.NORTH);
         root.add(centerPanel, BorderLayout.CENTER);
 
         setContentPane(root);
@@ -512,6 +533,8 @@ public class WelcomeFrame extends JFrame {
             @Override
             public void windowOpened(WindowEvent e) {
                 startWelcomeNfcMonitor();
+                utils.SecureCredentialStore.warmLoginProtection();
+                MainMenu.warmLoginAssets();
             }
 
             @Override
@@ -535,7 +558,7 @@ public class WelcomeFrame extends JFrame {
 
     private void updateGreeting() {
         LocalDateTime now = LocalDateTime.now(StoreTimeZoneHelper.getStoreZone());
-        String key = now.getHour() + ":" + (now.getMinute() / 10);
+        String key = now.toLocalDate() + ":" + now.getHour() + ":" + (now.getMinute() / 10);
         if (key.equals(lastGreetingKey)) {
             return;
         }
@@ -543,6 +566,29 @@ public class WelcomeFrame extends JFrame {
         WelcomeGreetingHelper.Greeting greeting = WelcomeGreetingHelper.currentGreeting(companyDisplayName);
         greetingLabel.setText(greeting.title());
         subtitleLabel.setText(greeting.subtitle());
+        String holiday = ChristmasWelcome.titleFor(now.toLocalDate());
+        boolean decorated = christmas != null && christmas.isVisible();
+        if (holiday == null) {
+            headerLayout.show(header, "standard");
+        } else {
+            if (christmas == null) {
+                christmas = new ChristmasWelcome(deckersLogoLabel.getIcon(), smartStockLogoLabel.getIcon());
+                header.add(christmas, "christmas");
+            }
+            christmas.setGreeting(holiday, companyDisplayName);
+            headerLayout.show(header, "christmas");
+        }
+        if (decorated != (holiday != null)) {
+            Color green = holiday != null ? ChristmasWelcome.PINE : DeckersPalette.LIME;
+            Color red = holiday != null ? ChristmasWelcome.CRANBERRY : DeckersPalette.MAGENTA;
+            DeckersSwing.styleBand(systemPanel, green, new Insets(14, 18, 14, 18));
+            DeckersSwing.styleBand(actionsPanel, red, new Insets(14, 18, 14, 18));
+            styleWelcomeButton(syncStatusBtn, red);
+            styleWelcomeButton(serverAddressBtn, green);
+            styleWelcomeButton(continueBtn, green);
+            continueBtn.setHorizontalAlignment(SwingConstants.CENTER);
+            header.revalidate();
+        }
     }
 
     private void loadCompanyDisplayName() {
@@ -994,6 +1040,10 @@ public class WelcomeFrame extends JFrame {
                 try {
                     if (!PcscNfcService.hasReader()) {
                         Thread.sleep(750);
+                        continue;
+                    }
+                    if (!loginAvailable) {
+                        Thread.sleep(100);
                         continue;
                     }
                     PcscNfcService.ReadResult card = PcscNfcService.read(Duration.ofSeconds(2));

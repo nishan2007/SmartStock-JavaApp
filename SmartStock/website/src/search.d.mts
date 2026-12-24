@@ -1,5 +1,12 @@
-export type SearchProduct={name:string;sku?:string;description?:string;category:string;size?:string;color?:string};
+export type SearchProduct={name:string;brand?:string;sku?:string;description?:string;category:string;size?:string;color?:string;tags?:string[];searchAliases?:string};
+export function productMatches(product:SearchProduct,words:string[]):boolean;
 export type SearchService={name:string;terms:string};
+import type {CustomServiceItem} from './ServiceItemDetail';
+import type {Shirt} from './shirtDesign';
+export type SearchGroup={topic:string;items:CustomServiceItem[]};
+export type CustomHit={topic:string;item:CustomServiceItem;variantId?:number}|{topic:string;shirt:Shirt;variantId?:number};
+export function matchCustomItem(item:CustomServiceItem|Shirt,words:string[]):{variantId?:number}|null;
+export function searchCustomItems(query:string,groups:SearchGroup[],shirts:Shirt[]):CustomHit[];
 export type SearchProject={title:string;summary?:string;category?:string;materials?:string;productionMethod?:string;customization?:string;tags?:string[]};
 export const serviceTopics:SearchService[];
 export function searchCatalog<T extends SearchProduct,P extends SearchProject>(query:string,products:T[],services?:SearchService[],projects?:P[]):{products:T[];services:SearchService[];categories:string[];projects:P[]};

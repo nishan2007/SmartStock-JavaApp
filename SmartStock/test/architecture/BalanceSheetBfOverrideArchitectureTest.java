@@ -25,7 +25,7 @@ class BalanceSheetBfOverrideArchitectureTest {
         assertTrue(api.contains("\"ADMIN\".equalsIgnoreCase(user.role())"));
         assertTrue(api.contains("Only an administrator can set or edit Balance B/F."));
         assertTrue(client.contains("mutate(\"SET_BALANCE_BF\",body)"));
-        assertTrue(screen.contains("new JButton(\"Set Balance B/F\")"));
+        assertTrue(screen.contains("menu.add(\"Set Balance B/F\")"));
         assertTrue(screen.contains("openCurrentDraft()"));
         assertTrue(screen.contains("loadSheet(true)"));
         assertTrue(screen.contains("matchedDrawerSessionIds = List.of()"));

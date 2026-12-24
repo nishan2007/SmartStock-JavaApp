@@ -1,4 +1,5 @@
 package ui.screens.customorders;
+import ui.helpers.ScanChoice;
 
 import services.LanApiClient;
 import services.LanApiClient.CatalogProduct;
@@ -23,7 +24,7 @@ final class CustomOrderInventoryBatchPicker {
     private final JTextField query = new JTextField(25);
     private final JButton search = new JButton("Search");
     private final JButton add = new JButton("Select Item");
-    private final JLabel status = new JLabel("Search by name, SKU or barcode.");
+    private final JLabel status = new JLabel("Search inventory, services and non-inventory items by name, SKU or barcode.");
     private final InventoryTable results = new InventoryTable(false);
     private final InventoryTable selected = new InventoryTable(true);
     private final JTable resultsTable = table(results);
@@ -109,7 +110,7 @@ final class CustomOrderInventoryBatchPicker {
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         table.setSurrendersFocusOnKeystroke(true);
         table.putClientProperty("terminateEditOnFocusLost", true);
-        int[] widths = {220, 75, 95, 115, 95, 85, 75};
+        int[] widths = {205, 65, 85, 105, 95, 130, 75};
         for (int column = 0; column < model.getColumnCount(); column++)
             table.getColumnModel().getColumn(column).setPreferredWidth(widths[column]);
         return table;
@@ -128,7 +129,7 @@ final class CustomOrderInventoryBatchPicker {
     record Results(List<CatalogProduct> products,boolean exact) {}
 
     static Results inventoryMatches(LanApiClient.CatalogIdentifierLookup lookup){
-        var stock=lookup.products().stream().filter(p->p.productId()>0&&"INVENTORY".equalsIgnoreCase(p.productType())).toList();
+        var stock=lookup.products().stream().filter(CustomOrderInventoryBatch::supported).toList();
         return new Results(stock,"MATCH".equals(lookup.status())&&stock.size()==1);
     }
 
@@ -137,7 +138,7 @@ final class CustomOrderInventoryBatchPicker {
             var matches=inventoryMatches(LanApiClient.lookupCatalogIdentifier(term));
             if(!matches.products().isEmpty())return matches;
         }
-        return new Results(LanApiClient.searchCatalog(term,"INVENTORY"),false);
+        return new Results(LanApiClient.searchCatalog(term).stream().filter(CustomOrderInventoryBatch::supported).toList(),false);
     }
 
     private void search(boolean enter) {
@@ -172,7 +173,15 @@ final class CustomOrderInventoryBatchPicker {
                     if (!results.rows.isEmpty()) resultsTable.setRowSelectionInterval(0, 0);
                     status.setText(results.rows.isEmpty() ? "No inventory items found."
                             : "Select items, then enter quantities in Selected Items.");
-                    if(enter&&matches.exact())selectResult(true);
+                    if(enter && !results.rows.isEmpty() && services.BarcodeNormalizer.reusedLabel(term)){
+                        resultsTable.clearSelection();
+                        var picked=ScanChoice.select(dialog,term,matches.products(),ScanChoice.Row::product);
+                        if(picked!=null){
+                            int index=matches.products().indexOf(picked);
+                            resultsTable.setRowSelectionInterval(index,index);
+                            selectResult(true);
+                        }
+                    } else if(enter&&matches.exact())selectResult(true);
                 }, failure -> {
                     search.setEnabled(true);
                     status.setText("Search failed. " + failure.getMessage());
@@ -242,7 +251,7 @@ final class CustomOrderInventoryBatchPicker {
     }
 
     private final class InventoryTable extends AbstractTableModel {
-        private final String[] columns = {"Item", "Size", "Colour", "SKU", "Selling Price", "Available", "Quantity"};
+        private final String[] columns = {"Item", "Size", "Colour", "SKU", "Selling Price", "Available / Type", "Quantity"};
         private final boolean editable;
         private final List<Selection> rows = new ArrayList<>();
 
@@ -269,12 +278,13 @@ final class CustomOrderInventoryBatchPicker {
             var entry = rows.get(row);
             var product = entry.product();
             return switch (column) {
-                case 0 -> product.name();
+                case 0 -> CustomOrderInventoryBatch.displayName(product);
                 case 1 -> product.size();
                 case 2 -> product.color();
                 case 3 -> product.sku();
                 case 4 -> product.price();
-                case 5 -> Math.max(0, product.quantityOnHand() - alreadyInCart.applyAsInt(product.productId()));
+                case 5 -> !CustomOrderInventoryBatch.tracksStock(product) ? CustomOrderInventoryBatch.typeLabel(product.productType())
+                        : Math.max(0, product.quantityOnHand() - alreadyInCart.applyAsInt(product.productId()));
                 case 6 -> entry.quantity();
                 default -> throw new IndexOutOfBoundsException(column);
             };

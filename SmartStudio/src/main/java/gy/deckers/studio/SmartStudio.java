@@ -211,8 +211,9 @@ public final class SmartStudio extends JFrame {
             if (greetingCards != null && !greetingCards.discard()) return;
             if(vinyl!=null&&!vinyl.discard())return;if(labels!=null&&!labels.discard())return;if(banners!=null&&!banners.discard())return;
             documentQueue.reset();
+            stopTemplateLibraries();if(sublimation!=null)sublimation.online(false);
             work("Closing…", () -> {
-                LanApiClient.logoutWithoutWaiting();DocumentQueueFiles.current().cleanup(true);
+                LiveTemplate.awaitLeaves();LanApiClient.logoutWithoutWaiting();DocumentQueueFiles.current().cleanup(true);
                 return true;
             }, ignored -> dispose());
         }});
@@ -641,7 +642,7 @@ public final class SmartStudio extends JFrame {
         documents.signedOut();if(pdfEditor!=null)pdfEditor.reset();
         imageGen.reset();identifier.setText("");identifier.setEditable(true);
         clearStaffArtwork();
-        work("Signing out…",() -> {LanApiClient.logout();return true;},ignored->{
+        work("Signing out…",() -> {LiveTemplate.awaitLeaves();LanApiClient.logout();return true;},ignored->{
             showPage("login");status.setText("Signed out.");
         });
     }

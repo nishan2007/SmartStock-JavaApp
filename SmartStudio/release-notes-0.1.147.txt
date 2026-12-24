@@ -1,0 +1,3 @@
+SmartStudio 0.1.147
+
+- In Labels, choose Letter, Legal, 11 x 17, A4 or a custom paper size directly in Print Setup. The selection stays in sync with Layout and preserves individual label dimensions.

@@ -130,8 +130,10 @@ public class LocationManagementPanel extends JPanel {
                 return;
             }
             int modelRow = locationTable.convertRowIndexToModel(row);
-            new StoreKeysDialog(SwingUtilities.getWindowAncestor(this), selectedLocationId,
-                    nullableCell(modelRow, 1), nullableCell(modelRow, 20)).setVisible(true);
+            if (SwingUtilities.getWindowAncestor(this) instanceof JFrame parent) {
+                managers.NavigationManager.openStoreKeys(parent, selectedLocationId,
+                        nullableCell(modelRow, 1), nullableCell(modelRow, 20));
+            }
         });
         buttons.add(keysButton);
         searchPanel.add(buttons, BorderLayout.EAST);

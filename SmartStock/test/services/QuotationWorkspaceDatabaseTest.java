@@ -46,6 +46,7 @@ class QuotationWorkspaceDatabaseTest {
                     INSERT INTO invoices VALUES
                         (10, 1, 'INV-1', 'OPEN', '2026-11-27', 100, 15, 85, 210),
                         (20, 2, 'INV-2', 'OPEN', '2026-11-27', 200, 30, 170, NULL);
+                    ALTER TABLE invoices ADD COLUMN payment_status text DEFAULT 'PARTIAL';
                     INSERT INTO invoice_lines VALUES (10, 8, 2), (10, 2, 1), (20, 4, 4);
                     INSERT INTO invoice_delivery_events VALUES
                         (11, 10, 'DEL-1', '2026-11-27 12:00+00', 'PICKUP'),
@@ -94,6 +95,18 @@ class QuotationWorkspaceDatabaseTest {
             assertTrue(draft.invoices().isEmpty());
             assertTrue(draft.audit().isEmpty());
             assertNull(ServerQuotationInvoiceViewService.loadQuotationWorkspace(connection, 99));
+
+            assertNull(draft.quotation().paymentStatus());
+            assertEquals("PARTIAL", workspace.quotation().paymentStatus());
+            assertEquals("ACCEPTED", workspace.quotation().displayStatus());
+            statement.execute("UPDATE invoices SET payment_status='PAID', amount_paid=100, balance_due=0, status='PARTIALLY_DELIVERED' WHERE invoice_id=10");
+            var partial = ServerQuotationInvoiceViewService.loadQuotationWorkspace(connection, 1).quotation();
+            assertEquals("PARTIALLY_DELIVERED", partial.deliveryStatus());
+            assertEquals("ACCEPTED", partial.displayStatus());
+            statement.execute("UPDATE invoices SET status='DELIVERED' WHERE invoice_id=10");
+            assertEquals("COMPLETED", ServerQuotationInvoiceViewService.loadQuotationWorkspace(connection, 1).quotation().displayStatus());
+            statement.execute("UPDATE invoices SET payment_status='PARTIAL', amount_paid=15, balance_due=85 WHERE invoice_id=10");
+            assertEquals("ACCEPTED", ServerQuotationInvoiceViewService.loadQuotationWorkspace(connection, 1).quotation().displayStatus());
 
             LocalDate expired = LocalDate.now().minusDays(1);
             var unissued = assertThrows(SQLException.class, () ->

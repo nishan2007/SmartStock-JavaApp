@@ -1,0 +1,1 @@
+SmartStudio 0.1.154 fits the entire sublimation transfer including bleed on one Letter sheet, with 1 mm clearance inside the printable area. The print dialog starts with the printer's reported margins.

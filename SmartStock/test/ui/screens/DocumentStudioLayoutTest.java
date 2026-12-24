@@ -11,6 +11,51 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DocumentStudioLayoutTest {
+    @Test void quotationProgressFollowsSortedRowsWithoutIncreasingHeight() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var model = Quotations.quotationModel();
+            Quotations.addQuotationRow(model, new QuotationInvoiceViewService.QuotationSummary(
+                    1, "Q-2", "A", "ACCEPTED", null, BigDecimal.TEN, null, "PAID", "DELIVERED"));
+            Quotations.addQuotationRow(model, new QuotationInvoiceViewService.QuotationSummary(
+                    2, "Q-1", "B", "ACCEPTED", null, BigDecimal.TEN, null, "PARTIAL", "PARTIALLY_DELIVERED"));
+            JTable table = new JTable(model);
+            table.setAutoCreateRowSorter(true);
+            table.getRowSorter().toggleSortOrder(1);
+            SalesDocumentWorkspace.create(null, table, new JPanel(), "QUOTATION");
+            assertEquals(38, table.getRowHeight());
+            assertEquals("Status", table.getColumnName(3));
+            assertEquals("Payment", table.getColumnName(4));
+            assertEquals("Delivery", table.getColumnName(5));
+            for (int index = 3; index <= 5; index++) {
+                var column = table.getColumnModel().getColumn(index);
+                column.setWidth(column.getMinWidth());
+                JPanel cell = (JPanel) table.prepareRenderer(column.getCellRenderer(), 0, index);
+                JLabel badge = (JLabel) cell.getComponent(0);
+                assertEquals(List.of("Accepted", "Part paid", "Part delivered").get(index - 3), badge.getText());
+                assertTrue(cell.getVisibleRect().contains(badge.getBounds()));
+            }
+            assertEquals("COMPLETED", table.getValueAt(1, 3));
+            assertEquals("PAID", table.getValueAt(1, 4));
+            assertEquals("DELIVERED", table.getValueAt(1, 5));
+        });
+    }
+
+    @Test void invoiceProgressUsesOneRowAndPreservesDetailStatus() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            var model = Quotations.readOnlyModel("ID", "Invoice #", "Customer", "Status", "Payment", "Balance", "Quotation #");
+            model.addRow(new Object[]{1L, "I-1", "A", "OPEN", "PAID", BigDecimal.ZERO, "Q-1"});
+            JTable table = new JTable(model);
+            SalesDocumentWorkspace.create(null, table, new JPanel(), "INVOICE");
+            assertEquals(38, table.getRowHeight());
+            assertEquals("Payment", table.getColumnModel().getColumn(3).getHeaderValue());
+            assertEquals("Delivery", table.getColumnModel().getColumn(4).getHeaderValue());
+            assertEquals("Status", model.getColumnName(3));
+            assertEquals("PAID", table.getValueAt(0, 3));
+            JPanel cell = (JPanel) table.prepareRenderer(table.getCellRenderer(0, 4), 0, 4);
+            assertEquals("Undelivered", ((JLabel) cell.getComponent(0)).getText());
+        });
+    }
+
     @Test void selectedQuotationStatusControlsIssueAndAcceptance() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             var model = Quotations.readOnlyModel("ID", "Quotation #", "Customer", "Status");

@@ -1,0 +1,5 @@
+SmartStudio 0.1.150
+
+Sublimation and other .sspub templates now support up to 10 GiB, including expanded artwork. Larger templates save and reopen without loading the entire file into memory.
+
+Update the SmartStock server to 1.1.213 or later before sharing large templates.

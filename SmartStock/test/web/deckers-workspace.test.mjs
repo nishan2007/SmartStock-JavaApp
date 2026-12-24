@@ -117,6 +117,60 @@ for(const companyApproval of [false,true])test(`workspace and temporary store se
   assert.equal(location.href,'https://deckersapps.deckers.gy/employees/mobile-management/');
 });
 
+test('Payroll switches the actual paying store, preserving the period and failing closed offline',async()=>{
+  const payroll=fs.readFileSync(new URL('../../src/employee-web/payroll.js',import.meta.url),'utf8');
+  const stores=[{id:1,name:'Skeldon'},{id:2,name:'Rosehall'}],elements=new Map(),payments=[];
+  const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const location={pathname:'/employees/mobile-management/',href:'https://deckersapps.deckers.gy/employees/mobile-management/',hash:''};
+  const period='2026-12-01:2026-12-15';
+  let offline=true,screen;
+  const fetch=async(input,options)=>{
+    const url=new URL(input,location.href),route=url.pathname.split('/').pop(),body=JSON.parse(options.body);
+    const id=url.pathname.startsWith('/employees/stores/2/')?2:1;
+    if(id===2&&offline)throw new TypeError('Offline');
+    let data;
+    if(route==='session')data={csrfToken:'csrf-'+id,locationId:id,employeeKey:'manager'};
+    if(route==='state')data={screens:true,employeeName:'Manager',name:'Phone',apps:[{key:'PAYROLL',name:'Payroll',localOnly:false}],store:{...stores[0],assigned:stores}};
+    if(route==='screen')data={app:body.app,path:'/employees/payroll.html'};
+    if(body.route==='payroll/dashboard'){
+      if(id===2)assert.equal(body.payload.period,period);
+      data={currentStore:id,defaultStore:id,stores,today:'2026-12-16',periods:[period],selectedPeriod:period,
+        rows:[{userId:9,name:'Test Employee',stores:[1,2],start:'2026-12-01',end:'2026-12-15',paid:0,total:200,balance:200,hours:2}]};
+    }
+    if(body.route==='payroll/pay'){
+      payments.push([id,body.payload.storeId,options.headers['X-CSRF-Token'],body.payload.amount]);
+      data={recorded:true};
+    }
+    return Response.json({ok:true,data});
+  };
+  const window={addEventListener(){},DeckersScreens:{mount:async(host,packet,bridge)=>{
+    const nodes=new Map();
+    screen=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
+    vm.runInNewContext(payroll,{document:{getElementById:screen,createElement:()=>new Element()},
+      window:{addEventListener(){},location:new URL(packet.path,location.href),switchPayrollStore:bridge.switchPayrollStore},
+      crypto,URLSearchParams,fetch:async(path,options)=>Response.json({ok:true,data:await bridge.api(path.split('/v1/')[1],JSON.parse(options.body))})});
+    return ()=>{};
+  }}};
+  vm.runInNewContext(source,{window,document:{getElementById:get,createElement:()=>new Element(),addEventListener(){},querySelector:()=>({})},
+    location,history:{replaceState(){}},fetch,URL,URLSearchParams,AbortController,AbortSignal,DOMException,setTimeout,clearTimeout});
+  await tick();await get('apps').children[0].onclick();await tick();
+  const choose=async value=>{screen('payrollStore').value=value;await screen('payrollStore').onchange();await tick();};
+  await choose('0');
+  screen('payrollEmployees').children[0].children[0].onclick();
+  assert.equal(screen('payrollEmployees').children[0].children.at(-1).onsubmit,undefined);
+  await choose('2');
+  assert.equal(screen('payrollEmployees').children.length,0);
+  assert.deepEqual(payments,[]);
+  offline=false;await choose('2');
+  assert.equal(get('screenStore').textContent,'Rosehall');
+  const form=screen('payrollEmployees').children[0].children.at(-1);
+  assert.equal(form.children[1].textContent,'Save payment at Rosehall');
+  await form.onsubmit({preventDefault(){}});
+  assert.deepEqual(payments,[[2,2,'csrf-2',200]]);
+  await choose('1');
+  assert.equal(get('screenStore').textContent,'Skeldon');
+});
+
 test('discovers an assigned store on another network and switches only after confirmation',async()=>{
   const skeldon={id:1,name:'Skeldon'},rosehall={id:2,name:'Rosehall'};
   const elements=new Map(),calls=[];

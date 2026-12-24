@@ -20,6 +20,63 @@ import static org.junit.jupiter.api.Assertions.*;
 class TiledPostersTest {
     @TempDir Path temp;
 
+    @Test void squareTransferPrintsMirroredAtActualSizeOnTwoLettersOrOneTabloid() throws Exception {
+        var source = new Publication();
+        source.width = 253.65;
+        source.height = 254.92;
+        source.sublimationBleed = 3.;
+        source.print.width = 215.9;
+        source.print.height = 279.4;
+        source.mirrorTransfer = true;
+        rectangle(source, 0, 0, .5, .5, "#ff0000");
+        rectangle(source, source.width / 25.4 - .5, source.height / 25.4 - .5, .5, .5, "#0000ff");
+        var job = PublicationPrintOptions.select(source, List.of(0), false, false);
+        assertTrue(PublicationPrinting.needsLargerSheet(job));
+        var options = new TiledPosters.Options(TiledPosters.printablePages(job), 18, true, false);
+        var letter = paper(TiledPosters.Stock.LETTER, false).format(18);
+        var layout = new TiledPosters.Layout(job, options, letter);
+        assertEquals(2, layout.columns);
+        assertEquals(1, layout.rows);
+        assertEquals(18, layout.tile(0).width() - layout.tile(1).x(), .001);
+        assertEquals(253.65, (layout.tile(1).x() + layout.tile(1).width()) / PublicationPrinting.POINTS_PER_MM, .001);
+        var output = temp.resolve("transfer.pdf");
+        TiledPosters.writePdf(job, layout, output);
+        try (var pdf = PDDocument.load(output.toFile())) {
+            assertEquals(2, pdf.getNumberOfPages());
+            var renderer = new PDFRenderer(pdf);
+            for (int i = 0; i < 2; i++) {
+                int x = (int)(layout.x + (i == 0 ? 12 : layout.tile(i).width() - 12));
+                int y = (int)(layout.y + (i == 0 ? layout.tile(i).height() - 12 : 12));
+                int color = (i == 0 ? Color.BLUE : Color.RED).getRGB();
+                assertEquals(color, renderer.renderImageWithDPI(i, 72).getRGB(x, y));
+                assertEquals(color, renderSheet(layout.printable(job), letter, i).getRGB(x, y));
+            }
+        }
+        job.print.quantity = 2;
+        assertEquals(List.of(0, 0), TiledPosters.printablePages(job));
+        job.print.quantity = 1;
+        assertTrue(PublicationPrinting.tryTabloid(job));
+        new TransferPlacement(job, null).apply(job);
+        var large = paper(TiledPosters.Stock.LEDGER, false).format(18);
+        PublicationPrinting.mediaCheck(job, large);
+        var image = renderSheet(PublicationPrinting.printable(job), large, 0);
+        var bounds = PublicationPrinting.requiredArea(job);
+        assertEquals(253.65, bounds.getWidth(), .001);
+        assertEquals(254.92, bounds.getHeight(), .001);
+        assertEquals(Color.RED.getRGB(), image.getRGB((int)(bounds.getMaxX()*PublicationPrinting.POINTS_PER_MM)-12, 30));
+        assertEquals(215.9, source.print.width);
+        assertThrows(PrinterException.class, () -> PublicationPrinting.mediaCheck(job, letter));
+    }
+
+    private static BufferedImage renderSheet(Printable print, PageFormat format, int index) throws Exception {
+        var image = new BufferedImage((int)format.getWidth(), (int)format.getHeight(), BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        try {
+            assertEquals(Printable.PAGE_EXISTS, print.print(graphics, format, index));
+        } finally { graphics.dispose(); }
+        return image;
+    }
+
     @Test void fourFootSquareTilesAtActualSizeOnEachStockAndOrientation() {
         Publication square = BannerDocuments.create(4, 4, "FT");
         var options = new TiledPosters.Options(List.of(0), 18, false, false);

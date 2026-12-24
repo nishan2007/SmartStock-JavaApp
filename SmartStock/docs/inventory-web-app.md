@@ -4,6 +4,8 @@ Public address: **https://inventory.deckers.gy**. The dedicated mobile catalogue
 
 The app uses the Deckers purple/orange palette and the active location's receipt company name, logo, motto, address, phone and email. Its separate SmartStock Inventory manifest and PNG/SVG icons support browser installation and iPhone Add to Home Screen. Camera scanning uses the bundled ZXing decoder with a rear-camera preference, photo fallback, and ordinary typed/keyboard scanner input. No external decoder CDN is needed.
 
+Inventory tiles load small photos as they come into view. Open a tile for the full photo, gallery navigation, Copy photo and Save photo. If the browser blocks clipboard access, press and hold or right-click the image. Variants without their own photos use the main item's photos. The same authenticated search operation resolves a photo by active item kind, ID and gallery position. It never accepts an arbitrary image URL. Details include available brand, category, group, additional barcodes, shelf locations, dimensions, deposit, POS availability and dates.
+
 ## Access
 
 Remote: open View Inventory → Pair Inventory Device using a device manager account. Start the shared employee gateway if needed, name the browser and generate its single-use activation QR. Scan it on the intended browser, then sign in and complete authenticator verification when required. Approval and revocation are shared with the employee gateway; approval grants no inventory permission. Inventory-only accounts can sign in using `VIEW_INVENTORY`; that permission does not grant employee history, orders, or balance sheet access.

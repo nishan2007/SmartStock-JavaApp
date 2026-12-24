@@ -97,33 +97,43 @@ public final class ProductSearchHelper {
         if (tokens.isEmpty()) {
             return "TRUE";
         }
+        return String.join(" AND ", java.util.Collections.nCopies(tokens.size(),
+                customVariantText(customItemAlias, variantAlias) + " ILIKE ?"));
+    }
+
+    static String customVariantText(String customItemAlias, String variantAlias) {
         String coi = safeAlias(customItemAlias);
         String coiv = safeAlias(variantAlias);
-        String expression = """
+        return """
                 UPPER(CONCAT_WS(' ',
                     %1$s,
                     COALESCE(%2$s.variant_name, ''),
-                    COALESCE(%2$s.size, ''),
-                    COALESCE(%2$s.color, ''),
-                    COALESCE((SELECT ib.name FROM item_brands ib WHERE ib.brand_id = %2$s.brand_id), ''),
+                    COALESCE(NULLIF(TRIM(%2$s.size), ''), %3$s.size),
+                    COALESCE(NULLIF(TRIM(%2$s.color), ''), %3$s.color),
+                    (SELECT ib.name FROM item_brands ib WHERE ib.brand_id = COALESCE(%2$s.brand_id, %3$s.brand_id)),
                     COALESCE(%2$s.sku, ''),
                     COALESCE(%2$s.barcode, ''),
                     COALESCE((SELECT STRING_AGG(coivb.barcode, ' ')
                               FROM custom_order_item_variant_barcodes coivb
                               WHERE coivb.custom_variant_id = %2$s.custom_variant_id), '')
                 ))
-                """.formatted(customItemSearchableTextExpression(coi), coiv).trim();
-        return String.join(" AND ", java.util.Collections.nCopies(tokens.size(), expression + " ILIKE ?"));
+                """.formatted(customItemText(coi, false), coiv, coi).trim();
     }
 
     public static String customItemSearchableTextExpression(String customItemAlias) {
-        String coi = safeAlias(customItemAlias);
+        return customItemText(safeAlias(customItemAlias), true);
+    }
+
+    private static String customItemText(String coi, boolean includeAttributes) {
+        String attributes = includeAttributes ? """
+                %1$s.size, %1$s.color,
+                (SELECT ib.name FROM item_brands ib WHERE ib.brand_id = %1$s.brand_id),
+                """.formatted(coi) : "";
         return """
                 UPPER(CONCAT_WS(' ',
                     CAST(%1$s.custom_item_id AS TEXT),
                     COALESCE(%1$s.item_name, ''),
-                    COALESCE(%1$s.size, ''),
-                    COALESCE(%1$s.color, ''),
+                    %2$s
                     COALESCE(%1$s.description, ''),
                     COALESCE(%1$s.sku, ''),
                     COALESCE(%1$s.barcode, ''),
@@ -135,12 +145,11 @@ public final class ProductSearchHelper {
                         CASE WHEN %1$s.shirt_designer_config->>'websiteEnabled'='true' THEN 'designer enabled' ELSE 'designer disabled' END) ELSE '' END,
                     COALESCE((SELECT c.name FROM categories c WHERE c.category_id = %1$s.category_id), ''),
                     COALESCE((SELECT it.name FROM item_types it WHERE it.item_type_id = %1$s.item_type_id), ''),
-                    COALESCE((SELECT ib.name FROM item_brands ib WHERE ib.brand_id = %1$s.brand_id), ''),
                     COALESCE((SELECT STRING_AGG(coib.barcode, ' ')
                               FROM custom_order_item_barcodes coib
                               WHERE coib.custom_item_id = %1$s.custom_item_id), '')
                 ))
-                """.formatted(coi).trim();
+                """.formatted(coi, attributes).trim();
     }
 
     public static List<String> tokens(String searchText) {

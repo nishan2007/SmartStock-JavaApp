@@ -46,7 +46,20 @@ public final class StudioTemplateStore {
         Path temp=Files.createTempFile(path.getParent(),".write-",".tmp");
         try{Files.write(temp,bytes);Files.move(temp,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}finally{Files.deleteIfExists(temp);}
     }
+    // Presence polls need sharing metadata only, even for multi-megabyte badges.
+    synchronized JsonObject liveMetadata(int location,String key)throws Exception{
+        Path head=directory(location).resolve(id(key)+".head.json");
+        return JsonParser.parseString(Files.readString(head)).getAsJsonObject();
+    }
     public synchronized JsonObject execute(int location,JsonObject request)throws Exception{
+        return execute(location,request,null);
+    }
+    synchronized JsonObject saveTemplate(int location, JsonObject request, Path upload) throws Exception {
+        if (!publication || !publishing.PublicationLargeFiles.sharedTemplate(request.get("kind").getAsString()))
+            throw new IllegalArgumentException("Invalid template category.");
+        return execute(location, request, upload);
+    }
+    private JsonObject execute(int location, JsonObject request, Path upload) throws Exception {
         Path folder=directory(location);String action=request.get("action").getAsString();
         if(action.equals("LIST")){
             JsonArray rows=new JsonArray();try(var files=Files.list(folder)){for(Path file:files.filter(p->p.getFileName().toString().endsWith(".head.json")).sorted().toList()){
@@ -86,12 +99,14 @@ public final class StudioTemplateStore {
         }
         if(!action.equals("SAVE"))throw new IllegalArgumentException("Unknown template operation");
         String name=request.get("name").getAsString().strip();
-        String content=request.get(publication?"contentBase64":"content").getAsString();
-        byte[] bytes=publication?Base64.getDecoder().decode(content):content.getBytes(StandardCharsets.UTF_8);
-        if(name.isBlank()||name.length()>(publication?200:160)||bytes.length>(publication?publishing.PublicationFiles.MAX_BYTES:8*1024*1024))throw new IllegalArgumentException("Template exceeds name or file size limits.");
+        String content=upload!=null?null:request.get(publication?"contentBase64":"content").getAsString();
+        byte[] bytes=upload!=null?null:publication?Base64.getDecoder().decode(content):content.getBytes(StandardCharsets.UTF_8);
+        if(name.isBlank()||name.length()>(publication?200:160)||bytes!=null&&bytes.length>(publication?publishing.PublicationFiles.MAX_BYTES:8*1024*1024))throw new IllegalArgumentException("Template exceeds name or file size limits.");
         String contentDigest=null;
         boolean document=publication&&request.has("kind")&&"DOCUMENTS".equals(request.get("kind").getAsString());
-        if(document){
+        if (upload != null) {
+            contentDigest = publishing.PublicationLargeFiles.verifyTemplate(upload, name);
+        } else if(document){
             contentDigest=hash(bytes);
             if(!contentDigest.equals(request.get("sha256").getAsString()))throw new IllegalArgumentException("Document upload checksum mismatch.");
             StudioWordPackage.validate(bytes);
@@ -136,8 +151,12 @@ public final class StudioTemplateStore {
         String current=document&&!prior.isEmpty()?revisionKey(prior):actual;
         if(!expected.equals(current))throw new Conflict(document?"Another computer saved this document. Reopen the latest version before saving.":
                 "Another computer saved this template. Reopen the latest version before saving.");
-        String digest=document?contentDigest:hash(bytes);Path revision=folder.resolve(digest+(document?".docx":publication?".sspub":".sstbadge"));if(!Files.exists(revision))atomic(revision,bytes);
-        JsonObject row=new JsonObject();row.addProperty("id",key);row.addProperty("name",name);row.addProperty("sha256",digest);row.addProperty("kind",publication?(request.has("kind")?request.get("kind").getAsString():"PUBLICATION"):"BADGE");row.addProperty("size",bytes.length);if(publication)row.addProperty("contentSha256",contentDigest);row.addProperty("updatedAt",java.time.Instant.now().toString());
+        String digest=upload!=null?fileHash(upload):document?contentDigest:hash(bytes);Path revision=folder.resolve(digest+(document?".docx":publication?".sspub":".sstbadge"));
+        if (!Files.exists(revision)) {
+            if (upload == null) atomic(revision,bytes);
+            else Files.move(upload, revision, StandardCopyOption.ATOMIC_MOVE);
+        }
+        JsonObject row=new JsonObject();row.addProperty("id",key);row.addProperty("name",name);row.addProperty("sha256",digest);row.addProperty("kind",publication?(request.has("kind")?request.get("kind").getAsString():"PUBLICATION"):"BADGE");row.addProperty("size",Files.size(revision));if(publication)row.addProperty("contentSha256",contentDigest);row.addProperty("updatedAt",java.time.Instant.now().toString());
         row.addProperty("createdStoreId",prior.has("createdStoreId")?prior.get("createdStoreId").getAsInt():location);
         row.addProperty("ownerStoreId",prior.has("ownerStoreId")?prior.get("ownerStoreId").getAsInt():location);
         row.add("sharedStoreIds",prior.has("sharedStoreIds")?prior.getAsJsonArray("sharedStoreIds").deepCopy():new JsonArray());
@@ -154,7 +173,11 @@ public final class StudioTemplateStore {
             }
         }
         // Queue the full revision envelope before advancing the head, so crashes cannot lose backup work.
-        JsonObject backup=row.deepCopy();backup.addProperty(publication?"contentBase64":"content",content);atomic(folder.resolve(pendingName(row)),JSON.toJson(backup).getBytes(StandardCharsets.UTF_8));
+        if (upload != null) queueTemplate(folder, row, revision);
+        else {
+            JsonObject backup=row.deepCopy();backup.addProperty(publication?"contentBase64":"content",content);
+            atomic(folder.resolve(pendingName(row)),JSON.toJson(backup).getBytes(StandardCharsets.UTF_8));
+        }
         atomic(head,JSON.toJson(row).getBytes(StandardCharsets.UTF_8));atomic(folder.resolve("catalog.pending"),UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));return row;
     }
     synchronized JsonObject history(int location,String key)throws Exception{
@@ -169,7 +192,7 @@ public final class StudioTemplateStore {
         result.add("versions",versions);
         return result;
     }
-    synchronized Map<String,Object> readChunk(int location,String key,String expected,int offset)throws Exception{
+    synchronized Map<String,Object> readChunk(int location,String key,String expected,long offset)throws Exception{
         if(!publication)throw new IllegalArgumentException("Archive reads require a publication library.");
         Path folder=directory(location);JsonObject row=JsonParser.parseString(Files.readString(folder.resolve(id(key)+".head.json"))).getAsJsonObject();
         boolean document=row.has("kind")&&"DOCUMENTS".equals(row.get("kind").getAsString());
@@ -182,7 +205,7 @@ public final class StudioTemplateStore {
             digest=expected;
         }
         Path file=folder.resolve(digest+(document?".docx":".sspub"));long size=Files.size(file);
-        if(offset<0||offset>=size||size>publishing.PublicationFiles.MAX_BYTES)throw new IllegalArgumentException("Invalid template offset.");
+        if(offset<0||offset>=size||size>publishing.PublicationLargeFiles.sharedLimit(row.has("kind") ? row.get("kind").getAsString() : ""))throw new IllegalArgumentException("Invalid template offset.");
         try(var input=java.nio.channels.FileChannel.open(file,StandardOpenOption.READ)){
             var bytes=java.nio.ByteBuffer.allocate((int)Math.min(524288,size-offset));input.position(offset);while(bytes.hasRemaining())if(input.read(bytes)<0)throw new java.io.IOException("Truncated template.");
             return Map.of("bytes",Base64.getEncoder().encodeToString(bytes.array()),"size",size,"sha256",digest);
@@ -191,15 +214,45 @@ public final class StudioTemplateStore {
     private static double number(JsonObject value,String name,double min,double max){
         if(!value.has(name))throw new IllegalArgumentException("Missing template dimension");double number=value.get(name).getAsDouble();if(!Double.isFinite(number)||number<min||number>max)throw new IllegalArgumentException("Invalid template dimension");return number;
     }
+    private static String fileHash(Path path) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256");
+        try (var in = new java.security.DigestInputStream(Files.newInputStream(path), digest)) {
+            in.transferTo(java.io.OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    // Preserve the existing JSON recovery envelope without allocating its Base64 payload.
+    private static void queueTemplate(Path folder, JsonObject row, Path revision) throws Exception {
+        Path temp = Files.createTempFile(folder, ".backup-", ".tmp");
+        try {
+            String header = JSON.toJson(row);
+            try (var out = new java.io.BufferedOutputStream(Files.newOutputStream(temp))) {
+                out.write((header.substring(0, header.length()-1) + ",\"contentBase64\":\"").getBytes(StandardCharsets.UTF_8));
+                try (var encoded = Base64.getEncoder().wrap(out)) {
+                    Files.copy(revision, encoded);
+                }
+            }
+            Files.writeString(temp, "\"}", StandardOpenOption.APPEND);
+            Files.move(temp, folder.resolve(pendingName(row)), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
     void backupPending()throws Exception{
         if(!Files.isDirectory(root))return;
         try(var locations=Files.list(root)){for(Path folder:locations.filter(Files::isDirectory).toList()){
             try(var files=Files.list(folder)){for(Path pending:files.filter(p->p.getFileName().toString().endsWith(".pending.json")).toList()){
                 try{
-                    byte[] bytes=Files.readAllBytes(pending);String backupId=revisionBackupId(folder,pending.getFileName().toString());
+                    String backupId=revisionBackupId(folder,pending.getFileName().toString());
                     cloud.upload(backupId,pending);
-                    Path check=Files.createTempFile(folder,".verify-",".tmp");try{if(!cloud.download(backupId,check)||!hash(bytes).equals(hash(Files.readAllBytes(check))))throw new java.io.IOException("Backup verification failed");}finally{Files.deleteIfExists(check);}
-                    JsonObject row=JsonParser.parseString(new String(bytes,StandardCharsets.UTF_8)).getAsJsonObject();atomic(folder.resolve(revisionKey(row)+".backed-up"),backupId.getBytes(StandardCharsets.UTF_8));Files.deleteIfExists(pending);Files.deleteIfExists(folder.resolve("backup-error.txt"));
+                    Path check=Files.createTempFile(folder,".verify-",".tmp");try{if(!cloud.download(backupId,check)||Files.mismatch(pending,check)!=-1)throw new java.io.IOException("Backup verification failed");}finally{Files.deleteIfExists(check);}
+                    // pendingName is the template UUID followed by its revision key.
+                    String name = pending.getFileName().toString();
+                    String revision = name.substring(37, name.length()-".pending.json".length());
+                    if (!revision.matches("[a-f0-9]{64}")) revision = id(revision);
+                    atomic(folder.resolve(revision+".backed-up"),backupId.getBytes(StandardCharsets.UTF_8));Files.deleteIfExists(pending);Files.deleteIfExists(folder.resolve("backup-error.txt"));
                 }catch(Exception ex){atomic(folder.resolve("backup-error.txt"),"OneDrive backup pending. Check the store server's OneDrive configuration.".getBytes(StandardCharsets.UTF_8));break;}
             }}
             if(Files.exists(folder.resolve("catalog.pending"))){

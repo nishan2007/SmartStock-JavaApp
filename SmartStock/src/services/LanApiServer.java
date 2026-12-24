@@ -87,6 +87,7 @@ public final class LanApiServer implements AutoCloseable {
     private RemoteAdminConnection remoteConnection;
     private volatile HealthReadiness cachedHealthReadiness;
     private final Map<String,String> webCommands=new LinkedHashMap<>();
+    private final DeckersTvLive liveTv = new DeckersTvLive();
 
     private LanApiServer(HttpsServer server, LanTlsIdentity tlsIdentity,
                          LanDiscoveryService discoveryService) {
@@ -281,6 +282,10 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/session/permissions", exchange -> handle(exchange, this::permissions));
         server.createContext("/v1/approvals", exchange -> handle(exchange, this::approve));
         server.createContext("/v1/catalog/search", exchange -> handle(exchange, this::searchCatalog));
+        for (String action : List.of("screens", "configure", "play", "image", "playlists", "playlist",
+                "preview", "remove-playlist")) {
+            server.createContext("/v1/tv/" + action, exchange -> handle(exchange, x -> deckersTv(x, action)));
+        }
         server.createContext("/v1/catalog/identifier", exchange -> handle(exchange, this::catalogIdentifier));
         server.createContext("/v1/catalog/barcodes/generate", exchange -> handle(exchange, this::generateCatalogBarcode));
         server.createContext("/v1/storefront/status", exchange -> handle(exchange, this::storefrontStatus));
@@ -318,6 +323,7 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/inventory/receiving-search", exchange -> handle(exchange, this::receivingSearch));
         server.createContext("/v1/inventory/receiving-barcode", exchange -> handle(exchange, this::addReceivingBarcode));
         server.createContext("/v1/inventory/list", exchange -> handle(exchange, this::inventoryList));
+        server.createContext(SocialMediaAccess.PATH, exchange -> handle(exchange, this::socialMediaRead));
         server.createContext("/v1/products/merge", exchange -> handle(exchange, this::mergeProducts));
         server.createContext("/v1/inventory/details", exchange -> handle(exchange, this::inventoryDetails));
         server.createContext("/v1/inventory/receiving-history", exchange -> handle(exchange, this::receivingHistory));
@@ -347,6 +353,7 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/studio/templates", exchange -> handle(exchange, this::studioTemplates));
         server.createContext("/v1/studio/drive-catalog", exchange -> handle(exchange, this::studioDriveCatalog));
         server.createContext(StudioSublimationCatalog.PATH, exchange -> handle(exchange, this::studioSublimationCatalog));
+        server.createContext(StudioSublimationCatalog.SIZE_PATH, exchange -> handle(exchange, this::studioSublimationSize));
         server.createContext(StudioSublimationCatalog.SETUP_PATH, exchange -> handle(exchange, this::studioSublimationSetup));
         server.createContext("/v1/studio/fonts", exchange -> handle(exchange, this::studioFonts));
         server.createContext("/v1/studio/phone-capture", exchange -> handle(exchange, this::studioPhoneCapture));
@@ -533,6 +540,7 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/time-clock/manual/employees", exchange -> handle(exchange, this::manualTimeClockEmployees));
         server.createContext("/v1/time-clock/manual/create", exchange -> handle(exchange, this::createManualTimeClock));
         server.createContext("/v1/time-clock/dashboard", exchange -> handle(exchange, this::timeClockDashboard));
+        server.createContext(ShiftGreetings.PATH, exchange -> handle(exchange, this::shiftGreetings));
         server.createContext("/v1/time-clock/punch-state", exchange -> handle(exchange, this::timeClockPunchState));
         server.createContext("/v1/time-clock/punch", exchange -> handle(exchange, this::timeClockPunch));
         server.createContext("/v1/payroll/dashboard", exchange -> handle(exchange, this::payrollDashboard));
@@ -1197,20 +1205,24 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private ApiResult login(RequestContext context) throws Exception {
+        return login(context, false);
+    }
+
+    private ApiResult login(RequestContext context, boolean badgeTap) throws Exception {
         requireMethod(context.exchange(), "POST");
         DevicePrincipal device = authenticateDevice(context.exchange());
         JsonObject body = context.body();
         int locationId = requiredInt(body, "locationId");
-        String accessToken = optional(body, "supabaseAccessToken", 16384);
-        String identifier = optional(body, "identifier", 512);
-        String secret = optional(body, "secret", 2048);
+        String accessToken = badgeTap ? null : optional(body, "supabaseAccessToken", 16384);
+        String identifier = badgeTap ? required(body, "badgeId", 512) : optional(body, "identifier", 512);
+        String secret = badgeTap ? "" : optional(body, "secret", 2048);
         if (secret == null) secret = "";
 
         AuthenticatedUser user;
         String source;
         SupabasePasswordResult supabaseTokens = null;
         try (Connection connection = DB.getConnection()) {
-            if (!device.remoteAdmin() && device.locationId() != null && device.locationId() != locationId) {
+            if ((badgeTap || !device.remoteAdmin()) && device.locationId() != null && device.locationId() != locationId) {
                 throw new ApiException(403, "DEVICE_STORE_MISMATCH", "This register is assigned to a different store.", false);
             }
             if (accessToken != null) {
@@ -1228,10 +1240,18 @@ public final class LanApiServer implements AutoCloseable {
                 }
                 boolean badgeLogin = BadgeCredentialService.normalizeBadge(identifier)
                         .equals(BadgeCredentialService.normalizeBadge(resolved.badgeId()));
+                if (badgeTap && (!badgeLogin || !BadgeCredentialService.looksLikeGeneratedBadge(
+                        BadgeCredentialService.normalizeBadge(identifier)))) {
+                    throw new ApiException(401, "LOGIN_FAILED", "The login was not accepted.", false);
+                }
                 char[] enteredSecret = secret.toCharArray();
                 try {
                     if (badgeLogin) {
                         boolean pinRequired = ServerCompanyCustomizationRepository.isBadgePinRequired(connection, locationId);
+                        if (badgeTap && pinRequired) {
+                            return ApiResult.ok(Map.of("pinRequired", true,
+                                    "pinConfigured", LocalAuthCacheService.hasEmployeePin(connection, resolved.userId())));
+                        }
                         if (pinRequired && !LocalAuthCacheService.verifyEmployeePin(connection, resolved.userId(), enteredSecret)) {
                             LoginSecurityService.recordFailure(connection, device.deviceId(), identifier, "Badge PIN failed");
                             throw new ApiException(401, "LOGIN_FAILED", "The login was not accepted.", false);
@@ -1301,6 +1321,10 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private ApiResult badgeStatus(RequestContext context) throws Exception {
+        // Only the login window opts in. Approval prompts must never replace the cashier's session.
+        if (new com.google.gson.JsonPrimitive(true).equals(context.body().get("loginIfAllowed"))) {
+            return login(context, true);
+        }
         requireMethod(context.exchange(), "POST");
         DevicePrincipal device = authenticateDevice(context.exchange());
         int locationId = requiredInt(context.body(), "locationId");
@@ -1698,6 +1722,7 @@ public final class LanApiServer implements AutoCloseable {
                 legacy.executeUpdate();
             }
         }
+        StudioLiveTemplates.LIVE.logout(session.sessionId());
         return ApiResult.ok(Map.of("loggedOut", true));
     }
 
@@ -1851,6 +1876,93 @@ public final class LanApiServer implements AutoCloseable {
         }
     }
 
+    private ApiResult deckersTv(RequestContext x, String action) throws Exception {
+        requireMethod(x.exchange(), "POST");
+        DevicePrincipal device = authenticateDevice(x.exchange());
+        if (device.studio() || device.remoteAdmin() || device.locationId() == null)
+            throw new ApiException(403, "STORE_DEVICE_REQUIRED", "Use a paired store computer.", false);
+        int store = device.locationId();
+        if (action.equals("play") || action.equals("image")) {
+            String output = required(x.body(), "output", 160);
+            String reference;
+            try (Connection c = DB.getConnection()) {
+                String format = optional(x.body(), "format", 32);
+                if (action.equals("play")) {
+                    DeckersTvStore.announce(c, store, device.deviceId(), output);
+                    var playlist = DeckersTvStore.playback(c, store, device.deviceId(), output, format);
+                    if (x.body().has("report")) {
+                        var report = GSON.fromJson(x.body().get("report"), LanApiClient.TvReport.class);
+                        liveTv.report(store, device.deviceId(), output, report, playlist);
+                    }
+                    String known = optional(x.body(), "known", 64);
+                    if (known != null && known.equals(playlist.contentTag())) return ApiResult.ok(Map.of("unchanged", true));
+                    return ApiResult.ok(playlist);
+                }
+                reference = required(x.body(), "reference", 100);
+                if (!ImageAssetReference.isAssetReference(reference)
+                        || !DeckersTvStore.assignedImage(c, store, device.deviceId(), output, format, reference)
+                        || ServerImageAssetService.isEmployeePhoto(c, reference))
+                    throw new ApiException(403, "TV_IMAGE_DENIED", "Image is unavailable for this TV.", false);
+            }
+            var asset = ServerImageAssetService.load(reference);
+            return ApiResult.ok(Map.of("bytesBase64", Base64.getEncoder().encodeToString(asset.bytes())));
+        }
+        SessionPrincipal session = authenticateSession(x.exchange(), device, true);
+        if (session.locationId() != store)
+            throw new ApiException(403, "STORE_MISMATCH", "Select this computer's store.", false);
+        try (Connection c = DB.getConnection()) {
+            requireAnyPermission(c, session.userId(), "VIEW_INVENTORY");
+            if (action.equals("screens")) return ApiResult.ok(Map.of("screens",
+                    DeckersTvStore.screens(c, store, device.deviceId(), liveTv)));
+            if (action.equals("playlists")) return ApiResult.ok(Map.of("playlists", DeckersTvStore.playlists(c, store)));
+            if (action.equals("preview")) return ApiResult.ok(Map.of("ads",
+                    DeckersTvStore.catalogPreview(c, store, required(x.body(), "format", 32))));
+            requireAnyPermission(c, session.userId(), "EDIT_ITEM", "COMPANY_PREFERENCES", "COMPANY_CUSTOMIZATION");
+            try {
+                if (action.equals("remove-playlist")) {
+                    if (!DeckersTvStore.removePlaylist(c, store, required(x.body(), "id", 36),
+                            requiredLong(x.body(), "revision")))
+                        throw new ApiException(409, "TV_PLAYLIST_IN_USE",
+                                "The playlist is linked to a screen or has changed. Refresh and check its assignments.", false);
+                    return ApiResult.ok(Map.of("removed", true));
+                }
+                if (action.equals("playlist")) {
+                    var list = GSON.fromJson(x.body(), LanApiClient.TvPlaylist.class);
+                    try {
+                        var saved = DeckersTvStore.savePlaylist(c, store, list);
+                        if (saved == null) throw new ApiException(409, "TV_CHANGED", "Playlist changed. Refresh before saving.", false);
+                        return ApiResult.ok(saved);
+                    } catch (SQLException duplicate) {
+                        if (!"23505".equals(duplicate.getSQLState())) throw duplicate;
+                        throw new ApiException(409, "TV_NAME", "Choose a different playlist name.", false);
+                    }
+                }
+                boolean saved;
+                if (x.body().has("assignments")) {
+                    var batch = readTvSettings(x.body().get("assignments"), LanApiClient.TvSettings[].class);
+                    saved = DeckersTvStore.assign(c, store, batch);
+                } else {
+                    var settings = readTvSettings(x.body(), LanApiClient.TvSettings.class);
+                    saved = DeckersTvStore.configure(c, store, settings);
+                }
+                if (!saved)
+                    throw new ApiException(409, "TV_CHANGED", "Screen changed. Refresh before saving.", false);
+                return ApiResult.ok(Map.of("saved", true));
+            } catch (IllegalArgumentException | com.google.gson.JsonParseException invalid) {
+                throw new ApiException(400, "TV_SETTINGS", "Invalid screen or playlist settings.", false);
+            }
+        }
+    }
+
+    private static <T> T readTvSettings(com.google.gson.JsonElement input, Class<T> type) throws ApiException {
+        try {
+            return GSON.fromJson(input, type);
+        } catch (RuntimeException invalid) {
+            // Gson wraps exceptions from a record constructor, including invalid caption input.
+            throw new ApiException(400, "TV_SETTINGS", "Check the screen settings and caption.", false);
+        }
+    }
+
     private ApiResult searchCatalog(RequestContext context) throws Exception {
         requireMethod(context.exchange(), "POST");
         DevicePrincipal device = authenticateDevice(context.exchange());
@@ -1928,24 +2040,23 @@ public final class LanApiServer implements AutoCloseable {
                     }
                 }
             }
-            appendPosCustomCatalog(connection, rows, searchText, productType,session.locationId());
+            appendPosCustomCatalog(connection, rows, searchText, productType,session.locationId(),false,null);
             ProductVariantService.annotate(connection,rows);
             return ApiResult.ok(Map.of("products", rows));
         }
     }
 
-    private static void appendPosCustomCatalog(Connection c,List<Map<String,Object>> rows,String search,String type,int locationId)throws SQLException{
+    private static void appendPosCustomCatalog(Connection c,List<Map<String,Object>> rows,String search,String type,int locationId,boolean scan,Long familyId)throws SQLException{
         if(type!=null&&!"INVENTORY".equals(type))return;
         try(PreparedStatement check=c.prepareStatement("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='custom_order_items' AND column_name='sell_in_pos')");ResultSet rs=check.executeQuery()){
             if(!rs.next()||!rs.getBoolean(1))return;
         }
-        String q="%"+(search==null?"":search.trim().toLowerCase())+"%";
-        try(PreparedStatement ps=c.prepareStatement(("""
+        String sql = ("""
             SELECT ci.custom_item_id,NULL::bigint,ci.item_name,ci.size,ci.color,ci.description,ci.sku,ci.fixed_price,
                    ci.category_id,custom_stock_value(ci.custom_item_id,NULL,__CUSTOM_STORE__,'quantity_on_hand'),COALESCE(br.name,''),ci.image_url,ci.item_type_id,COALESCE(it.name,'')
             FROM custom_order_items ci LEFT JOIN item_brands br ON br.brand_id=ci.brand_id LEFT JOIN item_types it ON it.item_type_id=ci.item_type_id
             WHERE ci.sell_in_pos AND ci.is_active AND ci.is_archived=FALSE AND ci.product_type='INVENTORY' AND NOT ci.has_variants AND ci.fixed_price IS NOT NULL
-              AND LOWER(CONCAT_WS(' ',ci.item_name,ci.size,ci.color,ci.sku,ci.barcode,br.name)) LIKE ?
+              AND %s
             UNION ALL
             SELECT ci.custom_item_id,v.custom_variant_id,ci.item_name||' â€” '||v.variant_name,
                    COALESCE(NULLIF(v.size,''),ci.size),COALESCE(NULLIF(v.color,''),ci.color),ci.description,v.sku,
@@ -1954,9 +2065,25 @@ public final class LanApiServer implements AutoCloseable {
             FROM custom_order_item_variants v JOIN custom_order_items ci ON ci.custom_item_id=v.custom_item_id
             LEFT JOIN item_brands br ON br.brand_id=ci.brand_id LEFT JOIN item_brands vb ON vb.brand_id=v.brand_id LEFT JOIN item_types it ON it.item_type_id=ci.item_type_id
             WHERE ci.sell_in_pos AND ci.is_active AND ci.is_archived=FALSE AND v.is_active AND ci.product_type='INVENTORY' AND COALESCE(v.fixed_price,ci.fixed_price) IS NOT NULL
-              AND LOWER(CONCAT_WS(' ',ci.item_name,v.variant_name,COALESCE(v.size,ci.size),COALESCE(v.color,ci.color),v.sku,v.barcode,COALESCE(vb.name,br.name))) LIKE ?
+              AND %s
             ORDER BY 3 LIMIT 250
-            """).replace("__CUSTOM_STORE__",Integer.toString(locationId)))){ps.setString(1,q);ps.setString(2,q);try(ResultSet rs=ps.executeQuery()){while(rs.next()){
+            """).replace("__CUSTOM_STORE__",Integer.toString(locationId)).formatted(
+                familyId!=null ? "FALSE" : scan ? LanInventoryService.customScanMatch("ci","custom_order_item_barcodes","custom_item_id")
+                     : "LOWER(CONCAT_WS(' ',ci.item_name,ci.size,ci.color,ci.sku,ci.barcode,br.name)) LIKE ?",
+                familyId!=null ? "ci.has_variants AND ci.custom_item_id=?" : scan ? LanInventoryService.customScanMatch("v","custom_order_item_variant_barcodes","custom_variant_id")
+                     : "LOWER(CONCAT_WS(' ',ci.item_name,v.variant_name,COALESCE(v.size,ci.size),COALESCE(v.color,ci.color),v.sku,v.barcode,COALESCE(vb.name,br.name))) LIKE ?");
+        try(PreparedStatement ps=c.prepareStatement(sql)) {
+            if (familyId!=null) {
+                ps.setLong(1,familyId);
+            } else if (scan) {
+                var candidates = c.createArrayOf("text", BarcodeNormalizer.lookupCandidates(search).toArray());
+                for (int index=1; index<=6; index++) ps.setArray(index,candidates);
+            } else {
+                String q="%"+(search==null?"":search.trim().toLowerCase(java.util.Locale.ROOT))+"%";
+                ps.setString(1,q);
+                ps.setString(2,q);
+            }
+            try(ResultSet rs=ps.executeQuery()){while(rs.next()){
                 long item=rs.getLong(1),variant=rs.getLong(2);boolean hasVariant=!rs.wasNull();
                 Map<String,Object> row=new LinkedHashMap<>();row.put("productId",hasVariant?-1_000_000_000-(int)variant:-(int)item);
                 row.put("name",rs.getString(3));row.put("size",rs.getString(4));row.put("color",rs.getString(5));row.put("flavor","");row.put("description",rs.getString(6));row.put("sku",rs.getString(7));row.put("price",rs.getBigDecimal(8));row.put("productType","INVENTORY");row.put("categoryId",rs.getObject(9));row.put("quantityOnHand",rs.getInt(10));row.put("brandName",rs.getString(11));row.put("imageUrl",rs.getString(12));row.put("itemTypeId",rs.getObject(13));row.put("itemTypeName",rs.getString(14));row.put("searchableText",String.join(" ",row.values().stream().map(String::valueOf).toList()));rows.add(row);
@@ -1994,20 +2121,40 @@ public final class LanApiServer implements AutoCloseable {
             List<Map<String, Object>> rows = exactBarcodeProducts(
                     connection, locationId, BarcodeNormalizer.lookupCandidates(rawIdentifier));
             List<UUID> groups=CatalogBarcodeService.matchingGroups(connection,BarcodeNormalizer.lookupCandidates(rawIdentifier),null);
-            if(!groups.isEmpty()) {
-                if(groups.size()>1||!rows.isEmpty())return Map.of("status","AMBIGUOUS","normalizedIdentifier",normalized,"products",rows);
-                try(PreparedStatement ps=connection.prepareStatement(exactCatalogSql(locationId,"p.group_id=?",500))) {
-                    ps.setInt(1,locationId);ps.setObject(2,groups.get(0));rows=readCatalogRows(ps);
+            rows = new ArrayList<>(rows);
+            rows.addAll(exactSkuProducts(connection, locationId, normalized));
+            appendPosCustomCatalog(connection,rows,rawIdentifier,"INVENTORY",locationId,true,null);
+            boolean direct = !rows.isEmpty();
+            int families = groups.size();
+            try (var ps=connection.prepareStatement("""
+                    SELECT ci.custom_item_id FROM custom_order_items ci
+                    WHERE ci.has_variants AND ci.is_active AND NOT ci.is_archived
+                      AND ci.sell_in_pos AND ci.product_type='INVENTORY' AND
+                    """ + LanInventoryService.customScanMatch("ci","custom_order_item_barcodes","custom_item_id"))) {
+                var codes=connection.createArrayOf("text",BarcodeNormalizer.lookupCandidates(rawIdentifier).toArray());
+                for(int i=1;i<=3;i++) ps.setArray(i,codes);
+                try (var rs=ps.executeQuery()) {
+                    while (rs.next()) {
+                        families++;
+                        appendPosCustomCatalog(connection,rows,rawIdentifier,"INVENTORY",locationId,true,rs.getLong(1));
+                    }
                 }
-                ProductVariantService.annotate(connection,rows);
-                return Map.of("status","VARIANT_CHOICES","normalizedIdentifier",normalized,"products",rows);
             }
-            if (rows.isEmpty()) {
-                rows = exactSkuProducts(connection, locationId, normalized);
+            for (UUID group : groups) {
+                try(PreparedStatement ps=connection.prepareStatement(exactCatalogSql(locationId,"p.group_id=?",500))) {
+                    ps.setInt(1,locationId);
+                    ps.setObject(2,group);
+                    rows.addAll(readCatalogRows(ps));
+                }
             }
-            appendPosCustomCatalog(connection,rows,rawIdentifier,"INVENTORY",locationId);
+            var seen = new java.util.HashSet<>();
+            rows.removeIf(row -> !seen.add(row.get("productId")));
             ProductVariantService.annotate(connection,rows);
-            String status = rows.isEmpty() ? "NOT_FOUND" : rows.size() == 1 ? "MATCH" : "AMBIGUOUS";
+            String status;
+            if (families == 1 && !direct) status = "VARIANT_CHOICES";
+            else if (rows.isEmpty()) status = "NOT_FOUND";
+            else if (families > 0 || rows.size() > 1 || BarcodeNormalizer.reusedLabel(normalized)) status = "AMBIGUOUS";
+            else status = "MATCH";
             return Map.of(
                     "status", status,
                     "normalizedIdentifier", normalized,
@@ -2056,7 +2203,7 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private static String exactCatalogSql(int locationId, String matchExpression) {
-        return exactCatalogSql(locationId,matchExpression,3);
+        return exactCatalogSql(locationId,matchExpression,500);
     }
 
     private static String exactCatalogSql(int locationId, String matchExpression,int limit) {
@@ -2356,7 +2503,13 @@ public final class LanApiServer implements AutoCloseable {
         SessionPrincipal session=authenticateSession(context.exchange(),device,true);
         String query=optional(context.body(),"query",300);
         try(Connection connection=DB.getConnection()){
-            try{return ApiResult.ok(Map.of("items",LanInventoryService.receivingSearch(connection,query,session.userId(),session.locationId())));}
+            try{
+                if(context.body().has("scan") && context.body().get("scan").getAsBoolean()){
+                    var exact=LanInventoryService.receivingSearch(connection,query,session.userId(),session.locationId(),true);
+                    if(!exact.isEmpty() || BarcodeNormalizer.reusedLabel(query)) return ApiResult.ok(Map.of("items",exact));
+                }
+                return ApiResult.ok(Map.of("items",LanInventoryService.receivingSearch(connection,query,session.userId(),session.locationId())));
+            }
             catch(LanInventoryService.RuleViolation ex){throw apiException(ex);}
         }
     }
@@ -2428,6 +2581,21 @@ public final class LanApiServer implements AutoCloseable {
             throw new ApiException("42501".equals(state)?403:409,"PRODUCT_MERGE_REJECTED",message,false);
         }catch(LanProductAdminService.RuleViolation ex){c.rollback();throw apiException(ex);}
         catch(Exception ex){c.rollback();throw ex;}finally{c.setAutoCommit(true);}}
+    }
+
+    private ApiResult socialMediaRead(RequestContext context)throws Exception {
+        requireMethod(context.exchange(),"POST");
+        var config=DatabaseConfig.load();
+        var grant=remoteGateway(context.exchange()) ? null : SocialMediaAccess.authorize(context.exchange(),config);
+        if(grant==null)throw new ApiException(403,"SOCIAL_DENIED","Social access is disabled or not paired.",false);
+        context.exchange().setAttribute("smartstock.locationId",grant.location());
+        try(Connection c=DB.getConnection()){
+            c.setReadOnly(true);
+            c.setAutoCommit(false);
+            try{return ApiResult.ok(SocialMediaAccess.read(c,grant,context.body()));}
+            catch(IllegalArgumentException ex){throw new ApiException(400,"SOCIAL_INPUT","Invalid catalogue request.",false);}
+            finally{c.rollback();}
+        }
     }
 
     private ApiResult inventoryList(RequestContext context)throws Exception{
@@ -2834,6 +3002,34 @@ public final class LanApiServer implements AutoCloseable {
         return hasAnyPermission(connection, user, "MANAGE_CUSTOM_ORDER_ITEMS", "CUSTOM_ORDER_ITEMS", "MANAGE_CUSTOM_ORDERS");
     }
 
+    private ApiResult studioSublimationSize(RequestContext context) throws Exception {
+        requireMethod(context.exchange(), "POST");
+        var device = authenticateDevice(context.exchange());
+        var session = authenticateSession(context.exchange(), device, true);
+        if (requiredLong(context.body(), "locationId") != session.locationId())
+            throw new ApiException(409, "STORE_CHANGED", "The active store changed. Reload the catalog.", false);
+        try (var connection = DB.getConnection()) {
+            StudioDeviceEnrollmentService.requireAllowed(connection, device.deviceId());
+            if (!canEditSublimationSetup(connection, session.userId()))
+                throw new ApiException(403, "FORBIDDEN", "Catalog permission is required to save template sizes.", false);
+            connection.setAutoCommit(false);
+            try {
+                var expected = GSON.fromJson(context.body().get("expected"), LanApiClient.SublimationTemplate.class);
+                StudioSublimationCatalog.saveSize(connection, expected, context.body());
+                connection.commit();
+                return ApiResult.ok(Map.of("saved", true));
+            } catch (IllegalArgumentException | com.google.gson.JsonParseException ex) {
+                connection.rollback();
+                throw new ApiException(400, "VALIDATION_ERROR", ex.getMessage(), false);
+            } catch (Exception ex) {
+                connection.rollback();
+                throw ex;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
     private ApiResult studioSublimationSetup(RequestContext context) throws Exception {
         requireMethod(context.exchange(), "POST");
         DevicePrincipal device = authenticateDevice(context.exchange());
@@ -2889,6 +3085,26 @@ public final class LanApiServer implements AutoCloseable {
         return ApiResult.ok(catalog);
     }
 
+    private record LiveGrant(UUID session, StudioLiveTemplates.Key key, Set<Integer> stores) {}
+    private final Map<LiveGrant,Long> driveGrants = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void checkLiveDriveAccess(LiveGrant grant,long now)throws Exception{
+        driveGrants.values().removeIf(expiry -> expiry <= now);
+        if(driveGrants.containsKey(grant))return;
+        var key=grant.key();
+        var catalog=SmartDriveLibraryGateway.catalog(grant.stores(),key.kind());
+        for(var item:catalog.getAsJsonArray("templates")){
+            var row=item.getAsJsonObject();
+            if(key.template().toString().equals(row.get("id").getAsString())
+                    &&key.kind().equals(row.get("kind").getAsString())
+                    &&key.store()==row.get("storageStoreId").getAsInt()){
+                driveGrants.put(grant,now+10_000);
+                return;
+            }
+        }
+        throw new SecurityException("This template is unavailable.");
+    }
+
     private ApiResult studioTemplates(RequestContext context)throws Exception{
         requireMethod(context.exchange(),"POST");DevicePrincipal device=authenticateDevice(context.exchange());
         SessionPrincipal session=authenticateSession(context.exchange(),device,true);
@@ -2899,7 +3115,8 @@ public final class LanApiServer implements AutoCloseable {
             throw new ApiException(400,"VALIDATION_ERROR","Unknown document operation.",false);
         if(designSpace&&!Set.of("LIST","GET","READ","BEGIN","CHUNK","FINISH","ABORT").contains(templateAction))
             throw new ApiException(400,"VALIDATION_ERROR","Unknown Design Space job operation.",false);
-        if(!designSpace&&!documents&&SmartDriveLibraryGateway.configured()&&!Set.of("LIST","GET","READ").contains(templateAction)&&
+        boolean live=Set.of("LIVE_JOIN","LIVE_SYNC","LIVE_LEAVE").contains(templateAction);
+        if(!live&&!designSpace&&!documents&&SmartDriveLibraryGateway.configured()&&!Set.of("LIST","GET","READ").contains(templateAction)&&
                 !templateAction.startsWith("QUEUE_")&&!templateAction.startsWith("RECORD_")) {
             throw new ApiException(409,"SMARTDRIVE_CUTOVER","The legacy library is read-only. Open the shared design from SmartDrive, or use Save As to save a new file on the drive.",false);
         }
@@ -2931,6 +3148,29 @@ public final class LanApiServer implements AutoCloseable {
                 }
                 return result;
             };
+            if(live){
+                if(device.remoteAdmin()||!allowed.contains(session.locationId()))
+                    throw new SecurityException("Sign in on an approved SmartStudio device.");
+                int source=context.body().get("storageStoreId").getAsInt();
+                var key=new StudioLiveTemplates.Key(badge?"BADGE":kind,source,
+                        UUID.fromString(required(context.body(),"id",36)),badge?session.locationId():0);
+                var editor=new StudioLiveTemplates.Editor(session.sessionId(),UUID.fromString(required(context.body(),"window",36)));
+                if(!templateAction.equals("LIVE_LEAVE")){
+                    if(SmartDriveLibraryGateway.configured()){
+                        checkLiveDriveAccess(new LiveGrant(session.sessionId(),key,Set.copyOf(allowed)),System.currentTimeMillis());
+                    }else{
+                        JsonObject access=new JsonObject();
+                        access.addProperty("action","GET");
+                        access.addProperty("id",key.template().toString());
+                        access.addProperty("storageStoreId",source);
+                        StudioTemplateLibraryRouter.Store metadata=badge
+                                ?(location,request)->StudioTemplateStore.current().liveMetadata(location,key.template().toString())
+                                :storage;
+                        new StudioTemplateLibraryRouter(stores,allowed,session.locationId(),metadata).execute(access);
+                    }
+                }
+                return ApiResult.ok(StudioLiveTemplates.LIVE.exchange(key,editor,context.body(),System.currentTimeMillis()));
+            }
             if(badge && required(context.body(),"action",20).startsWith("QUEUE_")) {
                 JsonObject access=context.body().deepCopy();access.addProperty("action","GET");
                 JsonObject head=(JsonObject)new StudioTemplateLibraryRouter(stores,allowed,session.locationId(),storage).execute(access);
@@ -3282,6 +3522,7 @@ public final class LanApiServer implements AutoCloseable {
                         """)){
                     p.setString(1,ref);p.setLong(2,id);p.executeUpdate();
                 }
+                if (id > 0) ProductMediaSync.announce(c,id,"main",ref,0,0,session.locationId(),device.deviceId(),session.userId());
                 Map<String,Object> result=Map.of("status","imported","reference",ref);
                 completeIdempotency(c,device.deviceId(),key,result);c.commit();return ApiResult.ok(result);
             }catch(Exception e){c.rollback();throw e;}finally{c.setAutoCommit(true);}
@@ -4100,7 +4341,13 @@ public final class LanApiServer implements AutoCloseable {
     }
     private ApiResult customOrderDashboard(RequestContext x)throws Exception {
         requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);
-        try(Connection c=DB.getConnection()){requireAnyPermission(c,s.userId(),"ORDERS_MANAGER_DASHBOARD","MANAGE_CUSTOM_ORDERS");if("DELIVERED".equals(optional(x.body(),"view",30)))return ApiResult.ok(Map.of("delivered",LanOrdersDashboardService.delivered(c,s.locationId(),"ALL".equals(optional(x.body(),"range",30)))));AuthenticatedUser u=loadUser(c,s.userId(),s.locationId());return ApiResult.ok(Map.of("dashboard",LanOrdersDashboardService.load(c,s.locationId(),java.time.ZoneId.of(u.locationTimezone()))));}
+        try(Connection c=DB.getConnection()){requireAnyPermission(c,s.userId(),"ORDERS_MANAGER_DASHBOARD","MANAGE_CUSTOM_ORDERS");if("DELIVERED".equals(optional(x.body(),"view",30)))return ApiResult.ok(Map.of("delivered",LanOrdersDashboardService.delivered(c,s.locationId(),"ALL".equals(optional(x.body(),"range",30)))));AuthenticatedUser u=loadUser(c,s.userId(),s.locationId());var zone=java.time.ZoneId.of(u.locationTimezone());
+            if ("MANAGEMENT".equals(optional(x.body(),"view",30))) {
+                return ApiResult.ok(Map.of("report",OrdersManagementReport.load(c,s.locationId(),zone,
+                        date(x.body(),"start"),date(x.body(),"end"))));
+            }
+            return ApiResult.ok(Map.of("dashboard",LanOrdersDashboardService.load(c,s.locationId(),zone)));
+        }
     }
     private ApiResult assignCustomOrder(RequestContext x)throws Exception {
         requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);String key=requireIdempotencyKey(x,"A valid idempotency key is required for this order assignment."),operation="custom-orders.assign.v1",hash=LanSecurity.sha256(GSON.toJson(x.body()));
@@ -4198,6 +4445,36 @@ public final class LanApiServer implements AutoCloseable {
             closeOverride(c,override,operation);
             completeIdempotency(c,d.deviceId(),key,result);c.commit();return ApiResult.ok(result);}catch(ApiException e){c.rollback();throw e;}catch(SQLException e){c.rollback();throw new ApiException(409,"TIME_CLOCK_CHANGE_REJECTED","The change could not be completed.",false);}catch(Exception e){c.rollback();throw e;}finally{ServerTimeClockManager.clearRequest();c.setAutoCommit(true);}}}
     private static ServerTimeClockManager.PayrollSummary findPayroll(ServerTimeClockManager.PayrollDashboard d,ServerTimeClockManager.PayrollSummary w){if(d==null||d.summaries()==null||w==null)return null;for(ServerTimeClockManager.PayrollSummary p:d.summaries())if(p.userId()==w.userId()&&java.util.Objects.equals(p.payPeriodStart(),w.payPeriodStart())&&java.util.Objects.equals(p.payPeriodEnd(),w.payPeriodEnd()))return p;return null;}
+    private ApiResult shiftGreetings(RequestContext x) throws Exception {
+        requireMethod(x.exchange(), "POST");
+        DevicePrincipal device = authenticateDevice(x.exchange());
+        SessionPrincipal session = authenticateSession(x.exchange(), device, true);
+        int location = session.locationId();
+        if (requiredLong(x.body(), "locationId") != location)
+            throw new ApiException(409, "STORE_CHANGED", "Reopen Time Clock at the active store.", false);
+        String action = required(x.body(), "action", 24);
+        ShiftGreetingStore store = ShiftGreetingStore.current();
+        try (Connection c = DB.getConnection()) {
+            if ("CURRENT".equals(action)) {
+                requireAnyPermission(c, session.userId(), "TIME_CLOCK");
+                AuthenticatedUser user = loadUser(c, session.userId(), location);
+                var today = ShiftGreetings.storeDate(java.time.Instant.now(), user.locationTimezone());
+                var punch = ShiftGreetings.Punch.valueOf(required(x.body(), "punch", 12));
+                var card = store.currentCard(c, location, session.userId(), today, punch);
+                return ApiResult.ok(card.isEmpty() ? Map.of() : Map.of("card", card.get()));
+            }
+            requireAnyPermission(c, session.userId(), "TIME_CLOCK_MANAGEMENT");
+            if ("LIST".equals(action)) return ApiResult.ok(Map.of("schedule", store.read(location)));
+            if (!"SAVE".equals(action)) throw new IllegalArgumentException("Unknown greeting action.");
+            var schedule = GSON.fromJson(x.body().get("schedule"), ShiftGreetings.Schedule.class);
+            return ApiResult.ok(Map.of("schedule", store.save(location, schedule)));
+        } catch (ShiftGreetingStore.Conflict ex) {
+            throw new ApiException(409, "GREETINGS_CHANGED", ex.getMessage(), false);
+        } catch (IllegalArgumentException | java.time.DateTimeException | com.google.gson.JsonParseException ex) {
+            throw new ApiException(400, "INVALID_GREETING", ex.getMessage(), false);
+        }
+    }
+
     private static void bindTimeClock(SessionPrincipal s,AuthenticatedUser u){ServerTimeClockManager.bindRequest(s.userId(),s.locationId(),u.locationName(),u.locationTimezone(),displayName(u));}
     private ApiResult employeeBadgeData(RequestContext x)throws Exception{requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);int userId=requiredInt(x.body(),"userId");try(Connection c=DB.getConnection()){requireAnyPermission(c,s.userId(),"EMPLOYEE_MANAGEMENT");try{return ApiResult.ok(Map.of("employee",BadgePrintService.loadEmployeeBadgeData(c,userId,s.locationId())));}catch(IllegalArgumentException e){throw new ApiException(404,"EMPLOYEE_NOT_FOUND",e.getMessage(),false);}}}
     private ApiResult employeeBadgePrinted(RequestContext x)throws Exception{requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);String key=requireIdempotencyKey(x,"A valid idempotency key is required to record badge printing."),operation="employees.badge-printed.v1",hash=LanSecurity.sha256(GSON.toJson(x.body()));int userId=requiredInt(x.body(),"userId");try(Connection c=DB.getConnection()){c.setAutoCommit(false);try{requireAnyPermission(c,s.userId(),"EMPLOYEE_MANAGEMENT");Map<String,Object>old=loadIdempotentResult(c,d.deviceId(),key,operation,hash);if(old!=null){c.commit();return ApiResult.ok(old);}BadgePrintService.incrementBadgePrintCount(c,userId,s.locationId());Map<String,Object>result=Map.of("recorded",true);completeIdempotency(c,d.deviceId(),key,result);c.commit();return ApiResult.ok(result);}catch(IllegalArgumentException e){c.rollback();throw new ApiException(404,"EMPLOYEE_NOT_FOUND",e.getMessage(),false);}catch(Exception e){c.rollback();throw e;}finally{c.setAutoCommit(true);}}}
@@ -5073,6 +5350,10 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private ApiException customOrderWorkflowSqlException(SQLException failure) {
+        if ("42501".equals(failure.getSQLState()) && "Only an administrator can discount the remaining balance.".equals(failure.getMessage()))
+            return new ApiException(403,"FORBIDDEN",failure.getMessage(),false);
+        if ("22023".equals(failure.getSQLState()) && String.valueOf(failure.getMessage()).startsWith("Balance discount"))
+            return new ApiException(409,"CUSTOM_ORDER_REJECTED",failure.getMessage(),false);
         if (failure instanceof CustomerCreditHold.Rejected hold) return creditHoldRejection(hold);
         if (failure instanceof CustomOrderCredit.DepositRequired deposit)
             return new ApiException(409,"CUSTOM_ORDER_DEPOSIT_REQUIRED",deposit.getMessage(),false);
@@ -5083,6 +5364,7 @@ public final class LanApiServer implements AutoCloseable {
     }
     private ApiResult customOrderWorkflowRead(RequestContext x)throws Exception{requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);try(Connection c=DB.getConnection()){String action=required(x.body(),"action",40);requireAnyPermission(c,s.userId(),"CREATE_CUSTOM_ORDER","MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_LOOKUP","CUSTOM_ORDER_OVERRIDES");Map<String,Object>r=new LinkedHashMap<>();switch(action){case"CURRENT_MINE"->r.put("orders",LanCustomOrderWorkflowService.currentAssignedOrders(c,s.locationId(),s.userId()));case"ALL"->r.put("orders",LanCustomOrderWorkflowService.allOrders(c,s.locationId(),optional(x.body(),"search",500)));case"MINE"->r.put("orders",LanCustomOrderWorkflowService.orders(c,s.locationId(),s.userId(),"",500));case"LOOKUP"->r.put("orders",LanCustomOrderWorkflowService.lookupOrders(c,s.locationId(),optional(x.body(),"search",500),100));case"CANCELLATION_LINES"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_OVERRIDES");r.put("lines",LanCustomOrderWorkflowService.cancellationLines(c,requiredLong(x.body(),"orderId"),s.locationId()));}case"RETURNS"->r.put("lines",LanCustomOrderWorkflowService.returnLines(c,requiredLong(x.body(),"orderId"),s.locationId()));case"DELIVERIES"->r.put("lines",LanCustomOrderWorkflowService.deliveryLines(c,requiredLong(x.body(),"orderId"),s.locationId()));case"PRODUCTION"->r.put("lines",LanCustomOrderWorkflowService.productionLines(c,requiredLong(x.body(),"orderId"),s.locationId()));case"PRICING"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS");try{r.put("pricing",CustomOrderPricingService.details(c,requiredLong(x.body(),"orderId"),s.locationId()));}catch(SQLException ex){throw customOrderWorkflowSqlException(ex);}}case"EDIT_DRAFT"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");try{r.put("draft",CustomOrderAmendmentService.read(c,requiredLong(x.body(),"orderId"),s.locationId(),false));}catch(SQLException ex){throw customOrderWorkflowSqlException(ex);}}case"DETAILS_V2"->r.put("orderDetails",CustomOrderDetailsService.read(c,requiredLong(x.body(),"orderId"),s.locationId()));case"DETAILS"->r.put("details",LanCustomOrderWorkflowService.details(c,requiredLong(x.body(),"orderId"),s.locationId()));default->throw new ApiException(400,"VALIDATION_ERROR","The custom order lookup is invalid.",false);}return ApiResult.ok(r);}}
     private ApiResult customOrderWorkflowMutation(RequestContext x)throws Exception{requireMethod(x.exchange(),"POST");DevicePrincipal d=authenticateDevice(x.exchange());SessionPrincipal s=authenticateSession(x.exchange(),d,true);String action=required(x.body(),"action",40),key=requireIdempotencyKey(x,"A valid idempotency key is required for this custom order change."),op="custom-orders.workflow."+action.toLowerCase(java.util.Locale.ROOT)+".v1",hash=overrideRequestHash(x.body(),s);try(Connection c=DB.getConnection()){c.setAutoCommit(false);try{if("REVERSE_PAYMENT".equals(action))requireAnyPermission(c,s.userId(),"REVERSE_CUSTOM_ORDER_PAYMENTS");if("SET_DUE_DATE".equals(action))requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");if("CANCEL_ORDER".equals(action))requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_OVERRIDES");if("FINALIZE_PRICE".equals(action))requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS");if("DEPOSIT_REFUND".equals(action))requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_RETURNS","CUSTOM_ORDER_REFUNDS","CUSTOM_ORDER_OVERRIDES");if("EDIT_LINES".equals(action))requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");
+        if("DISCOUNT_BALANCE".equals(action))LanCustomOrderWorkflowService.requireDiscountAdmin(c,s.userId());
         if("OVERPAYMENT_REFUND".equals(action))requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_RETURNS","CUSTOM_ORDER_REFUNDS","CUSTOM_ORDER_OVERRIDES");
         Map<String,Object>old=loadIdempotentResult(c,d.deviceId(),key,op,hash);if(old!=null){c.commit();return ApiResult.ok(old);}AuthenticatedUser u=loadUser(c,s.userId(),s.locationId());String deviceName=loadDeviceDisplayName(c,d.deviceId());long orderId=requiredLong(x.body(),"orderId");
         var override = openOverride(c,d,s,x.body(),"CUSTOM_ORDER",Long.toString(orderId));
@@ -5100,12 +5382,23 @@ public final class LanApiServer implements AutoCloseable {
                         required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",2000),
                         s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);
             }
+            case "DISCOUNT_BALANCE" -> {
+                BigDecimal balance,total;
+                try {
+                    balance=new BigDecimal(required(x.body(),"expectedBalance",32));
+                    total=new BigDecimal(required(x.body(),"expectedTotal",32));
+                } catch (NumberFormatException invalid) {
+                    throw new ApiException(400,"VALIDATION_ERROR","Reload the order to confirm the balance.",false);
+                }
+                LanCustomOrderWorkflowService.discountBalance(c,orderId,s.locationId(),balance,total,
+                        required(x.body(),"reason",500),s.userId(),displayName(u),d.deviceId().toString(),deviceName);
+            }
             case "CHARGE_BALANCE" -> {
                 requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");
                 LanCustomOrderWorkflowService.chargeBalance(c,orderId,s.locationId(),s.userId(),displayName(u),
                         d.deviceId().toString(),deviceName,message -> approveCustomOrderCredit(c,d,s,x.body(),message));
             }
-            case"REVERSE_PAYMENT"->{LanCustomOrderWorkflowService.reversePayment(c,orderId,requiredLong(x.body(),"paymentId"),optional(x.body(),"reference",500),required(x.body(),"reason",2000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"SET_DUE_DATE"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.setMissingDueDate(c,orderId,required(x.body(),"dueDate",10),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"FINALIZE_PRICE"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS");finalizeCustomOrderPrice(c,d,s,u,orderId,x.body());}case"DEPOSIT_REFUND"->{requireCustomOrderRefundApproval(c,d,s,x.body());LanCustomOrderWorkflowService.refundPendingDeposit(c,orderId,x.body().get("amount").getAsBigDecimal(),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",2000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"CANCEL_ORDER"->{LanCustomOrderWorkflowService.ReturnRequest[] returns=GSON.fromJson(x.body().get("returns"),LanCustomOrderWorkflowService.ReturnRequest[].class);LanCustomOrderWorkflowService.returnAndCancel(c,orderId,returns==null?List.of():List.of(returns),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"PAYMENT"->{requireAnyPermission(c,s.userId(),"CREATE_CUSTOM_ORDER","MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_PAYMENTS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.payment(c,orderId,x.body().get("amount").getAsBigDecimal(),required(x.body(),"method",30),optional(x.body(),"reference",500),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"PRODUCTION"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_PRODUCTION_STEPS","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.production(c,orderId,ids==null?List.of():List.of(ids),required(x.body(),"status",40),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"CALL_LINES"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.recordLineCall(c,orderId,ids==null?List.of():List.of(ids),required(x.body(),"status",40),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"DELIVER_LINES"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.deliver(c,orderId,ids==null?List.of():List.of(ids),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName,approveUnpricedDelivery(c,d,s,u,orderId,x.body()));}case"DELIVER_ORDER"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.markOrderDelivered(c,orderId,s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName,approveUnpricedDelivery(c,d,s,u,orderId,x.body()));}case"LINE_RETURN"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_RETURNS","CUSTOM_ORDER_REFUNDS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.ReturnRequest[]requests=GSON.fromJson(x.body().get("returns"),LanCustomOrderWorkflowService.ReturnRequest[].class);BigDecimal total=BigDecimal.ZERO;if(requests!=null)for(var r:requests)if(r.amount()!=null)total=total.add(r.amount());BigDecimal limit=BigDecimal.ZERO;try(PreparedStatement ps=c.prepareStatement("SELECT COALESCE(custom_order_refund_approval_limit,0) FROM company_customization WHERE location_id=?")){ps.setInt(1,s.locationId());try(ResultSet rs=ps.executeQuery()){if(rs.next())limit=rs.getBigDecimal(1);}}if(limit!=null&&limit.signum()>0&&total.compareTo(limit)>0&&!hasAnyPermission(c,s.userId(),"CUSTOM_ORDER_REFUND_APPROVAL","CUSTOM_ORDER_OVERRIDES")){String reason=required(x.body(),"approvalReason",2000);consumeApproval(c,d,s,optional(x.body(),"approvalToken",512),"CUSTOM_ORDER_REFUND_APPROVAL","Custom Order Refund Approval",reason);}LanCustomOrderWorkflowService.lineReturn(c,orderId,requests==null?List.of():List.of(requests),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}default->throw new ApiException(400,"VALIDATION_ERROR","The custom order change is invalid.",false);}Map<String,Object>result=Map.of("updated",true);
+            case"REVERSE_PAYMENT"->{LanCustomOrderWorkflowService.reversePayment(c,orderId,requiredLong(x.body(),"paymentId"),optional(x.body(),"reference",500),required(x.body(),"reason",2000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"SET_DUE_DATE"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.setMissingDueDate(c,orderId,required(x.body(),"dueDate",10),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"FINALIZE_PRICE"->{requireAnyPermission(c,s.userId(),"MANAGE_CUSTOM_ORDERS");finalizeCustomOrderPrice(c,d,s,u,orderId,x.body());}case"DEPOSIT_REFUND"->{requireCustomOrderRefundApproval(c,d,s,x.body());LanCustomOrderWorkflowService.refundPendingDeposit(c,orderId,x.body().get("amount").getAsBigDecimal(),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",2000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"CANCEL_ORDER"->{LanCustomOrderWorkflowService.ReturnRequest[] returns=GSON.fromJson(x.body().get("returns"),LanCustomOrderWorkflowService.ReturnRequest[].class);LanCustomOrderWorkflowService.returnAndCancel(c,orderId,returns==null?List.of():List.of(returns),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"PAYMENT"->{requireAnyPermission(c,s.userId(),"CREATE_CUSTOM_ORDER","MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_PAYMENTS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.payment(c,orderId,x.body().get("amount").getAsBigDecimal(),required(x.body(),"method",30),optional(x.body(),"reference",500),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"PRODUCTION"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_PRODUCTION_STEPS","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.production(c,orderId,ids==null?List.of():List.of(ids),required(x.body(),"status",40),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"CALL_LINES"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.recordLineCall(c,orderId,ids==null?List.of():List.of(ids),required(x.body(),"status",40),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}case"DELIVER_LINES"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","CUSTOM_ORDER_OVERRIDES");Long[]ids=GSON.fromJson(x.body().get("lineIds"),Long[].class);LanCustomOrderWorkflowService.deliver(c,orderId,ids==null?List.of():List.of(ids),optional(x.body(),"notes",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName,approveUnpricedDelivery(c,d,s,u,orderId,x.body()),message -> approveCustomOrderCredit(c,d,s,x.body(),message));}case"DELIVER_ORDER"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_DELIVERY","MANAGE_CUSTOM_ORDERS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.markOrderDelivered(c,orderId,s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName,approveUnpricedDelivery(c,d,s,u,orderId,x.body()),message -> approveCustomOrderCredit(c,d,s,x.body(),message));}case"LINE_RETURN"->{requireAnyPermission(c,s.userId(),"CUSTOM_ORDER_LINE_RETURNS","CUSTOM_ORDER_REFUNDS","CUSTOM_ORDER_OVERRIDES");LanCustomOrderWorkflowService.ReturnRequest[]requests=GSON.fromJson(x.body().get("returns"),LanCustomOrderWorkflowService.ReturnRequest[].class);BigDecimal total=BigDecimal.ZERO;if(requests!=null)for(var r:requests)if(r.amount()!=null)total=total.add(r.amount());BigDecimal limit=BigDecimal.ZERO;try(PreparedStatement ps=c.prepareStatement("SELECT COALESCE(custom_order_refund_approval_limit,0) FROM company_customization WHERE location_id=?")){ps.setInt(1,s.locationId());try(ResultSet rs=ps.executeQuery()){if(rs.next())limit=rs.getBigDecimal(1);}}if(limit!=null&&limit.signum()>0&&total.compareTo(limit)>0&&!hasAnyPermission(c,s.userId(),"CUSTOM_ORDER_REFUND_APPROVAL","CUSTOM_ORDER_OVERRIDES")){String reason=required(x.body(),"approvalReason",2000);consumeApproval(c,d,s,optional(x.body(),"approvalToken",512),"CUSTOM_ORDER_REFUND_APPROVAL","Custom Order Refund Approval",reason);}LanCustomOrderWorkflowService.lineReturn(c,orderId,requests==null?List.of():List.of(requests),required(x.body(),"method",30),optional(x.body(),"reference",500),required(x.body(),"reason",3000),s.locationId(),s.userId(),displayName(u),d.deviceId().toString(),deviceName);}default->throw new ApiException(400,"VALIDATION_ERROR","The custom order change is invalid.",false);}Map<String,Object>result=Map.of("updated",true);
             if ("CANCEL_ORDER".equals(action)) closeOverride(c,override,"Cancelled custom order "+orderId);
             completeIdempotency(c,d.deviceId(),key,result);c.commit();return ApiResult.ok(result);}catch(SQLException e){c.rollback();throw customOrderWorkflowSqlException(e);}catch(Exception e){c.rollback();throw e;}finally{ServerRequestIdentity.clear();c.setAutoCommit(true);}}}
 
@@ -5433,7 +5726,14 @@ public final class LanApiServer implements AutoCloseable {
             try {
                 AuthenticatedUser user=loadUser(c,session.userId(),session.locationId());bindServerIdentity(c,device,session,user);
                 Object result=BalanceSheetWorkspaceService.execute(c,required(x.body(),"workspaceAction",40),x.body());c.commit();return ApiResult.ok(result);
-            }catch(Exception ex){c.rollback();if(ex instanceof BalanceSheetWorkspaceService.Conflict)throw new ApiException(409,"BALANCE_SHEET_CONFLICT",ex.getMessage(),false);throw ex;}
+            } catch (Exception ex) {
+                c.rollback();
+                if (ex instanceof BalanceSheetWorkspaceService.Conflict)
+                    throw new ApiException(409, "BALANCE_SHEET_CONFLICT", ex.getMessage(), false);
+                if (ex instanceof BalanceSheetWorkspaceService.Validation)
+                    throw new ApiException(400, "VALIDATION_ERROR", ex.getMessage(), false);
+                throw ex;
+            }
             finally{ServerRequestIdentity.clear();}
         }
     }
@@ -5699,7 +5999,8 @@ public final class LanApiServer implements AutoCloseable {
     private ApiResult customerAccountOpenBalances(RequestContext context)throws Exception{
         requireMethod(context.exchange(),"POST");DevicePrincipal device=authenticateDevice(context.exchange());
         SessionPrincipal session=authenticateSession(context.exchange(),device,true);int id=requiredInt(context.body(),"customerId");
-        try(Connection c=DB.getConnection()){try{LanCustomerAccountService.requireVisible(c,id,session.locationId());return ApiResult.ok(Map.of("balances",LanCustomerAccountService.openBalances(c,id,session.userId())));}
+        boolean includeItems=context.body().has("includeItems")&&context.body().get("includeItems").getAsBoolean();
+        try(Connection c=DB.getConnection()){try{LanCustomerAccountService.requireVisible(c,id,session.locationId());return ApiResult.ok(Map.of("balances",LanCustomerAccountService.openBalances(c,id,session.userId(),includeItems)));}
             catch(LanCustomerAccountService.RuleViolation ex){throw apiException(ex);}}
     }
     private ApiResult customerAccountPaymentReceipt(RequestContext context)throws Exception{
@@ -6433,6 +6734,8 @@ public final class LanApiServer implements AutoCloseable {
                 p.setInt(6, session.userId()); p.executeUpdate();
             }
             if(sharedDraft) ProductAdDraftStore.decide(c,productId,kind,context.body().get("draftRevision").getAsLong(),session.userId(),"approved");
+            ProductMediaSync.announce(c,productId,kind,reference,image.getWidth(),image.getHeight(),
+                    session.locationId(),device.deviceId(),session.userId());
             c.commit();
             return ApiResult.ok(Map.of("reference", reference, "kind", kind));
             } catch (Exception error) { c.rollback(); throw error; }
@@ -8057,6 +8360,7 @@ public final class LanApiServer implements AutoCloseable {
         String path = exchange.getRequestURI().getPath();
         int limit = StudioPdfOcrService.PATH.equals(path) ? StudioPdfOcrService.MAX_BASE64_CHARS + 1024
                 : StudioImageGeneration.PATH.equals(path) ? StudioImageGeneration.MAX_BODY_BYTES
+                : SocialMediaAccess.PATH.equals(path) ? 2048
                 : StoreKeyPeer.PATH.equals(path) ? 8 * 1024
                 : "/v1/studio/remove-background".equals(path) ? 8 * 1024 * 1024 + 1024
                 : "/v1/products/ad-draft".equals(path) ? MAX_CLOUD_FILE_BODY_BYTES

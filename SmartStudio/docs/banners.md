@@ -26,10 +26,10 @@ replace the source. Canvas previews use source subsampling to at most 2,048
 pixels per side; library previews use at most 1,200. AI background processing
 retains its separate 6 MiB / 12 MP input limit.
 
-**Local banner templates support up to 5 GiB** for both the archive file and
-its expanded contents, including metadata. Design JSON is capped at 16 MiB;
-individual assets share that total budget. Archive overhead counts toward the
-file-size limit, so leave a little headroom below the exact 5 GiB boundary.
+**Local banner templates support up to 10 GiB** for both the archive file and
+its expanded contents, including metadata. Design JSON is capped at 48 MiB.
+Individual assets share that total budget. Archive overhead counts toward the
+file-size limit, so leave a little headroom below the exact 10 GiB boundary.
 
 Large .sspub files use ZIP64. Save/open stream one asset at a time with small
 buffers. Original image data is stored in an immutable content-addressed
@@ -44,12 +44,12 @@ be rebuilt by reopening the saved templates.
 **Save**, Ctrl+S and **Save to template library** use the separate local
 `template-library/banners` folder. **Export template file** writes a portable
 .sspub to a chosen location. Large Format Printing applies these limits to its
-local templates. Server-shared card and label libraries use their own limits.
+local templates. Shared card, label, bill book and sublimation templates have the same size limit.
 Older Studio versions cannot open templates beyond their old size limits.
 
 Allow disk space for the saved template, its cached source assets and temporary
-save/export files. Saving over an existing 5 GiB template may require roughly
-another 5 GiB for the atomic replacement, in addition to its asset cache. PDF
+save/export files. Saving over an existing 10 GiB template may require roughly
+another 10 GiB for the atomic replacement, in addition to its asset cache. PDF
 scratch space can be larger than the template. File I/O and checksums take time
 at these sizes; loading/saving runs in background workers. ZIP64 files require
 a filesystem that supports files over 4 GiB (for example NTFS or exFAT, not
@@ -118,17 +118,16 @@ Artwork above 100 MiB is tested with a valid 101 MiB PNG fixture. Invalid archiv
 paths, decompression limits, preservation of existing saves and legacy-library
 limits are tested separately.
 
-A real **5,348,560,698-byte ZIP64 template** with 51 x 100 MiB assets was saved
-and reopened with a **256 MiB heap**. Asset contents and offsets beyond 4 GiB
-were verified. The storage proof uses binary fixtures rather than claiming
-5 GiB of rendered image content or physical printing was tested.
+The optional ZIP64 test saves and reopens 102 assets of 100 MiB each. It checks
+the file-backed assets and their contents. This test uses binary fixtures.
+Rendering and physical printing require separate checks.
 
 ```
 mvn -q -f SmartStock/pom.xml -Dtest=PublicationLargeFilesTest -Dsmartstudio.largeTemplateProof=true -DargLine=-Xmx256m test
 mvn -q -f SmartStudio/pom.xml -Dtest=BannerDocumentsTest,BannerArtworkTest -Dsmartstudio.bannerProofs=true -DargLine=-Xmx512m test
 ```
 
-The opt-in storage proof writes over 5 GiB temporarily; allow at least 8 GiB of
+The opt-in storage proof uses temporary storage. Allow at least 12 GiB of
 free test disk space. Bounded PDF proofs and Swing rendering are in
 `SmartStudio/target/banner-validation` and are visually inspected. Installed-app,
 macOS, large-format driver/RIP and physical printer verification remain separate.

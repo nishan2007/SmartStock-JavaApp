@@ -41,6 +41,25 @@ class StoreKeysDatabaseTest {
     private static void checkout(Connection c,int index,int actor,int holder)throws Exception {var b=key(current(c,index));b.addProperty("employeeId",holder);ServerStoreKeyService.mutate(c,actor,1,"checkout",b);}
     private static void rule(String code,org.junit.jupiter.api.function.Executable operation){assertEquals(code,assertThrows(ServerStoreKeyService.Rule.class,operation).code);}
 
+    @Test void keyHistoryScopesBeforePagingAndPreservesSelfServiceVisibility() throws Exception {
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            create(c, 2);
+            checkout(c, 0, 2, 2);
+            checkout(c, 1, 2, 2);
+            var first = current(c, 0);
+            var filter = body("keyId", first.keyId(), "search", "CHECKOUT");
+            var history = ServerStoreKeyService.history(c, 2, 1, filter);
+            assertEquals(first.keyId(), history.keyId());
+            assertEquals(List.of(first.label()), history.events().stream().map(StoreKeys.Event::keyLabel).toList());
+            assertTrue(ServerStoreKeyService.history(c, 3, 1, filter).events().isEmpty());
+            filter.addProperty("offset", 1);
+            assertTrue(ServerStoreKeyService.history(c, 1, 1, filter).events().isEmpty());
+            rule("INVALID_REQUEST", () -> ServerStoreKeyService.history(c, 1, 1, body("keyId", "invalid")));
+            c.rollback();
+        }
+    }
+
     @Test void multipleKeysSelfReturnAndManagerRecoveryKeepBothIdentities()throws Exception {
         try(Connection c=open()){c.setAutoCommit(false);create(c,2);checkout(c,0,2,2);checkout(c,1,1,2);
             var own=ServerStoreKeyService.list(c,2,1);assertEquals(2,own.keys().stream().filter(k->Objects.equals(k.holderUserId(),2)).count());

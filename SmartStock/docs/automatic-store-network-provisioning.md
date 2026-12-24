@@ -52,7 +52,10 @@ settings or the secret manager, never committed files:
 - `SUPABASE_URL`, `SUPABASE_SERVER_KEY`: production coordination project and server-only
   RPC credential. This credential is not an employee token and never goes to registers.
 - `ADMIN_ACCESS_POLICY_ID`: a pre-approved reusable **Allow** policy with explicit users
-  or groups and a required MFA authentication method. No Everyone or Bypass policy.
+  or groups. Require provider MFA or configure independent MFA on the policy for
+  every login with an authenticator app or security key. Email PIN alone cannot
+  satisfy the provider MFA rule. Keep MFA enabled on the administrator applications.
+  No Everyone or Bypass policy.
 - `ADMIN_ACCESS_TEAM`: the Cloudflare Access team name.
 - `ADMIN_SSH_PUBLIC_KEYS_JSON`: approved maintenance **public** keys, without comments or
   authorized-keys options. Private SSH keys remain only on authorized operator computers.
@@ -101,6 +104,7 @@ peer routes and managed store directory.
 | `PROVISION_STORE_PEERS` | Enables identity-signed broker relay for Overseas Orders and loyalty on eligible Windows primaries. Existing explicitly configured peer secrets take precedence. |
 | `PROVISION_STORE_DIRECTORY` and `MANAGED_STORE_DIRECTORY` | Publish each registered primary's store name and ID once the managed employee HTTPS endpoint identifies that store. Allow the Deckers gateway to read the directory through its service binding. |
 | `MANAGED_EMPLOYEE_STORE_ID` | Routes the home/sign-in and existing standalone staff Worker paths to the chosen managed primary. Configure and verify company device approval separately on that primary. |
+| `PUBLIC_STAFF_STORE_ID` | Store 1 serves the public Scheduler and Careers hosts over its managed network tunnel. Keep the original host headers and verified TLS. Employee apps use `store-1-web.deckers.gy` directly. |
 | `SMARTSTOCK_AUXILIARY_ROUTES` | Central JSON map keyed by numeric store ID. `studio`, `scheduler`, `careers` or `wallet` set to `true` prepare only those paths at `store-N-support.deckers.gy`. Test exact public hosts, cookies, source-IP handling, callback paths and origin policy before pointing existing front doors at them. |
 | `PROVISION_STOREFRONT` and `STOREFRONT_STORE_IDS` | Approve which store IDs receive a separate storefront connector. The store must have an authorized PRIMARY server. |
 | `PROVISION_STOREFRONT_ENROLLMENT` and `MANAGED_STOREFRONT_ENROLLMENT` | Enable first-time enrollment at the broker and storefront Worker respectively. The broker grants each approved primary its own key, and Windows saves it with the protected storefront settings. The Worker reads registrations through the private `StorefrontDirectory` service binding. |
@@ -113,6 +117,25 @@ Individual stores receive distinct origin keys automatically. The storefront
 Worker does not receive the session key. Leave existing explicit origins and
 their credentials in place during staged rollout. They take precedence for
 their store IDs until migration is approved.
+
+### Reducing directory reads
+
+The network provisioner's optional `ENROLLMENT_REVISIONS` D1 binding uses the
+schema in `cloudflare/smartstock-network-provisioner/enrollment-revision.sql`.
+Use a separate database per environment. Each row contains a store ID and a
+random revision. Keep all credentials out of this table.
+
+The private Worker can reuse an origin for up to 120 seconds within one
+running instance. It checks the live primary registration, generation,
+certificate fingerprint and current D1 revision on each reuse. Missing or
+unreadable revisions send the lookup back to StoreNetwork. If the registry
+cannot verify the primary, the directory omits the entry.
+
+Before replacing a server or clearing an enrollment, StoreNetwork deletes
+the revision in its serialized provisioning queue. If that write fails,
+provisioning must retry before reporting success. To force a fresh read,
+delete the affected revision row. Do not restore old revision values.
+Deployments without the binding perform direct lookups.
 
 For staging, deploy the broker first so its named service entrypoint exists,
 then deploy the storefront Worker with that binding. Enable enrollment on both

@@ -29,6 +29,7 @@ final class GreetingCardsPanel extends JPanel {
     static final String EXTENSION = ".ssgreet";
 
     private final TemplateWorkspace canvas = new TemplateWorkspace();
+    private final CanvasImages canvasImages = new CanvasImages(canvas::repaint);
     private final StudioWorkspaceShell shell = new StudioWorkspaceShell(new JScrollPane(canvas));
     private final JComboBox<String> panels = new JComboBox<>();
     private final DefaultListModel<String> layers = new DefaultListModel<>();
@@ -48,6 +49,9 @@ final class GreetingCardsPanel extends JPanel {
 
     GreetingCardsPanel() {
         super(new BorderLayout(8, 8));
+        canvas.addHierarchyListener(event -> {
+            if (!canvas.isShowing()) canvasImages.clear();
+        });
         JPanel panelBar = DeckersSwing.panel();
         panelBar.setLayout(new FlowLayout(FlowLayout.LEFT));
         JLabel label = new JLabel("Panel");
@@ -182,7 +186,7 @@ final class GreetingCardsPanel extends JPanel {
     private List<Publication.Element> objects() { return card.pages.get(selectedPanel).objects; }
 
     private void configureCanvas() {
-        renderer = new PublicationRenderer(card, 1600);
+        renderer = new PublicationRenderer(card, 1600, canvasImages::get);
         canvas.configure(new TemplateWorkspace.Design() {
             @Override public double width() { return card.width; }
             @Override public double height() { return card.height; }
@@ -208,7 +212,10 @@ final class GreetingCardsPanel extends JPanel {
             @Override public boolean locked(int index) { return objects().get(index).locked; }
             @Override public double rotation(int index) { return objects().get(index).rotation; }
             @Override public void paint(Graphics2D graphics, double scale) {
-                renderer.page(graphics, selectedPanel, Map.of());
+                if(canvas.isShowing()){
+                    canvasImages.show(card,selectedPanel);
+                    renderer.page(graphics, selectedPanel, Map.of());
+                }else new PublicationRenderer(card,1600).page(graphics,selectedPanel,Map.of());
             }
         }, this::selectLayer, () -> {
             if (!canvas.gestureActive()) {
@@ -322,7 +329,7 @@ final class GreetingCardsPanel extends JPanel {
     }
 
     private void applyArtwork(int panel, StudioImageFile.Loaded image) throws IOException {
-        Publication next = card.copy();
+        Publication next = BusinessCardsPanel.imageDraft(card,panel);
         BusinessCardsPanel.placeImageLayers(next, panel, List.of(image), true);
         card = next;
         recordChange();

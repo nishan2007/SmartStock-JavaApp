@@ -21,8 +21,23 @@ public final class SecureCredentialStore {
     private static final Path FALLBACK_PATH = Path.of(
             System.getProperty("user.home"), ".smartstock", "secure-credentials.properties");
     private static final ConcurrentHashMap<String, Optional<String>> READ_CACHE = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean WARMED = new java.util.concurrent.atomic.AtomicBoolean();
 
     private SecureCredentialStore() {
+    }
+
+    /** Load the native provider before the first tap, without reading or saving a session. */
+    public static void warmLoginProtection() {
+        if (!osName().contains("win") || !WARMED.compareAndSet(false, true)) return;
+        Thread worker = new Thread(() -> {
+            try {
+                protectWindows("SmartStock startup");
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Real session writes can still use the PowerShell provider.
+            }
+        }, "smartstock-windows-session-warmup");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /** Reload a credential changed by another process under this account. */
@@ -127,6 +142,13 @@ public final class SecureCredentialStore {
 
     private static String readWindowsPath(Path path) throws Exception {
         if (!Files.isRegularFile(path)) return null;
+        if (path.getFileName().toString().contains("-lan-api-")) {
+            try {
+                return blankToNull(unprotectWindows(Files.readString(path).strip()));
+            } catch (RuntimeException | LinkageError | IOException unavailable) {
+                // Older file encodings and installations without JNA use the original reader.
+            }
+        }
         String script = "$p=[Console]::In.ReadToEnd().Trim();"
                 + "$s=Get-Content -Raw -LiteralPath $p | ConvertTo-SecureString;"
                 + "$b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s);"
@@ -153,12 +175,47 @@ public final class SecureCredentialStore {
         Path path = windowsPath(key);
         Files.createDirectories(path.getParent());
         SecureFilePermissions.restrictDirectoryToOwner(path.getParent());
+        if (key.endsWith("-lan-api-employee-session")) {
+            String encrypted = null;
+            try {
+                encrypted = protectWindows(value);
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Retain the existing PowerShell provider if native access is unavailable.
+            }
+            if (encrypted != null) {
+                Files.writeString(path, encrypted, StandardCharsets.US_ASCII);
+                SecureFilePermissions.restrictFileToOwner(path);
+                return;
+            }
+        }
         String script = "$v=[Console]::In.ReadToEnd();"
                 + "$s=ConvertTo-SecureString $v -AsPlainText -Force;"
                 + "$s | ConvertFrom-SecureString | Set-Content -NoNewline -LiteralPath '"
                 + path.toString().replace("'", "''") + "'";
         run(windowsPowerShell(script), value, true);
         SecureFilePermissions.restrictFileToOwner(path);
+    }
+
+    // Windows PowerShell ConvertFrom-SecureString stores current-user DPAPI bytes as hex.
+    static String protectWindows(String value) {
+        byte[] clear = value.getBytes(StandardCharsets.UTF_16LE);
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    com.sun.jna.platform.win32.Crypt32Util.cryptProtectData(clear,
+                            com.sun.jna.platform.win32.WinCrypt.CRYPTPROTECT_UI_FORBIDDEN));
+        } finally {
+            java.util.Arrays.fill(clear, (byte) 0);
+        }
+    }
+
+    static String unprotectWindows(String value) {
+        byte[] clear = com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(
+                java.util.HexFormat.of().parseHex(value), com.sun.jna.platform.win32.WinCrypt.CRYPTPROTECT_UI_FORBIDDEN);
+        try {
+            return new String(clear, StandardCharsets.UTF_16LE);
+        } finally {
+            java.util.Arrays.fill(clear, (byte) 0);
+        }
     }
 
     static ProcessBuilder windowsPowerShell(String script) {

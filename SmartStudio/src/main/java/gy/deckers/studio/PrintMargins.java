@@ -8,6 +8,9 @@ import javax.print.attribute.standard.MediaPrintableArea;
 final class PrintMargins {
     private PrintMargins(){}
     static MediaPrintableArea requestedArea(double widthMm,double heightMm,PrintService service,PrintRequestAttributeSet settings){
+        return requestedArea(widthMm,heightMm,service,settings,false);
+    }
+    static MediaPrintableArea requestedArea(double widthMm,double heightMm,PrintService service,PrintRequestAttributeSet settings,boolean preferReported){
         var query=new HashPrintRequestAttributeSet(settings);query.remove(MediaPrintableArea.class);
         var full=new MediaPrintableArea(0,0,(float)widthMm,(float)heightMm,MediaPrintableArea.MM);
         if(service==null)return full;
@@ -18,6 +21,8 @@ final class PrintMargins {
             float[] a=area.getPrintableArea(MediaPrintableArea.MM);double size=a[2]*a[3];
             if(a[0]>=0&&a[1]>=0&&a[0]+a[2]<=widthMm+.1&&a[1]+a[3]<=heightMm+.1&&size>largest){best=area;largest=size;}
         }
+        // A permissive driver may accept a smaller margin but still clip the transfer.
+        if(preferReported && best!=null)return best;
         // Some drivers advertise their default rectangle rather than all valid rectangles.
         // Explicitly probe smaller margins before accepting that default.
         for(double margin:new double[]{0,5.08}){

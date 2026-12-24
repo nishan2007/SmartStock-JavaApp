@@ -38,9 +38,10 @@ public final class OrdersWorkQueueService {
                      ORDER BY l.sort_order,l.custom_order_line_id LIMIT 1) AS image_reference,
                     EXISTS(SELECT 1 FROM custom_order_lines l WHERE l.custom_order_id=o.custom_order_id
                         AND l.production_status='DESIGN_APPROVED') AS design_approved,o.payment_status
-                FROM custom_orders o WHERE o.location_id=? AND o.order_type='CUSTOM'
-                    AND o.status NOT IN ('DELIVERED','CANCELLED')
-                """ + (allCustom ? "" : " AND o.assigned_to_user_id=?");
+                FROM %s o WHERE o.location_id=? AND o.order_type='CUSTOM'
+                    AND o.display_status NOT IN ('DELIVERED','CANCELLED')
+                """.formatted(LanCustomOrderWorkflowService.ORDERS_WITH_DELIVERY_STATUS)
+                    + (allCustom ? "" : " AND o.assigned_to_user_id=?");
             try (var p=c.prepareStatement(sql)) {
                 p.setInt(1,location);if(!allCustom)p.setInt(2,user);
                 try(var r=p.executeQuery()) { while(r.next()) {

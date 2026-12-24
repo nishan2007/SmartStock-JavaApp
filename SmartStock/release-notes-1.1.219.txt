@@ -1,0 +1,7 @@
+SmartStock 1.1.219
+
+Update store servers first, then registers.
+
+Rosehall can import missing custom items when earlier storage scans classified identical public photos as regular product images. SmartStock checks the storage location and full SHA-256 before reusing those images.
+
+Includes the custom catalogue sync, Deckers TV, session handling and SmartStudio catalogue changes from 1.1.218.

@@ -105,6 +105,21 @@ class StudioSublimationCatalogDatabaseTest {
             assertNull(variants.get(12L).width());
             assertNull(variants.get(13L).width());
             assertFalse(variants.containsKey(14L));
+            sql.execute("ALTER TABLE custom_order_items ADD COLUMN is_shirt boolean DEFAULT false, ADD COLUMN updated_at timestamptz");
+            connection.setAutoCommit(false);
+            var size = new com.google.gson.JsonObject();
+            size.addProperty("templateWidth", new BigDecimal("9.75"));
+            size.addProperty("templateHeight", new BigDecimal("8.25"));
+            size.addProperty("templateUnit", "IN");
+            StudioSublimationCatalog.saveSize(connection, variants.get(11L), size);
+            assertThrows(IllegalArgumentException.class, () -> StudioSublimationCatalog.saveSize(connection, variants.get(11L), size));
+            assertThrows(IllegalArgumentException.class, () -> StudioSublimationCatalog.saveSize(connection, variants.get(13L), size));
+            var plain = templates.stream().filter(t -> t.itemId() == 4).findFirst().orElseThrow();
+            StudioSublimationCatalog.saveSize(connection, plain, size);
+            var updated = StudioSublimationCatalog.list(connection);
+            assertEquals(2, updated.stream().filter(t -> new BigDecimal("9.75").equals(t.width())).count());
+            assertEquals(new BigDecimal("7"), updated.stream().filter(t -> Long.valueOf(10).equals(t.variantId())).findFirst().orElseThrow().width());
+            connection.rollback();
         }
     }
 }

@@ -37,7 +37,7 @@ public class Invoices extends JFrame {
         }
     }
 
-    private final DefaultTableModel quotationModel = Quotations.readOnlyModel("ID", "Quotation #", "Customer", "Status", "Valid Until", "Total");
+    private final DefaultTableModel quotationModel = Quotations.quotationModel();
     private final DefaultTableModel invoiceModel = Quotations.readOnlyModel("ID", "Invoice #", "Customer", "Status", "Payment", "Balance", "Quotation #");
     private final DefaultTableModel deliveryModel = Quotations.readOnlyModel("ID", "Delivery #", "Invoice #", "Customer", "Method", "Balance", "Created", "Status");
     private final DefaultTableModel paymentModel = Quotations.readOnlyModel("Receipt ID", "Customer ID", "Invoice #", "Customer", "Amount", "Method", "Reference", "Taken By", "Date", "Status");
@@ -267,9 +267,9 @@ public class Invoices extends JFrame {
     private void applySnapshot(InvoiceSnapshot snapshot) {
         Long selectedQuotation = SalesDocumentWorkspace.selectedModelId(quotationTable);
         quotationModel.setRowCount(0);
-        for (var row : snapshot.quotations()) quotationModel.addRow(new Object[]{row.quotationId(),row.quotationNumber(),row.customerName(),row.status(),row.validUntil(),row.usdExchangeRate() == null ? row.totalAmount() : utils.SalesDocumentCurrency.format(row.totalAmount(), row.usdExchangeRate())});
+        for (var row : snapshot.quotations()) Quotations.addQuotationRow(quotationModel, row);
         invoiceModel.setRowCount(0);
-        for (var row : snapshot.invoices()) invoiceModel.addRow(new Object[]{row.invoiceId(),row.invoiceNumber(),row.customerName(),row.status(),row.paymentStatus(),row.usdExchangeRate() == null ? row.balanceDue() : utils.SalesDocumentCurrency.format(row.balanceDue(), row.usdExchangeRate()),row.quotationNumber()});
+        for (var row : snapshot.invoices()) invoiceModel.addRow(new Object[]{row.invoiceId(),row.invoiceNumber(),row.customerName(),row.status(),"CANCELLED".equals(row.status()) ? null : row.paymentStatus(),row.usdExchangeRate() == null ? row.balanceDue() : utils.SalesDocumentCurrency.format(row.balanceDue(), row.usdExchangeRate()),row.quotationNumber()});
         deliveryModel.setRowCount(0);
         for (var row : snapshot.deliveries()) deliveryModel.addRow(new Object[]{row.deliveryEventId(),row.deliveryNumber(),row.invoiceNumber(),row.customerName(),row.deliveryMethod(),row.balanceDue(),row.createdAt(),row.status()});
         paymentModel.setRowCount(0);

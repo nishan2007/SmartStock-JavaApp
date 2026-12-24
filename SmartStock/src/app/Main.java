@@ -60,6 +60,16 @@ public class Main {
                 ui.helpers.TouchScrollSupport.install();
                 ui.helpers.TouchSearchKeyboard.installGlobal();
                 LanApiClient.setConnectionLossHandler(NavigationManager::returnToWelcomeForConnectionLoss);
+                if (!hasArg(args, "--setup-wizard") && (DatabaseConfig.load().mode() == DatabaseMode.CLIENT
+                        || DatabaseConfig.load().mode() == DatabaseMode.SERVER)) {
+                    if (hasArg(args, "--deckers-tv-extended")) {
+                        ui.screens.DeckersTv.openExtendedPlayer();
+                        return;
+                    }
+                    boolean dedicated = hasArg(args, "--deckers-tv");
+                    ui.screens.DeckersTv.startPlayback(dedicated);
+                    if (dedicated) return;
+                }
                 if (DatabaseConfig.load().mode() == DatabaseMode.DISPLAY && !hasArg(args, "--setup-wizard")) {
                     ui.screens.WorkQueueDisplay.open();
                     return;

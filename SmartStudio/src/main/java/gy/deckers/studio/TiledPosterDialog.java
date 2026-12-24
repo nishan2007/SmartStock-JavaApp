@@ -31,7 +31,7 @@ final class TiledPosterDialog {
         var overlap = new JTextField("0.25", 7);
         var margin = new JTextField("0.25", 7);
         var marks = new JCheckBox("Trim marks", true);
-        var labels = new JCheckBox("Sheet labels", true);
+        var labels = new JCheckBox("Sheet labels", design.sublimationBleed == null);
         JPanel form = new JPanel(new GridBagLayout());
         field(form, 0, "Design pages", pages);
         field(form, 1, "Paper", stock);
@@ -139,6 +139,10 @@ final class TiledPosterDialog {
     }
 
     private static String finishedSize(Publication design) {
+        if (design.sublimationBleed != null)
+            return "Transfer including bleed " + PrintCheck.size(design.width, design.height)
+                    + (design.mirrorTransfer ? " · Mirrored" : " · Right-reading")
+                    + " · " + Math.max(1, design.print.quantity) + " per design";
         return String.format(Locale.ROOT, "Finished artwork %.2f × %.2f in (%s)",
                 design.width / 25.4, design.height / 25.4, PrintCheck.size(design.width, design.height));
     }

@@ -142,3 +142,52 @@ test('an older server receives a clear update-required message without bypassing
     assert.equal(response.status,503);assert.equal((await response.json()).error.code,'SERVER_UPDATE_REQUIRED');
   }finally{globalThis.fetch=original;}
 });
+
+test('selected store recovers only from explicit pre-operation approval outages',async()=>{
+  const options={...env,COMPANY_DEVICE_APPROVAL:'true',STORE_NETWORKS:[{id:2,name:'Rosehall'}]};
+  const original=globalThis.fetch,sleep=globalThis.setTimeout;
+  const headers={Origin:origin,Cookie:'ss_employee='+'x'.repeat(40)+'; ss_mobile_device=fixture','Content-Type':'application/json'};
+  const run=(path,body='{}')=>worker.fetch(new Request(origin+'/employees/stores/2/employees/'+path,{method:'POST',headers,body}),options);
+  const unavailable=()=>Response.json({ok:false,error:{code:'DEVICE_APPROVAL_UNAVAILABLE'}},{status:503});
+  let calls=0,delays=[];
+  globalThis.setTimeout=(callback,delay)=>{delays.push(delay);callback();};
+  try{
+    for(const path of ['api/v1/auth/session','mobile-management/state','mobile-management/screen']){
+      calls=0;delays=[];
+      globalThis.fetch=async request=>{
+        assert.equal(request.url,'https://store-2-web.deckers.gy/employees/'+path);
+        assert.equal(request.headers.get('Cookie'),'ss_mobile_device=fixture');
+        assert.equal(await request.text(),'{}');
+        if(++calls===1)return unavailable();
+        return Response.json({ok:true},{headers:{'Set-Cookie':'ss_employee=fresh; Secure; HttpOnly'}});
+      };
+      const reply=await run(path);
+      assert.equal(reply.status,200);
+      assert.match(reply.headers.get('Set-Cookie'),/^__Secure-ss_employee_store_2=fresh;/);
+      assert.deepEqual(delays,[1000]);
+    }
+    delays=[];calls=0;
+    globalThis.fetch=async()=>{calls++;return unavailable();};
+    assert.equal((await run('mobile-management/state')).status,503);
+    assert.equal(calls,4);
+    assert.deepEqual(delays,[1000,3000,7000]);
+    calls=0;
+    assert.equal((await run('mobile-management/state','x'.repeat(8193))).status,413);
+    assert.equal(calls,0);
+    for(const path of ['api/v1/auth/login','api/v1/auth/verify','api/v1/auth/logout','mobile-management/screen-api','mobile-management/network-challenge']){
+      calls=0;
+      assert.equal((await run(path)).status,503);
+      assert.equal(calls,1);
+    }
+    for(const status of [401,403,429,502,503]){
+      calls=0;
+      globalThis.fetch=async()=>{calls++;return Response.json({error:{code:'OTHER'}},{status});};
+      assert.equal((await run('api/v1/auth/session')).status,status);
+      assert.equal(calls,1);
+    }
+    calls=0;
+    globalThis.fetch=async()=>{calls++;throw new TypeError('disconnected');};
+    assert.equal((await run('api/v1/auth/session')).status,503);
+    assert.equal(calls,1);
+  }finally{globalThis.fetch=original;globalThis.setTimeout=sleep;}
+});

@@ -25,8 +25,8 @@ try{
  });
  await page.goto('http://127.0.0.1:5183/shop/services/custom-t-shirts');
  await page.getByRole('button',{name:'Customize Resize test shirt'}).click();
- await page.locator('header nav[aria-label="Main"]').getByRole('button',{name:'Services',exact:true}).click();
- await page.getByRole('link').filter({has:page.getByRole('heading',{name:'Shirts',exact:true})}).click();
+ await page.getByRole('navigation',{name:'Main'}).getByRole('link',{name:'Custom services',exact:true}).click();
+ await page.getByRole('main').getByRole('link').filter({has:page.getByRole('heading',{name:'T-Shirts',exact:true})}).click();
  await page.getByRole('heading',{name:'Available shirts',exact:true}).waitFor();
  assert.equal(await page.locator('.shirt-designer').count(),0,'Reopening the group must show the catalog');
  await page.getByRole('button',{name:'Customize Resize test shirt'}).click();

@@ -4,7 +4,7 @@ import {listStorefrontOrigins} from './index.mjs';
 export {default, StoreNetwork} from './index.mjs';
 
 export class StorefrontDirectory extends WorkerEntrypoint {
-  listStorefrontOrigins(){
-    return listStorefrontOrigins(this.env);
+  listStorefrontOrigins(requestedIds){
+    return listStorefrontOrigins(this.env,requestedIds);
   }
 }

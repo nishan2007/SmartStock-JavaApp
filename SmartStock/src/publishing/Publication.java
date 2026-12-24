@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import java.util.*;
 
 /** Portable, versioned publication. All geometry is millimetres, never screen pixels. */
-public final class Publication {
+public final class Publication implements Cloneable {
   public static final Gson JSON = new Gson();
   public int version = 1;
   public String title = "Untitled publication", displayUnit = "MM";
@@ -59,7 +59,7 @@ public final class Publication {
     pages.add(new Page());
   }
 
-  public static final class Page {
+  public static final class Page implements Cloneable {
     public String name = "Page", master = "";
     public boolean reference;
     public List<Element> objects = new ArrayList<>();
@@ -67,6 +67,23 @@ public final class Publication {
     public List<RisoPage> risoPages = new ArrayList<>();
     public Set<String> risoExcluded = new LinkedHashSet<>();
     public List<Double> horizontalGuides = new ArrayList<>(), verticalGuides = new ArrayList<>();
+
+    public Page copy() {
+      try {
+        Page page = (Page) super.clone();
+        page.objects = new ArrayList<>(objects.size());
+        for (var element : objects) page.objects.add(element.copy());
+        page.horizontalGuides = new ArrayList<>(horizontalGuides);
+        page.verticalGuides = new ArrayList<>(verticalGuides);
+        page.risoExcluded = new LinkedHashSet<>(risoExcluded);
+        page.risoPages = new ArrayList<>();
+        for (var sub : risoPages)
+          page.risoPages.add(JSON.fromJson(JSON.toJson(sub), RisoPage.class));
+        return page;
+      } catch (CloneNotSupportedException impossible) {
+        throw new AssertionError(impossible);
+      }
+    }
 
     @Override
     public String toString() {
@@ -79,7 +96,15 @@ public final class Publication {
     public Set<String> objectIds=new LinkedHashSet<>();
   }
 
-  public static final class Element {
+  public static final class Element implements Cloneable {
+    // All fields are primitives, strings or enums.
+    public Element copy() {
+      try {
+        return (Element) super.clone();
+      } catch (CloneNotSupportedException impossible) {
+        throw new AssertionError(impossible);
+      }
+    }
     public int transparency;
     public String id = UUID.randomUUID().toString(),
         type = "TEXT",
@@ -118,7 +143,21 @@ public final class Publication {
   }
 
   public Publication copy() {
-    Publication p = JSON.fromJson(JSON.toJson(this), Publication.class);
+    Publication p = copyWithoutPages();
+    for (Page page : pages) p.pages.add(page.copy());
+    return p;
+  }
+
+  /** Independent document settings and resources for incremental editor snapshots. */
+  public Publication copyWithoutPages() {
+    Publication header;
+    try {
+      header = (Publication) super.clone();
+    } catch (CloneNotSupportedException impossible) {
+      throw new AssertionError(impossible);
+    }
+    header.pages = List.of();
+    Publication p = JSON.fromJson(JSON.toJson(header), Publication.class);
     p.assets = new LinkedHashMap<>(assets);
     p.assetFiles = new LinkedHashMap<>(assetFiles);
     p.decodedAssets = new LinkedHashMap<>(decodedAssets);
@@ -164,6 +203,59 @@ public final class Publication {
     List<Page> all = new ArrayList<>(masters);
     all.addAll(pages);
     return all;
+  }
+
+  /** For local style, text and geometry edits that preserve identity and object count. */
+  public void validateElement(Element e) {
+    if (e == null
+        || !Set.of("TEXT", "IMAGE", "RECT", "ELLIPSE", "LINE", "QR", "BARCODE", "TABLE", "CYLINDER")
+            .contains(e.type))
+      throw new IllegalArgumentException("Invalid or excessive publication objects.");
+    positive(e.width);
+    positive(e.height);
+    positive(e.fontSize);
+    if(e.fontSize>10000)throw new IllegalArgumentException("Font size must not exceed 10000 points.");
+    if(e.textOutlineColor==null||!e.textOutlineColor.matches("#[0-9a-fA-F]{6}")||!Double.isFinite(e.textOutlineWidth)||e.textOutlineWidth<0||e.textOutlineWidth>5)throw new IllegalArgumentException("Invalid text outline.");
+    if (e.wordArt == null || !Set.of("NONE","PLAIN","ARCH_UP","ARCH_DOWN","WAVE").contains(e.wordArt)
+        || !Double.isFinite(e.wordArtBend) || Math.abs(e.wordArtBend)>1
+        || !Double.isFinite(e.wordArtOutlineWidth) || e.wordArtOutlineWidth<0 || e.wordArtOutlineWidth>5
+        || e.wordArtEndColor==null || e.wordArtOutline==null || e.wordArtShadow==null)
+      throw new IllegalArgumentException("Invalid WordArt style.");
+    if (e.id == null
+        || e.font == null
+        || e.asset == null
+        || e.story == null
+        || e.group == null
+        || e.originalText == null || e.originalFont == null || e.originalColor == null
+        || e.sourceTable == null || e.barcodeFormat == null
+        || !Double.isFinite(e.textRotation+e.originalFontSize)
+        || e.sourceRow<0 || e.sourceColumn<0 || e.rowSpan<1 || e.columnSpan<1
+        || e.strokeWidth < 0
+        || e.strokeWidth > 100
+        || !Double.isFinite(e.cropX + e.cropY + e.cropWidth + e.cropHeight))
+      throw new IllegalArgumentException("Invalid object style or crop.");
+    if (e.fill == null
+        || e.stroke == null
+        || e.color == null
+        || (!e.story.isBlank() && !stories.containsKey(e.story)))
+      throw new IllegalArgumentException("Duplicate object identifier or invalid style/story.");
+    if (e.transparency<0||e.transparency>100)throw new IllegalArgumentException("Invalid image transparency.");
+    if (e.photoPlaceholder && !e.type.equals("IMAGE")) throw new IllegalArgumentException("Only images can be photo placeholders.");
+    if (!Double.isFinite(e.x + e.y + e.rotation + e.strokeWidth)
+        || e.text == null
+        || e.text.length() > 100000
+        || e.columns < 1
+        || e.columns > 20
+        || e.tableColumns < 1
+        || e.tableColumns > 100)
+      throw new IllegalArgumentException("Invalid object properties.");
+    if (e.cropX < 0
+        || e.cropY < 0
+        || e.cropWidth <= 0
+        || e.cropHeight <= 0
+        || e.cropX + e.cropWidth > 1.000001
+        || e.cropY + e.cropHeight > 1.000001)
+      throw new IllegalArgumentException("Image crop must be inside the image.");
   }
 
   public void validate() {
@@ -234,57 +326,10 @@ public final class Publication {
       for (double guide : p.verticalGuides)
         if (!Double.isFinite(guide)) throw new IllegalArgumentException("Invalid guide.");
       for (Element e : p.objects) {
-        if (++count > 10000
-            || e == null
-            || !Set.of("TEXT", "IMAGE", "RECT", "ELLIPSE", "LINE", "QR", "BARCODE", "TABLE", "CYLINDER")
-                .contains(e.type))
-          throw new IllegalArgumentException("Invalid or excessive publication objects.");
-        positive(e.width);
-        positive(e.height);
-        positive(e.fontSize);
-        if(e.fontSize>10000)throw new IllegalArgumentException("Font size must not exceed 10000 points.");
-        if(e.textOutlineColor==null||!e.textOutlineColor.matches("#[0-9a-fA-F]{6}")||!Double.isFinite(e.textOutlineWidth)||e.textOutlineWidth<0||e.textOutlineWidth>5)throw new IllegalArgumentException("Invalid text outline.");
-        if (e.wordArt == null || !Set.of("NONE","PLAIN","ARCH_UP","ARCH_DOWN","WAVE").contains(e.wordArt)
-            || !Double.isFinite(e.wordArtBend) || Math.abs(e.wordArtBend)>1
-            || !Double.isFinite(e.wordArtOutlineWidth) || e.wordArtOutlineWidth<0 || e.wordArtOutlineWidth>5
-            || e.wordArtEndColor==null || e.wordArtOutline==null || e.wordArtShadow==null)
-          throw new IllegalArgumentException("Invalid WordArt style.");
-        if (e.id == null
-            || e.font == null
-            || e.asset == null
-            || e.story == null
-            || e.group == null
-            || e.originalText == null || e.originalFont == null || e.originalColor == null
-            || e.sourceTable == null || e.barcodeFormat == null
-            || !Double.isFinite(e.textRotation+e.originalFontSize)
-            || e.sourceRow<0 || e.sourceColumn<0 || e.rowSpan<1 || e.columnSpan<1
-            || e.strokeWidth < 0
-            || e.strokeWidth > 100
-            || !Double.isFinite(e.cropX + e.cropY + e.cropWidth + e.cropHeight))
-          throw new IllegalArgumentException("Invalid object style or crop.");
-        if (!ids.add(e.id)
-            || e.fill == null
-            || e.stroke == null
-            || e.color == null
-            || (!e.story.isBlank() && !stories.containsKey(e.story)))
+        if (++count > 10000) throw new IllegalArgumentException("Invalid or excessive publication objects.");
+        validateElement(e);
+        if (!ids.add(e.id))
           throw new IllegalArgumentException("Duplicate object identifier or invalid style/story.");
-        if (e.transparency<0||e.transparency>100)throw new IllegalArgumentException("Invalid image transparency.");
-        if (e.photoPlaceholder && !e.type.equals("IMAGE")) throw new IllegalArgumentException("Only images can be photo placeholders.");
-        if (!Double.isFinite(e.x + e.y + e.rotation + e.strokeWidth)
-            || e.text == null
-            || e.text.length() > 100000
-            || e.columns < 1
-            || e.columns > 20
-            || e.tableColumns < 1
-            || e.tableColumns > 100)
-          throw new IllegalArgumentException("Invalid object properties.");
-        if (e.cropX < 0
-            || e.cropY < 0
-            || e.cropWidth <= 0
-            || e.cropHeight <= 0
-            || e.cropX + e.cropWidth > 1.000001
-            || e.cropY + e.cropHeight > 1.000001)
-          throw new IllegalArgumentException("Image crop must be inside the image.");
       }
     }
     for (String key : assetIds())

@@ -1,0 +1,9 @@
+SmartStock 1.1.207
+
+Update the Windows store server first, then the registers.
+
+- Balance Sheet now has Overview, Accounts, Banking and Overseas Shopping tabs. Compare expected and counted cash side by side, log expenses under Accounts and open previous submissions from History.
+- The new layout uses your company logo, adapts to the desktop size and supports light and dark themes. The legacy cash recovery button is hidden.
+- Custom Orders now supports inventory items, services and non-inventory items together on desktop and mobile. Only inventory items affect stock, including when orders are refunded.
+- Sales Tasks and Online pickup orders now use the same tile style as Invoices.
+- Includes the recent Store Keys improvements and support for recording spoils on delivered custom order items.

@@ -11,11 +11,40 @@ import javax.swing.table.DefaultTableModel;
 import org.junit.jupiter.api.Test;
 
 class OrdersWorkspaceTest {
+  @Test void totalsIncludeOnlyRecordedBalanceDiscounts() {
+    var order = JsonParser.parseString("""
+        {"activity":[
+          {"action_type":"BALANCE_DISCOUNT","field_name":"total_amount","old_value":"41040.00","new_value":"39000.00"},
+          {"action_type":"ORDER_EDIT","field_name":"total_amount","old_value":"50000","new_value":"41040"}
+        ]}
+        """).getAsJsonObject();
+    assertEquals(2040,OrdersDetailWorkspace.balanceDiscount(order).intValueExact());
+  }
+
+  @Test void unpaidDeliveriesStayCurrentAndMatchDeliveredFilter() throws Exception {
+    ListView v = list(3);
+    SwingUtilities.invokeAndWait(() -> {
+      for (int row = 0; row < 3; row++) {
+        v.model.setValueAt(row == 2 ? "CANCELLED" : "READY", row, v.model.findColumn("Status"));
+        v.model.setValueAt(row == 1 ? "DELIVERED,PENDING" : "DELIVERED", row, v.model.findColumn("Delivery"));
+      }
+      v.panel.refreshModel();
+      assertTrue(v.panel.accepts(0));
+      combo(v.panel,"Current orders").setSelectedItem("DELIVERED");
+      assertEquals(1, v.table.getRowCount());
+      assertEquals(0, v.table.convertRowIndexToModel(0));
+      combo(v.panel,"Current orders").setSelectedItem("READY");
+      assertEquals(1, v.table.getRowCount());
+      assertEquals(1, v.table.convertRowIndexToModel(0));
+    });
+  }
+
   @Test void deliveredAccountOrdersLeaveCurrentQueueButRemainInHistory()throws Exception{
     ListView v=list(3);
     SwingUtilities.invokeAndWait(()->{
       for(int row=0;row<3;row++)v.model.setValueAt("ACCOUNT / UNPAID",row,v.model.findColumn("Payment"));
-      v.model.setValueAt("DELIVERED",0,v.model.findColumn("Status"));
+      v.model.setValueAt("READY",0,v.model.findColumn("Status"));
+      v.model.setValueAt("DELIVERED",0,v.model.findColumn("Delivery"));
       v.model.setValueAt("DELIVERED",1,v.model.findColumn("Status"));
       v.model.setValueAt("Price pending",1,v.model.findColumn("Total"));
       v.panel.refreshModel();

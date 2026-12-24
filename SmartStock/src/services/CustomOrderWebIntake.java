@@ -34,7 +34,7 @@ final class CustomOrderWebIntake {
     record PrintPreset(long printSizePresetId, String presetName, String pricingMode, BigDecimal fixedPrice,
                        BigDecimal widthIn, BigDecimal heightIn) {}
     record Product(int id, UUID group, String name, String sku, String size, String color,
-                   BigDecimal price, int available, String variantLabel) {}
+                   BigDecimal price, Integer available, String variantLabel, String productType) {}
     record Addon(long materialId, Long presetId, int count, BigDecimal width, BigDecimal height,
                  BigDecimal customPrice, String placement, String color, String text) {}
     record Unit(String source, Long itemId, Long variantId, String quickVersion, String name,
@@ -111,8 +111,9 @@ final class CustomOrderWebIntake {
                 SELECT p.product_id,p.group_id,COALESCE(g.name,p.name),p.sku,p.size,p.color,
                        p.barcode=? OR EXISTS(SELECT 1 FROM product_barcodes b WHERE b.product_id=p.product_id AND b.barcode=?) AS specific
                   FROM products p LEFT JOIN product_groups g USING(group_id)
-                 WHERE p.is_active AND COALESCE(p.product_type,'INVENTORY')='INVENTORY'
-                   AND EXISTS(SELECT 1 FROM inventory i WHERE i.product_id=p.product_id AND i.location_id=?)
+                 WHERE p.is_active AND (p.product_type IN ('SERVICE','NON_INVENTORY')
+                   OR (COALESCE(p.product_type,'INVENTORY')='INVENTORY'
+                       AND EXISTS(SELECT 1 FROM inventory i WHERE i.product_id=p.product_id AND i.location_id=?)))
                    AND (CASE WHEN ? THEN
                         p.barcode=? OR EXISTS(SELECT 1 FROM product_barcodes b WHERE b.product_id=p.product_id AND b.barcode=?)
                             OR g.barcode=? OR jsonb_exists(g.additional_barcodes,?)
@@ -176,11 +177,13 @@ final class CustomOrderWebIntake {
     }
 
     private static final String PRODUCT_SQL="""
-            SELECT p.product_id,p.group_id,p.name,p.sku,p.size,p.color,p.price,i.quantity_on_hand,
+            SELECT p.product_id,p.group_id,p.name,p.sku,p.size,p.color,p.price,
+                   CASE WHEN COALESCE(p.product_type,'INVENTORY')='INVENTORY' THEN i.quantity_on_hand END,
                    COALESCE((SELECT string_agg(value,' · ' ORDER BY key)
-                        FROM jsonb_each_text(COALESCE(p.variant_options,'{}'::jsonb))),'')
-              FROM products p JOIN inventory i ON i.product_id=p.product_id AND i.location_id=?
-             WHERE p.is_active AND COALESCE(p.product_type,'INVENTORY')='INVENTORY'
+                        FROM jsonb_each_text(COALESCE(p.variant_options,'{}'::jsonb))),''),COALESCE(p.product_type,'INVENTORY')
+              FROM products p LEFT JOIN inventory i ON i.product_id=p.product_id AND i.location_id=?
+             WHERE p.is_active AND (p.product_type IN ('SERVICE','NON_INVENTORY')
+                 OR (COALESCE(p.product_type,'INVENTORY')='INVENTORY' AND i.product_id IS NOT NULL))
             """;
 
     private static Product product(Connection c,int store,long id,boolean lock) throws SQLException {
@@ -195,7 +198,7 @@ final class CustomOrderWebIntake {
 
     private static Product readProduct(ResultSet r)throws SQLException {
         return new Product(r.getInt(1),r.getObject(2,UUID.class),r.getString(3),r.getString(4),r.getString(5),
-                r.getString(6),r.getBigDecimal(7),r.getInt(8),r.getString(9));
+                r.getString(6),r.getBigDecimal(7),r.getObject(8,Integer.class),r.getString(9),r.getString(10));
     }
     private static Variant toVariant(Product p) {
         String label=p.variantLabel().isBlank()?describe(p.size(),p.color()):p.variantLabel();
@@ -266,7 +269,7 @@ final class CustomOrderWebIntake {
             case "INVENTORY" -> {
                 var p=product(c,store,positiveId(unit.itemId()),true);
                 var price=amount(p.price(),"inventory price",false);
-                yield fixed(p.name(),p.variantLabel(),p.size(),p.color(),"Inventory item | SKU: "+p.sku(),price,p.id(),null,null);
+                yield fixed(p.name(),p.variantLabel(),p.size(),p.color(),p.productType().equals("INVENTORY") ? "Inventory item | SKU: "+p.sku() : "Catalog item | SKU: "+p.sku(),price,p.id(),null,null);
             }
             case "CATALOG" -> catalogBase(c,unit);
             case "QUICK" -> {

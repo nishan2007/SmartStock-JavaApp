@@ -149,6 +149,14 @@ public final class SyncWorker {
                 CrossStoreTransferSyncService.applyInbox(local,config.locationId());
                 CrossStoreReferenceSyncService.applyInbox(local,config.locationId());
                 int productsApplied = CrossStoreProductSyncService.applyInbox(local,config.locationId());
+                String customMessage;
+                try {
+                    customMessage = CustomCatalogSync.refresh(local,config.locationId());
+                } catch (SQLException | RuntimeException failure) {
+                    if (local.isClosed() || !local.getAutoCommit()) throw failure;
+                    System.err.println("Custom catalogue refresh failed: " + failure.getMessage());
+                    customMessage = "; custom catalogue refresh pending";
+                }
                 ignored.heartbeat();
                 ServerImageAssetService.SyncResult imageSync =
                         ServerImageAssetService.synchronize(local);
@@ -212,7 +220,7 @@ public final class SyncWorker {
                         : "Cloud reachable; automatically closed " + automaticClosures
                         + " stale time clock record"
                         + (automaticClosures == 1 ? "" : "s"))
-                        + imageMessage + mirrorMessage + deltaMessage + productMessage + inboxMessage + crossStoreMessage + crossStoreSalesMessage + crossStoreRefundMessage + ".";
+                        + imageMessage + mirrorMessage + deltaMessage + productMessage + customMessage + inboxMessage + crossStoreMessage + crossStoreSalesMessage + crossStoreRefundMessage + ".";
                 latestStatus = new SyncStatus(true, message, Instant.now(), pushed,
                         countPending(local), countFailed(local), countConflicts(local), null,
                         SyncLockService.LockInfo.idle(), SyncServiceStatusService.current(local));

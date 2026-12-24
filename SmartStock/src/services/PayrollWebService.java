@@ -44,6 +44,12 @@ final class PayrollWebService {
                 return Map.of("stores",stores,"rows",rows,"periods",periods,"selectedPeriod",selected,"today",today,"currentStore",current,"defaultStore",body.has("networkStoreId")?body.get("networkStoreId").getAsInt():0);
             }
             if(!route.equals("payroll/pay"))throw new Validation("Unknown payroll action.");
+            // Only the authenticated store can write its own journal and balance sheet.
+            var store=body.get("storeId");
+            if(store==null||!store.isJsonPrimitive()||!store.getAsJsonPrimitive().isNumber()
+                    ||!Integer.toString(current).equals(store.getAsString()))
+                throw new Validation("Open Payroll at the selected store and refresh before paying.");
+            DeckersWorkspace.requireStoreAssignment(c,actor,current);
             UUID requestKey=UUID.fromString(body.get("idempotencyKey").getAsString());
             var canonical=body.deepCopy();canonical.remove("idempotencyKey");String hash=LanSecurity.sha256(JSON.toJson(canonical));
             boolean inserted;

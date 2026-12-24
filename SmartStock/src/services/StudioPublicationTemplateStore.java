@@ -2,7 +2,7 @@ package services;
 
 import com.google.gson.*;
 import data.EnvironmentProfile;
-import publishing.PublicationFiles;
+import publishing.PublicationLargeFiles;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -40,7 +40,7 @@ public final class StudioPublicationTemplateStore {
         }
         if(action.equals("GET")||action.equals("ASSIGN")||action.equals("DELETE"))return store.execute(location,request);
         if(action.equals("HISTORY")&&kind.equals("DOCUMENTS"))return store.history(location,uuid(request,"id"));
-        if(action.equals("READ"))return store.readChunk(location,uuid(request,"id"),text(request,"sha256",64),integer(request,"offset"));
+        if(action.equals("READ"))return store.readChunk(location,uuid(request,"id"),text(request,"sha256",64),number(request,"offset"));
         Path uploads=store.directory(location).resolve("uploads");Files.createDirectories(uploads);
         if(action.equals("BEGIN")){
             int pending=0;long now=System.currentTimeMillis();
@@ -50,10 +50,10 @@ public final class StudioPublicationTemplateStore {
                 else if(meta.get("user").getAsInt()==user)pending++;
             }}
             if(pending>=5)throw new IllegalArgumentException("Too many pending template uploads. Wait for expiry or retry later.");
-            String id=uuid(request,"id"),expected=text(request,"expected",64),name=text(request,"name",200);int size=integer(request,"size");
+            String id=uuid(request,"id"),expected=text(request,"expected",64),name=text(request,"name",200);long size=number(request,"size");
             boolean revision=kind.equals("DOCUMENTS")&&expected.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
-            if(name.isBlank()||(!expected.isEmpty()&&!revision&&!expected.matches("[a-f0-9]{64}"))||size<1||size>PublicationFiles.MAX_BYTES)throw new IllegalArgumentException("Invalid template upload.");
-            String upload=UUID.randomUUID().toString();JsonObject meta=new JsonObject();meta.addProperty("user",user);meta.addProperty("id",id);meta.addProperty("expected",expected);meta.addProperty("name",name);meta.addProperty("size",size);meta.addProperty("expires",now+3600000);
+            if(name.isBlank()||(!expected.isEmpty()&&!revision&&!expected.matches("[a-f0-9]{64}"))||size<1||size>PublicationLargeFiles.sharedLimit(kind))throw new IllegalArgumentException("Invalid template upload.");
+            String upload=UUID.randomUUID().toString();JsonObject meta=new JsonObject();meta.addProperty("user",user);meta.addProperty("id",id);meta.addProperty("expected",expected);meta.addProperty("name",name);meta.addProperty("size",size);meta.addProperty("expires",now+(PublicationLargeFiles.sharedTemplate(kind)?86400000L:3600000L));
             if(kind.equals("DOCUMENTS")){
                 String digest=text(request,"sha256",64);
                 if(!digest.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid document checksum.");
@@ -72,12 +72,19 @@ public final class StudioPublicationTemplateStore {
         if(action.equals("UPLOAD_META")){JsonObject info=new JsonObject();info.add("id",meta.get("id"));info.add("expected",meta.get("expected"));return info;}
         if(action.equals("ABORT")){Files.deleteIfExists(part);Files.deleteIfExists(manifest);return Map.of("aborted",true);}
         if(action.equals("CHUNK")){
-            byte[] bytes=Base64.getDecoder().decode(text(request,"bytes",710000));int offset=integer(request,"offset");
-            if(bytes.length<1||bytes.length>524288||offset<0||Files.size(part)!=offset||(long)offset+bytes.length>meta.get("size").getAsInt())throw new IllegalArgumentException("Template chunk offset or size changed.");
+            byte[] bytes=Base64.getDecoder().decode(text(request,"bytes",710000));long offset=number(request,"offset");
+            if(bytes.length<1||bytes.length>524288||offset<0||Files.size(part)!=offset||offset+bytes.length>meta.get("size").getAsLong())throw new IllegalArgumentException("Template chunk offset or size changed.");
             Files.write(part,bytes,StandardOpenOption.APPEND);return Map.of("offset",offset+bytes.length);
         }
-        if(Files.size(part)!=meta.get("size").getAsInt())throw new IllegalArgumentException("Template upload is incomplete.");
-        JsonObject save=new JsonObject();save.addProperty("kind",kind);save.addProperty("action","SAVE");save.addProperty("id",meta.get("id").getAsString());save.addProperty("name",meta.get("name").getAsString());save.addProperty("expected",meta.get("expected").getAsString());save.addProperty("contentBase64",Base64.getEncoder().encodeToString(Files.readAllBytes(part)));
+        if(Files.size(part)!=meta.get("size").getAsLong())throw new IllegalArgumentException("Template upload is incomplete.");
+        JsonObject save=new JsonObject();save.addProperty("kind",kind);save.addProperty("action","SAVE");save.addProperty("id",meta.get("id").getAsString());save.addProperty("name",meta.get("name").getAsString());save.addProperty("expected",meta.get("expected").getAsString());
+        if (PublicationLargeFiles.sharedTemplate(kind)) {
+            JsonObject result = store.saveTemplate(location, save, part);
+            Files.deleteIfExists(part);
+            Files.deleteIfExists(manifest);
+            return result;
+        }
+        save.addProperty("contentBase64",Base64.getEncoder().encodeToString(Files.readAllBytes(part)));
         if(kind.equals("DOCUMENTS")){
             // The server assigned this ID at BEGIN. Clients can reconcile a lost FINISH reply.
             save.addProperty("revision",upload);
@@ -89,5 +96,5 @@ public final class StudioPublicationTemplateStore {
     }
     private static String text(JsonObject b,String key,int limit){if(!b.has(key)||!b.get(key).isJsonPrimitive()||!b.get(key).getAsJsonPrimitive().isString())throw new IllegalArgumentException("Missing "+key);String value=b.get(key).getAsString();if(value.length()>limit)throw new IllegalArgumentException("Invalid "+key);return value;}
     private static String uuid(JsonObject b,String key){return UUID.fromString(text(b,key,40)).toString();}
-    private static int integer(JsonObject b,String key){try{return new java.math.BigDecimal(b.get(key).getAsString()).intValueExact();}catch(Exception ex){throw new IllegalArgumentException("Invalid "+key);}}
+    private static long number(JsonObject b,String key){try{return new java.math.BigDecimal(b.get(key).getAsString()).longValueExact();}catch(Exception ex){throw new IllegalArgumentException("Invalid "+key);}}
 }

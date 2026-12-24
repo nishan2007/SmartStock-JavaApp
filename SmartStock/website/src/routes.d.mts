@@ -1,4 +1,4 @@
-export type Route='home'|'services'|'business'|'about'|'create'|'made'|'project'|'product'|'shop'|'bag'|'checkout'|'account'|'login'|'stores'|'confirmation'|'help';
+export type Route='home'|'custom'|'services'|'business'|'about'|'create'|'made'|'project'|'product'|'shop'|'bag'|'checkout'|'account'|'login'|'stores'|'confirmation'|'help';
 export function routeFromHash(hash:string,transient?:boolean):Route;
 export function routeFromLocation(pathname:string,hash:string,transient?:boolean):Route;
 export function brandFromHash(hash:string):string;

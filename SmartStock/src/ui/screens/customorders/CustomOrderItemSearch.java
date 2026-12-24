@@ -28,8 +28,18 @@ public final class CustomOrderItemSearch {
     private boolean selecting;
     private ItemSearchOption chosen;
     private final Runnable hidePreview;
+    interface Suggestions { List<ItemSearchOption> find(String text) throws Exception; }
+    private final Suggestions suggestions;
+    private final boolean cart;
 
     public CustomOrderItemSearch(JTextField field, Consumer<ItemSearchOption> selection, Runnable lookup) {
+        this(field,selection,lookup,CustomOrderDataService::searchCustomItems,false);
+    }
+
+    CustomOrderItemSearch(JTextField field, Consumer<ItemSearchOption> selection, Runnable lookup,
+                          Suggestions suggestions, boolean cart) {
+        this.suggestions=suggestions;
+        this.cart=cart;
         hidePreview=ui.helpers.TableImageHoverPreview.install(list,option->new ui.helpers.TableImageHoverPreview.Picture(option.imageUrl(),option.label()));
         scroll.getViewport().addChangeListener(e->hidePreview.run());
         this.field = field;
@@ -75,7 +85,8 @@ public final class CustomOrderItemSearch {
                 } else if (popup.isVisible() && !model.isEmpty()
                         && (e.getKeyCode() == KeyEvent.VK_DOWN || e.getKeyCode() == KeyEvent.VK_UP)) {
                     int offset = e.getKeyCode() == KeyEvent.VK_DOWN ? 1 : -1;
-                    int index = Math.floorMod(list.getSelectedIndex() + offset, model.size());
+                    int index = list.getSelectedIndex()<0 ? (offset>0 ? 0 : model.size()-1)
+                            : Math.floorMod(list.getSelectedIndex() + offset, model.size());
                     list.setSelectedIndex(index);
                     list.ensureIndexIsVisible(index);
                     e.consume();
@@ -112,7 +123,7 @@ public final class CustomOrderItemSearch {
     }
 
     void lookup() {
-        if (popup.isVisible() && !model.isEmpty()) selectHighlighted();
+        if (popup.isVisible() && list.getSelectedIndex() >= 0) selectHighlighted();
         else if (chosen != null && chosen.label().equals(field.getText().trim())) selection.accept(chosen);
         else { dismiss(); lookup.run(); }
     }
@@ -121,6 +132,7 @@ public final class CustomOrderItemSearch {
         ItemSearchOption option = list.getSelectedValue();
         if (option == null) return;
         dismiss();
+        if (cart) { selection.accept(option); return; }
         chosen = option;
         selecting = true;
         try { field.setText(option.label()); }
@@ -135,12 +147,12 @@ public final class CustomOrderItemSearch {
         if (owner == null) return;
         long request = generation;
         UiTaskRunner.submit(owner, "custom-orders.item-suggestions-" + System.identityHashCode(this),
-                () -> CustomOrderDataService.searchCustomItems(query),
+                () -> suggestions.find(query),
                 options -> acceptResults(request, query, options),
                 failure -> {
                     if (!current(request, query)) return;
                     model.clear();
-                    showPopup("Cannot load suggestions. Check the server connection, then try Lookup.");
+                    showPopup("Cannot load suggestions. Check the server connection and try again.");
                 });
     }
 
@@ -152,8 +164,8 @@ public final class CustomOrderItemSearch {
         if (!current(request, query)) return;
         model.clear();
         options.forEach(model::addElement);
-        if (!model.isEmpty()) list.setSelectedIndex(0);
-        showPopup(model.isEmpty() ? "No matching custom items or variants." : "");
+        if (!cart && model.size()==1 && !services.BarcodeNormalizer.reusedLabel(field.getText())) list.setSelectedIndex(0);
+        showPopup(model.isEmpty() ? "No matching items or variants." : "");
     }
 
     private void showPopup(String message) {
@@ -162,8 +174,8 @@ public final class CustomOrderItemSearch {
         status.setText(message);
         status.setToolTipText(message.isEmpty() ? null : message);
         status.setVisible(!message.isEmpty());
-        popup.setPopupSize(Math.max(360, field.getWidth()), model.isEmpty() ? 36 : 220);
-        popup.show(field, 0, field.getHeight());
+        popup.setPopupSize(Math.max(cart ? 540 : 360, field.getWidth()), model.isEmpty() ? 36 : 220);
+        popup.show(field, cart ? Math.min(0,field.getWidth()-540) : 0, field.getHeight());
         field.requestFocusInWindow();
     }
 }

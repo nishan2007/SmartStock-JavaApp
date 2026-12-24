@@ -30,6 +30,8 @@ public final class PdfEditorPanel extends JPanel {
   private final DefaultListModel<PdfDocument.Overlay> objectModel = new DefaultListModel<>();
   private final JList<PdfDocument.Overlay> objects = new JList<>(objectModel);
   private final Map<Integer, ImageIcon> thumbnails = new HashMap<>();
+  private SwingWorker<Void,Thumbnail> thumbnailWorker;
+  private record Thumbnail(int page,ImageIcon icon){}
   private final Canvas canvas = new Canvas();
   private final JScrollPane view = new JScrollPane(canvas);
   private final JLabel status = new JLabel("Open or drop PDFs to begin.");
@@ -129,7 +131,7 @@ public final class PdfEditorPanel extends JPanel {
               int first = pages.getFirstVisibleIndex(), last = pages.getLastVisibleIndex();
               for (int i = first; i >= 0 && i <= last; i++)
                 if (!thumbnails.containsKey(i)) {
-                  render();
+                  renderThumbnails(first,last+1);
                   break;
                 }
             });
@@ -385,6 +387,7 @@ public final class PdfEditorPanel extends JPanel {
   }
 
   void shutdown() {
+    stopThumbnails();
     try {
       document.close();
     } catch (java.io.IOException ex) {
@@ -423,6 +426,7 @@ public final class PdfEditorPanel extends JPanel {
 
   private <T> void work(String label, Callable<T> operation, java.util.function.Consumer<T> done) {
     if (busy()) return;
+    stopThumbnails();
     status.setText(label + "…");
     actionButtons.forEach(b -> b.setEnabled(false));
     zoom.setEnabled(false);
@@ -486,9 +490,12 @@ public final class PdfEditorPanel extends JPanel {
   private void refresh() {
     int current = page();
     refreshing = true;
-    pageModel.clear();
-    thumbnails.clear();
-    for (int i = 0; i < document.size(); i++) pageModel.addElement("Page " + (i + 1));
+    int count = document.size();
+    if (pageModel.size() > count) pageModel.setSize(count);
+    while (pageModel.size() < count) pageModel.addElement("Page " + (pageModel.size() + 1));
+    thumbnails.entrySet().removeIf(entry -> entry.getKey() >= count ||
+        !document.cached(entry.getKey(), thumbnailScale(entry.getKey()), entry.getValue().getImage()));
+    pages.repaint();
     navigation.setModel(
         new SpinnerNumberModel(
             Math.min(current + 1, Math.max(1, document.size())),
@@ -500,6 +507,11 @@ public final class PdfEditorPanel extends JPanel {
     redo.setEnabled(document.canRedo());
     refreshing = false;
     if (!busy()) render();
+  }
+
+  private float thumbnailScale(int page) {
+    var box = document.bounds(page);
+    return Math.min(150 / box.getWidth(), 100 / box.getHeight());
   }
 
   private void render() {
@@ -524,33 +536,53 @@ public final class PdfEditorPanel extends JPanel {
         lastVisible < 0
             ? Math.min(document.size(), index + 4)
             : Math.min(document.size(), lastVisible + 1);
-    // A single worker owns rendering; document access is serialized by the engine.
-    work(
-        "Rendering",
-        () -> {
-          BufferedImage image = document.render(index, requestedScale);
-          Map<Integer, ImageIcon> icons = new HashMap<>();
-          for (int i = firstThumbnail; i < lastThumbnail; i++) {
-            if (Thread.currentThread().isInterrupted()) break;
-            var box = document.bounds(i);
-            float thumbScale = Math.min(150 / box.getWidth(), 100 / box.getHeight());
-            icons.put(i, new ImageIcon(document.render(i, thumbScale)));
+    work("Rendering", () -> document.render(index, requestedScale), image -> {
+      if (revision != generation) return;
+      preview = image;
+      canvas.setPreferredSize(new Dimension(image.getWidth() + 32, image.getHeight() + 32));
+      canvas.revalidate();
+      canvas.repaint();
+      renderThumbnails(firstThumbnail,lastThumbnail);
+    });
+  }
+
+  private void stopThumbnails() {
+    // Let the active PDFBox call exit normally. Document operations are synchronized.
+    if(thumbnailWorker!=null)thumbnailWorker.cancel(false);
+    thumbnailWorker=null;
+  }
+
+  private void renderThumbnails(int first,int end) {
+    stopThumbnails();
+    var source=document;
+    int last=Math.min(source.size(),end);
+    var ready=Set.copyOf(thumbnails.keySet());
+    thumbnailWorker=new SwingWorker<>(){
+      protected Void doInBackground(){
+        for(int i=first;i<last&&!isCancelled();i++){
+          if(ready.contains(i))continue;
+          try{
+            synchronized(source){
+              if(isCancelled())break;
+              var box=source.bounds(i);
+              float factor=Math.min(150/box.getWidth(),100/box.getHeight());
+              publish(new Thumbnail(i,new ImageIcon(source.render(i,factor))));
+            }
+          }catch(java.io.IOException | RuntimeException ignored){
+            // One unreadable thumbnail must not prevent navigating the other pages.
           }
-          return new Object[] {image, icons};
-        },
-        result -> {
-          if (revision != generation) return;
-          preview = (BufferedImage) result[0];
-          @SuppressWarnings("unchecked")
-          Map<Integer, ImageIcon> icons = (Map<Integer, ImageIcon>) result[1];
-          thumbnails.putAll(icons);
-          if (thumbnails.size() > 128)
-            thumbnails.keySet().removeIf(i -> i < firstThumbnail - 20 || i > lastThumbnail + 20);
-          pages.repaint();
-          canvas.setPreferredSize(new Dimension(preview.getWidth() + 32, preview.getHeight() + 32));
-          canvas.revalidate();
-          canvas.repaint();
-        });
+        }
+        return null;
+      }
+      protected void process(List<Thumbnail> batch){
+        if(thumbnailWorker!=this||isCancelled()||source!=document)return;
+        for(var item:batch)thumbnails.put(item.page(),item.icon());
+        if(thumbnails.size()>128)thumbnails.keySet().removeIf(i->i<first-20||i>last+20);
+        pages.repaint();
+      }
+      protected void done(){if(thumbnailWorker==this)thumbnailWorker=null;}
+    };
+    thumbnailWorker.execute();
   }
 
   private JFileChooser chooser(String title, boolean multiple, String... extensions) {

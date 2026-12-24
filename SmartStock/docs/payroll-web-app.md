@@ -26,8 +26,13 @@ pay period across stores, matching the desktop payroll journal. A visible note
 explains that scope when a store is selected. The same wages therefore do not
 acquire separate payable balances when the manager switches stores. The payroll
 permission has the same cross-store visibility as the desktop Payroll Dashboard.
-The selector does not redirect accounting writes: the authenticated local store
-server remains the payment's accounting origin.
+Choosing a different store reopens Payroll on that store's authenticated server
+for the same pay period. All stores is a read-only view. The Save button names
+the paying store. If that server is offline or access fails, the app stops
+the switch and clears the previous payment form. The destination checks the
+manager's assignment and rejects a missing or mismatched store ID before
+recording the payment and its cash expense or bank transaction locally.
+Update both servers and reload the workspace before recording payments.
 
 The server returns available periods and employee details only for the selected
 period. Calculation, historical rates, overtime, bonuses, settled snapshots and

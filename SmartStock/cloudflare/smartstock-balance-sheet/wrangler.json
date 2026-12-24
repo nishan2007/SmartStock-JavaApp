@@ -13,7 +13,7 @@
   },
   "routes": [{"pattern": "balancesheet.deckers.gy", "custom_domain": true}],
   "vars": {
-    "EMPLOYEE_TUNNEL_HOST": "scheduler.deckers.gy",
+    "EMPLOYEE_TUNNEL_HOST": "store-1-web.deckers.gy",
     "EMPLOYEE_ORIGIN": "https://timeclock.deckers.gy"
   }
 }

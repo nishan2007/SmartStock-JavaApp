@@ -9,8 +9,8 @@
   "routes":[{"pattern":"deckersapps.deckers.gy","custom_domain":true}],
   "services":[{"binding":"NETWORK_PROVISIONER","service":"smartstock-network-provisioner"}],
   "vars":{
-    "EMPLOYEE_TUNNEL_HOST":"scheduler.deckers.gy",
-    "COMPANY_DEVICE_APPROVAL":"false",
+    "EMPLOYEE_TUNNEL_HOST":"store-1-web.deckers.gy",
+    "COMPANY_DEVICE_APPROVAL":"true",
     "MANAGED_STORE_DIRECTORY":"false",
     "STORE_NETWORKS":[{"id":1,"name":"Skeldon"},{"id":2,"name":"Rosehall"}]
   }

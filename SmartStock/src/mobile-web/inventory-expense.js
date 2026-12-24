@@ -122,7 +122,7 @@
     try {
       const data = await api('search', {query: term, scanned});
       if (version !== searchVersion) return;
-      if (scanned && data.items.length === 1) { choose(data.items[0]); return; }
+      if (scanned && !data.confirmScan && data.items.length === 1) { choose(data.items[0]); return; }
       $('SearchStatus').textContent = data.items.length ? '' : scanned
         ? 'No item matches that barcode. Search by name or SKU.'
         : 'No matching inventory at ' + storeName + '.';

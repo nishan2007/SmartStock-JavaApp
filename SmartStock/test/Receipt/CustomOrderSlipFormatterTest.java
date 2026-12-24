@@ -73,6 +73,8 @@ class CustomOrderSlipFormatterTest {
 
         byte[] bytes = CustomOrderSlipFormatter.formatEscPos40Column(sampleData(), receiptSettings, slipSettings);
 
+        ReceiptPaperTest.assertRollLayout(bytes,
+                CustomOrderSlipFormatter.format40Column(sampleData(), receiptSettings, slipSettings));
         assertTrue(count(bytes, new byte[]{0x1D, 0x76, 0x30, 0x00}) >= 2,
                 "40-column output must include separate ESC/POS raster commands for the logo and order barcode");
     }

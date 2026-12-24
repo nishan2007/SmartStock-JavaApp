@@ -47,6 +47,9 @@ final class TemplateWorkspace extends JPanel implements Scrollable {
     private double scale=1, originX, originY;
     private Point pressed;
     private Point panScreen,panStart;
+    boolean editingText(){return textEditor!=null;}
+    int editingIndex(){return editing;}
+    String draftText(){return textEditor.getText();}
     boolean gestureActive(){return pressed!=null;}
     private double zoom=1;
     private boolean pageFocus;

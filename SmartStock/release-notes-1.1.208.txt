@@ -1,0 +1,7 @@
+SmartStock 1.1.208
+
+Update the Windows store server first, then the registers.
+
+- Enter width, length and orientation directly in the new Custom Orders picker for banners and other area-priced items. Review the charged area and price for each set, including when scanning or editing items.
+- Custom Orders now shows delivered items as delivered even when payment is outstanding. Orders awaiting design approval are easier to identify.
+- Order details and payment summaries on custom order slips now show balance discounts.

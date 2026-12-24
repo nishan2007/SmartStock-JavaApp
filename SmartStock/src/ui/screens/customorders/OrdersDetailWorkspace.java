@@ -128,13 +128,13 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
 
   void setDeliveryUpdater(DeliveryUpdater updater) { deliveryUpdater = updater; }
 
-  private JComboBox<String> deliverySelector(JsonObject summary) {
+  private JComboBox<String> deliverySelector(JsonObject summary, String displayStatus) {
     var selector = new JComboBox<>(new String[]{"Update delivery…", "Deliver all", "Called", "Called not answered"});
     selector.setName("orderDeliveryAction");
     selector.getAccessibleContext().setAccessibleName("Whole order delivery or call status");
     OrdersDesign.field(selector);
     selector.setEnabled(deliveryUpdater != null
-        && !List.of("CANCELLED", "DELIVERED").contains(text(summary, "status")));
+        && !List.of("CANCELLED", "DELIVERED").contains(displayStatus));
     JsonObject order = selected;
     long generation = mediaGeneration;
     boolean[] busy = {false};
@@ -655,7 +655,10 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     separator.add(new JSeparator(SwingConstants.VERTICAL), BorderLayout.EAST);
     title.add(separator);
     title.add(label(text(s, "customer_name"), 28, true));
-    title.add(badge(text(s, "status")));
+    String production = aggregate(data, "production_status", "NOT_STARTED"),
+        delivery = aggregate(data, "delivery_status", "PENDING");
+    String displayStatus = CustomOrderListColumns.displayStatus(text(s, "status"), production, delivery);
+    title.add(badge(displayStatus));
     heading.add(title, BorderLayout.NORTH);
     JPanel meta = panel(new BorderLayout(8, 0));
     JPanel metadata = panel(new FlowLayout(FlowLayout.LEFT, 0, 0));
@@ -681,8 +684,6 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     BigDecimal total = decimal(s, "total_amount"),
         paid = decimal(s, "amount_paid"),
         balance = decimal(s, "balance_due");
-    String production = aggregate(data, "production_status", "NOT_STARTED"),
-        delivery = aggregate(data, "delivery_status", "PENDING");
     stages.removeAll();
     setStatus(stages, production);
     renderProduction();
@@ -732,7 +733,7 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     collection.add(
         rightLabel(human(delivery.equals("PENDING") ? "NOT_COLLECTED" : delivery)),
         BorderLayout.EAST);
-    collection.add(deliverySelector(s), BorderLayout.SOUTH);
+    collection.add(deliverySelector(s, displayStatus), BorderLayout.SOUTH);
     deliveryStatus.add(collection);
     rows.setRowCount(0);
     int index = 1;
@@ -774,7 +775,10 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     preview.setText("No product preview");
     totals.removeAll();
     BigDecimal loyaltyDiscount = decimal(s, "loyalty_discount_amount");
-    metric("Subtotal", pending ? "Price pending" : money(total.add(loyaltyDiscount)), false);
+    BigDecimal discount = balanceDiscount(data);
+    metric("Subtotal", pending ? "Price pending" : money(total.add(loyaltyDiscount).add(discount)), false);
+    if (discount.signum() > 0)
+      metric("Balance discount", "−" + money(discount), false);
     if (loyaltyDiscount.signum() > 0)
       metric("Loyalty discount", "−" + money(loyaltyDiscount), false);
     metric("Paid", money(paid), false);
@@ -802,9 +806,11 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
   static String itemDescription(JsonObject data, JsonObject line) {
     StringBuilder result = new StringBuilder(text(line, "item_name"));
     if (!text(line, "variant_name").isBlank()) result.append(" / ").append(text(line, "variant_name"));
+    boolean pending = "PENDING".equals(text(data.getAsJsonObject("summary"), "pricing_state"));
     String notes = text(line, "order_instructions");
     if (!notes.isBlank()) result.append('\n').append(notes);
     String id = text(line, "custom_order_line_id");
+    boolean firstAddon = true;
     if (!id.isBlank()) for (JsonElement element : array(data, "addons")) {
       JsonObject addon = element.getAsJsonObject();
       if (!id.equals(text(addon, "custom_order_line_id"))) continue;
@@ -814,6 +820,12 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
       if (normalized.equals("emb") || normalized.contains("embroider")) material = "EMB";
       else if (normalized.contains("vinyl")) material = "VINYL";
       else if (normalized.contains("transfer") && normalized.contains("paper")) material = "Transfer Paper";
+      if (firstAddon && !pending && !text(line, "base_item_price").isBlank()) {
+        result.append("\nBase ").append(money(decimal(line, "base_item_price"))).append(" each");
+      }
+      firstAddon = false;
+      if (!pending && !text(addon, "print_charge").isBlank())
+        parts.add("Add-on " + money(decimal(addon, "print_charge")) + " each");
       if (!material.isBlank()) parts.add(material);
       for (String field : List.of("print_size_name", "print_description")) {
         String value = text(addon, field);
@@ -1013,7 +1025,17 @@ final class OrdersDetailWorkspace extends JPanel implements Scrollable {
     return o.has(key) && o.get(key).isJsonArray() ? o.getAsJsonArray(key) : new JsonArray();
   }
 
-  private static BigDecimal decimal(JsonObject o, String key) {
+  static BigDecimal balanceDiscount(JsonObject data) {
+    BigDecimal discount = BigDecimal.ZERO;
+    for (JsonElement event : array(data,"activity")) {
+      JsonObject row = event.getAsJsonObject();
+      if ("BALANCE_DISCOUNT".equals(text(row,"action_type")) && "total_amount".equals(text(row,"field_name")))
+        discount = discount.add(decimal(row,"old_value").subtract(decimal(row,"new_value")));
+    }
+    return discount;
+  }
+
+  static BigDecimal decimal(JsonObject o, String key) {
     try {
       return new BigDecimal(text(o, key));
     } catch (Exception e) {

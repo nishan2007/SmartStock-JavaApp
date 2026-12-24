@@ -91,8 +91,13 @@ public final class BadgeTemplate {
     }
 
     public static BadgeTemplate load(Path file) throws IOException {
+        return load(file,null);
+    }
+
+    static BadgeTemplate load(Path file,java.security.MessageDigest digest) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
-            BadgeTemplate template=read(in);var identity=publishing.StudioDriveIdentity.fromFile(file);
+            BadgeTemplate template=read(digest==null?in:new java.security.DigestInputStream(in,digest));
+            var identity=publishing.StudioDriveIdentity.fromFile(file);
             if(identity!=null){template.smartDrive=identity;template.validate();}return template;
         }
     }

@@ -7,6 +7,15 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class BarcodeNormalizerTest {
+    @Test void requiresConfirmationEvenWhenOneCatalogueIsHidden() {
+        for (String prefix : List.of("44AD","ACF","BCSI","HFP","MPS","OCSS","PSH","RCSI","SASH","SHGL","TCST")) {
+            org.junit.jupiter.api.Assertions.assertTrue(BarcodeNormalizer.reusedLabel(prefix+"-0001"),prefix);
+            org.junit.jupiter.api.Assertions.assertTrue(BarcodeNormalizer.reusedLabel(prefix.toLowerCase(java.util.Locale.ROOT)+" 0001"),prefix);
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(BarcodeNormalizer.reusedLabel("BLCR-0003"));
+        org.junit.jupiter.api.Assertions.assertFalse(BarcodeNormalizer.reusedLabel("RVRS-0001"));
+    }
+
     @Test void normalizesScannerSeparatorsWithoutLosingLeadingZeros() {
         assertEquals("0036000291452", BarcodeNormalizer.normalize(" 0036-000 291452 "));
         assertEquals("ABC123", BarcodeNormalizer.normalize(" abc-123 "));

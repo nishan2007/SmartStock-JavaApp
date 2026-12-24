@@ -31,4 +31,32 @@ test('API and private endpoints preserve status even when requesting HTML',async
 });
 test('script paths must be published storefront assets',()=>{
  assert.throws(()=>withFrontendAssets({},'https://other.example/script.js'));
+ assert.throws(()=>withFrontendAssets({},script,'https://other.example/style.css'));
+});
+const installed='<title>Store item</title><script src="/shop/assets/index-old.js"></script><link rel="stylesheet" href="/shop/assets/index-old.css"><link rel="canonical" href="/shop/products/1/2">';
+const current=installed.replaceAll('index-old','index-current');
+const page=()=>new Response(installed,{headers:{'content-type':'text/html'}});
+test('older deployments resolve the matching stylesheet and preserve the store metadata',async()=>{
+ const worker=withFrontendAssets({fetch:page},script);
+ const request=new Request(url+'/shop/products/1/2?from=home',{headers:{'X-Preview':'example'}});
+ const response=await worker.fetch(request,{FRONTEND_ASSETS:{fetch:request=>{
+  assert.equal(request.url,url+'/shop/');
+  assert.equal(request.headers.has('X-Preview'),false);
+  return new Response(current.replace('Store item','Published home'));
+ }}});
+ assert.equal(await response.text(),current);
+});
+test('a supplied stylesheet avoids a second request and supports CSS-only updates',async()=>{
+ const worker=withFrontendAssets({fetch:page},'/shop/assets/index-old.js','/shop/assets/index-current.css');
+ const response=await worker.fetch(new Request(url+'/shop/'),{});
+ assert.equal(await response.text(),installed.replace('index-old.css','index-current.css'));
+});
+test('keep the last complete pair if the static build is unavailable or does not match',async()=>{
+ const worker=withFrontendAssets({fetch:page},script);
+ for(const fetch of [()=>new Response('missing',{status:404}),()=>new Response(installed),
+   ()=>new Response(current.replace('/shop/assets/index-current.css','https://other.example/style.css')),
+   ()=>{throw new Error('Unavailable');}]){
+  const response=await worker.fetch(new Request(url+'/shop/about'),{FRONTEND_ASSETS:{fetch}});
+  assert.equal(await response.text(),installed);
+ }
 });

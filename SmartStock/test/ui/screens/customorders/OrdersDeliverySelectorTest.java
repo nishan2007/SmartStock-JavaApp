@@ -41,6 +41,7 @@ class OrdersDeliverySelectorTest {
       var data=CustomOrderDetailsPanelTest.fixture("100",false);
       data.getAsJsonObject("summary").addProperty("custom_order_id",42);
       data.getAsJsonObject("summary").addProperty("status","IN_PROGRESS");
+      data.getAsJsonArray("lines").get(0).getAsJsonObject().addProperty("delivery_status","PENDING");
       panel.orderDetails.showDetails(panel.orderDetails.loading(),data);
       var box=selector(panel);
       for(int i=1;i<=3;i++){
@@ -51,6 +52,19 @@ class OrdersDeliverySelectorTest {
       }
     });
   }
+  @Test void deliveredLinesDisableRepeatDeliveryWithoutBlockingPayment() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var legacy = new CustomOrderDetailsPanel(enabled -> {});
+      var view = new OrdersDetailWorkspace(legacy);
+      view.setDeliveryUpdater((id,status,done) -> fail("Already delivered"));
+      var data = CustomOrderDetailsPanelTest.fixture("2000", false);
+      data.getAsJsonObject("summary").addProperty("status", "READY");
+      legacy.showDetails(legacy.loading(), data);
+      assertFalse(selector(view).isEnabled());
+      assertTrue(legacy.canPay());
+    });
+  }
+
   @Test void noPermissionOrTerminalOrderCannotChangeDelivery() throws Exception {
     SwingUtilities.invokeAndWait(()->{
       var legacy=new CustomOrderDetailsPanel(enabled->{});var view=new OrdersDetailWorkspace(legacy);

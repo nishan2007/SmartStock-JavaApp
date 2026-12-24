@@ -13,7 +13,7 @@ final class ReceiptLogoSupport {
 
     static byte[] escPosLogo(BufferedImage logo) {
         if (logo == null) return new byte[0];
-        BufferedImage prepared = monochrome(logo, 384, 160);
+        BufferedImage prepared = monochrome(logo, ReceiptPaper.CONTENT_DOTS, 160);
         int width = prepared.getWidth();
         int height = prepared.getHeight();
         int bytesPerRow = (width + 7) / 8;
@@ -75,7 +75,7 @@ final class ReceiptLogoSupport {
 
     private static boolean isDark(int rgb) {
         Color color = new Color(rgb);
-        return color.getRed() * 299 + color.getGreen() * 587 + color.getBlue() * 114 < 180_000;
+        return 0.299 * color.getRed() + 0.587 * color.getGreen() + 0.114 * color.getBlue() < 160;
     }
 
     private static void write(ByteArrayOutputStream out, int... values) {

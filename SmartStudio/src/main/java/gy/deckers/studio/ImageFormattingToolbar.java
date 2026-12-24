@@ -34,11 +34,8 @@ final class ImageFormattingToolbar extends JPanel {
         super(new FlowLayout(FlowLayout.LEFT,6,2));setOpaque(false);this.selection=selection;this.apply=apply;units.setSelectedIndex(1);units.setPreferredSize(new Dimension(92,40));
         add(new JLabel("Picture size"));add(new JLabel("Width"));add(width);add(new JLabel("Height"));add(height);add(units);add(locked);locked.setOpaque(false);
         for(var spinner:new JSpinner[]{width,height}){spinner.setPreferredSize(new Dimension(100,28));spinner.setEditor(new JSpinner.NumberEditor(spinner,"0.###"));}
-        locked.setIcon(StudioVisuals.icon("unlock aspect ratio",19));
-        locked.setSelectedIcon(StudioVisuals.icon("lock aspect ratio",19));
-        locked.setPreferredSize(new Dimension(40,40));
         locked.addItemListener(e -> describeLock());
-        describeLock();
+        styleLock();
         width.addChangeListener(e->resize(true));height.addChangeListener(e->resize(false));units.addActionListener(e->refresh());refresh();
         if(recolour!=null){JButton button=StudioWorkspaceShell.button("Recolour picture…",recolour);add(button);refresh();}
     }
@@ -46,6 +43,18 @@ final class ImageFormattingToolbar extends JPanel {
     void setCropEditor(Runnable action) {
         add(StudioWorkspaceShell.button("Crop picture…", action));
         refresh();
+    }
+
+    void styleLock() {
+        Icon open = StudioVisuals.icon("unlock aspect ratio",19);
+        Icon closed = StudioVisuals.icon("lock aspect ratio",19);
+        locked.setIcon(open);
+        locked.setSelectedIcon(closed);
+        locked.setDisabledIcon(open);
+        locked.setDisabledSelectedIcon(closed);
+        locked.setForeground(StudioVisuals.PURPLE);
+        locked.setPreferredSize(new Dimension(40,40));
+        describeLock();
     }
 
     private void describeLock() {

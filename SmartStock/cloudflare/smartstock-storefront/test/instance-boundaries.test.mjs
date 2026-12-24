@@ -4,6 +4,18 @@ import worker,{configuredOrigins,originHealth,StoreCoordinator} from '../src/ind
 import {instanceId,originSecrets} from './origin-fixture.mjs';
 
 const origins=[{storeId:1,instanceId:instanceId(1),url:'https://one.test'},{storeId:2,instanceId:instanceId(2),url:'https://two.test'}];
+test('a missing or replaced managed store closes intake and account linking',async()=>{
+  const env={ORIGINS_JSON:JSON.stringify([origins[0]]),ORIGIN_KEYS_JSON:originSecrets,
+    CUSTOMER_ACCOUNTS:'true',DOCUMENT_UPLOADS:'true',MANAGED_STOREFRONT_ENROLLMENT:'true',
+    MANAGED_ORIGINS_JSON:JSON.stringify([{storeId:2,instanceId:instanceId(2)}])};
+  for(const entries of [[],[{storeId:2,instanceId:instanceId(3),edgeKey:'b'.repeat(64)}]]){
+    env.STOREFRONT_DIRECTORY={listStorefrontOrigins:async()=>entries};
+    for(const path of ['https://upload.deckers.gy/','https://www.deckers.gy/shop/api/v1/auth/activate',
+      'https://www.deckers.gy/shop/internal/documents','https://www.deckers.gy/shop/internal/customer-auth']){
+      assert.equal((await worker.fetch(new Request(path,{method:'POST'}),env)).status,503);
+    }
+  }
+});
 test('origin configuration rejects ambiguous stores, reused identities and unsafe URLs',()=>{
   for(const list of [[origins[0],origins[0]],[origins[0],{...origins[1],instanceId:instanceId(1)}],[{...origins[0],instanceId:undefined}],[{...origins[0],url:'https://user:password@one.test'}]])
     assert.throws(()=>configuredOrigins({ORIGINS_JSON:JSON.stringify(list)}));
@@ -137,4 +149,36 @@ test('a replacement cannot declare an old instance checkout unaccepted',async()=
   const original=globalThis.fetch;globalThis.fetch=async()=>{calls++;return Response.json({rejected:true});};
   try{await coordinator.alarm();assert.equal(calls,0);assert.equal(job.failure,undefined);assert.ok(alarm>Date.now());}
   finally{globalThis.fetch=original;}
+});
+
+test('managed sync reads only necessary registrations and returns the stored snapshot in one call',async()=>{
+  const ids=[],calls=[],key='b'.repeat(64),data=new Map();
+  const storage={get:k=>data.get(k),delete:k=>data.delete(k),put:(k,v)=>{
+    if(typeof k==='string')data.set(k,v);else for(const [name,value] of Object.entries(k))data.set(name,value);
+  }};
+  const env={BROWSE_ONLY:'true',MANAGED_STOREFRONT_ENROLLMENT:'true',
+    ORIGINS_JSON:JSON.stringify([origins[0]]),ORIGIN_KEYS_JSON:originSecrets,
+    MANAGED_ORIGINS_JSON:JSON.stringify([{storeId:2,instanceId:instanceId(2)}]),
+    STOREFRONT_DIRECTORY:{async listStorefrontOrigins(requested){
+      ids.push(requested);return [{storeId:2,instanceId:instanceId(2),edgeKey:key}];
+    }},
+    STORES:{idFromName:x=>x,get:id=>({fetch:async(request,init)=>{
+      const req=request instanceof Request?request:new Request(request,init);
+      calls.push([id,new URL(req.url).pathname]);
+      if(new URL(req.url).pathname==='/state')return Response.json({});
+      return new StoreCoordinator({storage},env).fetch(req);
+    }})}};
+  const sync=(id,capturedAt)=>worker.fetch(new Request('https://shop.test/shop/internal/sync?storeId='+id,{
+    method:'POST',headers:{'X-Storefront-Instance':instanceId(id),'X-Storefront-Key':id===1?JSON.parse(originSecrets)[instanceId(1)]:key},
+    body:JSON.stringify({snapshot:{locationId:id,capturedAt,store:{id},settings:{enabled:true}}})}),env);
+  const first=await sync(1,20);
+  assert.equal(first.status,200);
+  assert.deepEqual(ids,[[2]]);
+  assert.deepEqual(calls.map(c=>c[1]),['/shop/internal/sync','/snapshot','/state']);
+  const late=await (await sync(1,10)).json();
+  assert.equal(late.snapshots[0].capturedAt,20);
+  assert.equal(late.snapshots[0].settings.enabled,false);
+  ids.length=0;
+  assert.equal((await sync(2,30)).status,200);
+  assert.deepEqual(ids,[[2],[2]]);
 });

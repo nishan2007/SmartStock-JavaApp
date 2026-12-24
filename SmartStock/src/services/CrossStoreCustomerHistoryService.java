@@ -9,6 +9,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,14 +65,33 @@ final class CrossStoreCustomerHistoryService {
         }catch(SQLException ex){if(auto)c.rollback();throw ex;}finally{if(auto)c.setAutoCommit(true);}
     }
 
+    // Snapshot lines are optional. Without delivery evidence keep the source store's status.
+    private static Set<Long> fullyDelivered(List<JsonObject> lines) {
+        Set<Long> delivered=new HashSet<>(), outstanding=new HashSet<>();
+        for(var line:lines) {
+            long id=longValue(line,"custom_order_id");
+            if("DELIVERED".equals(text(line,"delivery_status"))) delivered.add(id);
+            else if(!"FULL".equals(text(line,"return_status"))) outstanding.add(id);
+        }
+        delivered.removeAll(outstanding);
+        return delivered;
+    }
+
     private static void addDocuments(List<Event> out,CrossStoreInventoryService.Store store,Map<String,List<JsonObject>> source,String table,String type,
                                      String idKey,String numberKey,String totalKey,String paymentStatusKey,String statusKey,String userKey,String createdKey)throws SQLException{
+        Set<Long> delivered="CUSTOM_ORDER".equals(type)
+                ? fullyDelivered(source.getOrDefault("custom_order_lines",List.of())) : Set.of();
         for(JsonObject x:source.get(table)){
             if(integer(x,"location_id")!=store.locationId()||integer(x,"customer_id")<=0)continue;
             long id=longValue(x,idKey);BigDecimal total=decimal(x,totalKey);
+            String status=text(x,statusKey);
+            if(delivered.contains(id) && !"CANCELLED".equals(status) && "FINAL".equals(text(x,"pricing_state"))
+                    && ("ACCOUNT".equals(text(x,"payment_method"))
+                        || (x.has("balance_due") && !x.get("balance_due").isJsonNull() && x.get("balance_due").getAsBigDecimal().signum()<=0)))
+                status="DELIVERED";
             out.add(new Event(type+":"+id,integer(x,"customer_id"),type,id,text(x,numberKey),time(text(x,createdKey)),text(x,userKey),
                     firstText(x,"device_name","device_id"),text(x,"cash_drawer_name"),text(x,"payment_method"),text(x,"payment_reference"),
-                    total,BigDecimal.ZERO,paymentStatusKey==null?"":text(x,paymentStatusKey),text(x,statusKey),total,
+                    total,BigDecimal.ZERO,paymentStatusKey==null?"":text(x,paymentStatusKey),status,total,
                     "CUSTOM_ORDER".equals(type)&&!"true".equalsIgnoreCase(text(x,"invoice_billed"))?decimal(x,"balance_due"):BigDecimal.ZERO,firstText(x,"invoice_notes","quotation_notes","order_notes")));
         }
     }

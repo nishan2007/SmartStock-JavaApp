@@ -1,0 +1,14 @@
+import type {SearchProduct} from './search.mjs';
+type Store={id:number;name:string};
+export function storeLabel(name:string):string;
+export function shopIdentity(store:Store|undefined,brand:{name?:string;logo?:string},stores:Store[]):{companyName:string;logo:string};
+export type Department={id:string;name:string;summary:string;match:RegExp};
+export type ShopSelection={department?:string;category?:string;brand?:string;query?:string;tags?:string[];sort?:string};
+export const departments: Department[];
+export function catalogueProducts<T extends SearchProduct>(products:T[]):T[];
+export function inDepartment(product:SearchProduct,department:Department):boolean;
+export function departmentFor(id?:string):Department|undefined;
+export function departmentSearchKey(query:string):string;
+export function shopUrl(selection?:ShopSelection):string;
+export function shopFromHash(hash:string):Required<ShopSelection>;
+export function filterProducts<T extends SearchProduct & {price:number;featured?:boolean}>(products:T[],selection:ShopSelection,picks?:{id:number}[]):T[];

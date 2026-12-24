@@ -41,53 +41,65 @@ export class RemoteAdmin {
     this.env=env;
     this.pending=new Map();
     this.rates=new Map();
-    this.challenges=0;
+    this.state=state;
+    this.challenges=new Map();
+    this.primary=null;
+    state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"ping":true}','{"pong":true}'));
+    // Only a completed signature challenge can mark a socket as the primary.
+    for(const socket of state.getWebSockets()){
+      if(socket.readyState===1 && socket.deserializeAttachment()?.verified===true && !this.primary)
+        this.primary=socket;
+      else this.disconnect(socket);
+    }
   }
   connect(){
-    if(this.challenges>=8) return error(429,'BUSY');
+    if(this.challenges.size>=8) return error(429,'BUSY');
     const [client,socket]=Object.values(new WebSocketPair());
-    socket.accept();
+    this.state.acceptWebSocket(socket);
     const nonce=crypto.randomUUID();
-    this.challenges++;
-    let phase='challenge';
-    const close=()=>{
-      if(phase==='closed')return;
-      if(phase!=='ready')this.challenges--;
-      phase='closed';
-      clearTimeout(timer);
-      if(this.primary===socket) {
-        this.primary=null;
-        for(const finish of this.pending.values()) finish(error(503));
-      }
-      try{socket.close(1000,'Closed');}catch{}
-    };
-    const timer=setTimeout(close,10000);
-    socket.addEventListener('close',close);
-    socket.addEventListener('error',close);
-    socket.addEventListener('message',async event=>{
-      try {
-        if(typeof event.data!=='string'||event.data.length>8*1024*1024) return close();
-        const msg=JSON.parse(event.data);
-        if(phase==='challenge'){
-          phase='checking';
-          if(!await verified(this.env.PRIMARY_SPKI,nonce,msg.signature)||phase!=='checking')return close();
-          clearTimeout(timer);
-          this.challenges--;
-          phase='ready';
-          if(this.primary) this.disconnect();
-          this.primary=socket;
-          this.disconnect=close;
-          socket.send(JSON.stringify({ready:true}));
-          return;
-        }
-        if(this.primary!==socket||phase!=='ready')return close();
-        if(msg.ping){socket.send('{"pong":true}');return;}
-        if(!Number.isInteger(msg.status)||msg.status<200||msg.status>599||typeof msg.body!=='string')return close();
-        this.pending.get(msg.id)?.(new Response(msg.body,{status:msg.status,headers}));
-      } catch {close();}
-    });
+    const timer=setTimeout(()=>this.disconnect(socket),10000);
+    this.challenges.set(socket,{nonce,timer});
     socket.send(JSON.stringify({nonce}));
     return new Response(null,{status:101,webSocket:client});
+  }
+  disconnect(socket){
+    const challenge=this.challenges.get(socket);
+    if(challenge){
+      clearTimeout(challenge.timer);
+      this.challenges.delete(socket);
+    }
+    if(this.primary===socket){
+      this.primary=null;
+      for(const finish of this.pending.values()) finish(error(503));
+    }
+    try{socket.serializeAttachment(null);}catch{}
+    try{socket.close(1000,'Closed');}catch{}
+  }
+  webSocketClose(socket){this.disconnect(socket);}
+  webSocketError(socket){this.disconnect(socket);}
+  async webSocketMessage(socket,data){
+    try{
+      if(typeof data!=='string'||data.length>8*1024*1024)return this.disconnect(socket);
+      const msg=JSON.parse(data),challenge=this.challenges.get(socket);
+      if(challenge){
+        if(challenge.checking)return this.disconnect(socket);
+        challenge.checking=true;
+        if(!await verified(this.env.PRIMARY_SPKI,challenge.nonce,msg.signature)||
+            this.challenges.get(socket)!==challenge)return this.disconnect(socket);
+        clearTimeout(challenge.timer);
+        this.challenges.delete(socket);
+        if(this.primary)this.disconnect(this.primary);
+        socket.serializeAttachment({verified:true});
+        this.primary=socket;
+        socket.send(JSON.stringify({ready:true}));
+        return;
+      }
+      if(this.primary!==socket)return this.disconnect(socket);
+      if(msg.ping){socket.send('{"pong":true}');return;}
+      if(!Number.isInteger(msg.status)||msg.status<200||msg.status>599||typeof msg.body!=='string')
+        return this.disconnect(socket);
+      this.pending.get(msg.id)?.(new Response(msg.body,{status:msg.status,headers}));
+    }catch{this.disconnect(socket);}
   }
   async fetch(request){
     const path=new URL(request.url).pathname;
@@ -100,7 +112,13 @@ export class RemoteAdmin {
     if(!device&&!['/v1/health','/v1/devices/enroll','/v1/devices/claim'].includes(path))return error(401,'DEVICE_CREDENTIAL_REQUIRED');
     if(device.length>512||auth.length>1024)return error(400,'INVALID_HEADER');
     const minute=Math.floor(Date.now()/60000);
-    if(this.minute!==minute){this.minute=minute;this.rates.clear();}
+    if(this.minute!==minute){
+      this.minute=minute;
+      this.rates.clear();
+      // Keep the in-memory limits until the current minute ends, only after a real call.
+      clearTimeout(this.rateTimer);
+      this.rateTimer=setTimeout(()=>{if(this.minute===minute)this.rates.clear();},(minute+1)*60000-Date.now());
+    }
     const key=(request.headers.get('CF-Connecting-IP')||'unknown')+':'+path;
     const count=(this.rates.get(key)||0)+1;
     if(count>(path==='/v1/devices/enroll'||path==='/v1/sessions/login'?10:120)||this.rates.size>=4096)return error(429,'BUSY');

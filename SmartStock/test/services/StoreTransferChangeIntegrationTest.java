@@ -95,9 +95,40 @@ class StoreTransferChangeIntegrationTest {
                 assertEquals("CANCELLED",string(source,"SELECT status FROM store_transfers WHERE transfer_id="+legacyId));
                 assertEquals(0,scalar(source,"SELECT count(*) FROM sync_inbox WHERE status='FAILED'"));
                 assertEquals(0,scalar(destination,"SELECT count(*) FROM sync_inbox WHERE status='FAILED'"));
+                verifyCustomRelay(source,destination,device);
                 try(Connection full=DriverManager.getConnection(url,"transfer_test","")){verifyRealReceiving(full,device);}
             }
         } finally {server.destroy();assertTrue(server.waitFor(15,TimeUnit.SECONDS));}
+    }
+
+    private static void verifyCustomRelay(Connection source,Connection destination,UUID device)throws Exception {
+        for(Connection c:List.of(source,destination))try(var st=c.createStatement()){
+            st.execute("CREATE TABLE custom_order_items(custom_item_id bigint PRIMARY KEY,sku text,item_name text,product_type text,is_active boolean,has_variants boolean)");
+            st.execute("INSERT INTO custom_order_items VALUES("+(c==source?1:42)+",'MUG','Mug','INVENTORY',true,false)");
+            st.execute("CREATE TABLE custom_order_item_variants(custom_item_id bigint,custom_variant_id bigint,variant_name text,sku text,is_active boolean)");
+            st.execute("CREATE TABLE custom_item_inventory(custom_item_id bigint,location_id int,quantity_on_hand numeric,sold_quantity numeric,updated_at timestamptz,PRIMARY KEY(custom_item_id,location_id))");
+            st.execute("CREATE TABLE custom_order_item_movements(custom_item_id bigint,custom_variant_id bigint,location_id int,change_qty int,reason text,note text,user_name text,user_id int,device_id text,receive_id text,receive_device_id text,receive_sequence int,variant_name text)");
+        }
+        try(var st=source.createStatement()){st.execute("INSERT INTO custom_item_inventory VALUES(1,1,15,5,now())");}
+        var request=JsonParser.parseString("""
+                {"destinationLocationId":2,"lines":[{"custom":{"itemId":1},"quantity":3}]}
+                """).getAsJsonObject();
+        long id=((Number)LanTransferService.create(source,request,device,1,"Sender",1).get("transferId")).longValue();
+        relay(source,destination,2);
+        assertEquals(42,scalar(destination,"SELECT custom_item_id FROM store_transfer_items WHERE custom_item_id IS NOT NULL"));
+        request.addProperty("transferId",id);
+        request.addProperty("action","EDIT");
+        request.getAsJsonArray("lines").get(0).getAsJsonObject().addProperty("quantity",5);
+        LanTransferService.change(source,request,device,1,"Sender",1);
+        relay(source,destination,2);
+        relay(destination,source,1);
+        assertEquals(10,scalar(source,"SELECT quantity_on_hand FROM custom_item_inventory"));
+        assertEquals(5,scalar(destination,"SELECT quantity FROM store_transfer_items WHERE custom_item_id=42"));
+        LanTransferService.change(source,change(id,"CANCEL",0,""),device,1,"Sender",1);
+        relay(source,destination,2);
+        relay(destination,source,1);
+        assertEquals(15,scalar(source,"SELECT quantity_on_hand FROM custom_item_inventory"));
+        assertEquals(5,scalar(source,"SELECT sold_quantity FROM custom_item_inventory"));
     }
 
     private static void verifyRealReceiving(Connection c,UUID device)throws Exception {
@@ -110,10 +141,12 @@ class StoreTransferChangeIntegrationTest {
             st.execute("INSERT INTO users(user_id,username,full_name,role_id,is_active) VALUES(994,'transfer-fixture','Transfer Tester',994,true)");
             st.execute("INSERT INTO user_locations(user_id,location_id) VALUES(994,994),(994,995)");
             st.execute("INSERT INTO products(product_id,name,sku,barcode,price,is_active,size) VALUES(994,'Polo','POLO','T-994',100,true,'M')");
+            st.execute("UPDATE products SET image_url='polo.jpg' WHERE product_id=994");
             st.execute("INSERT INTO inventory(product_id,location_id,quantity_on_hand,reorder_level) VALUES(994,994,20,0)");
         }
         try(var ps=c.prepareStatement("INSERT INTO devices(device_id,installation_id,last_store_id,is_approved,receipt_device_code) VALUES(?, 'transfer-fixture',995,true,'0001')")){ps.setObject(1,device);ps.executeUpdate();}
         assertEquals(994,LanTransferService.products(c,"T-994",994,994).get(0).get("productId"));
+        assertEquals("polo.jpg",LanTransferService.products(c,"T-994",994,994).get(0).get("imageUrl"));
         assertEquals("Polo (M)",LanTransferService.products(c,"polo m",994,994).get(0).get("name"));
         assertTrue(LanTransferService.products(c,"T-994",994,995).isEmpty());
         assertTrue(LanTransferService.products(c,"not-a-real-product",994,994).isEmpty());
@@ -135,7 +168,51 @@ class StoreTransferChangeIntegrationTest {
         assertEquals(1,scalar(c,"SELECT count(*) FROM receiving_batches WHERE location_id=995"));
         assertEquals(409,assertThrows(LanTransferService.RuleViolation.class,()->LanTransferService.receive(c,id,device,994,"Receiver",995)).status());
         JsonObject cancel=change(id,"CANCEL",0,"");assertEquals(409,assertThrows(LanTransferService.RuleViolation.class,()->LanTransferService.change(c,cancel,device,994,"Sender",994)).status());
-        assertEquals(4,scalar(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=994 AND location_id=995"));c.rollback();
+        assertEquals(4,scalar(c,"SELECT quantity_on_hand FROM inventory WHERE product_id=994 AND location_id=995"));
+        verifyCustomReceiving(c,device);
+        c.rollback();
+    }
+
+    private static void verifyCustomReceiving(Connection c,UUID device)throws Exception {
+        try(var st=c.createStatement()){
+            st.execute("""
+                    INSERT INTO custom_order_items(custom_item_id,item_name,has_variants,product_type) VALUES
+                    (994,'Printed mug',false,'INVENTORY'),(995,'Printed tee',true,'INVENTORY'),
+                    (996,'Printing service',false,'SERVICE')
+                    """);
+            st.execute("INSERT INTO custom_order_item_variants(custom_variant_id,custom_item_id,variant_name,barcode) VALUES(994,995,'Green XL','XFER-GREEN')");
+            st.execute("UPDATE custom_order_items SET image_url='parent.jpg' WHERE custom_item_id IN (994,995)");
+            st.execute("UPDATE custom_order_item_variants SET image_url='green.jpg' WHERE custom_variant_id=994");
+            st.execute("INSERT INTO custom_item_inventory(custom_item_id,location_id,quantity_on_hand) VALUES(994,994,8)");
+            st.execute("INSERT INTO custom_variant_inventory(custom_variant_id,location_id,quantity_on_hand) VALUES(994,994,9)");
+        }
+        assertTrue(LanTransferService.products(c,"Printing service",994,994).isEmpty());
+        assertEquals(8,LanTransferService.products(c,"Printed mug",994,994).get(0).get("availableQuantity"));
+        var green=LanTransferService.products(c,"XFER-GREEN",994,994).get(0);
+        assertEquals(new LanApiClient.TransferCustom(995,994L),green.get("custom"));
+        assertEquals(9,green.get("availableQuantity"));
+        assertEquals("green.jpg",green.get("imageUrl"));
+        try(var st=c.createStatement()){st.execute("UPDATE custom_order_item_variants SET image_url=' ' WHERE custom_variant_id=994");}
+        assertEquals("parent.jpg",LanTransferService.products(c,"XFER-GREEN",994,994).get(0).get("imageUrl"));
+        assertEquals("parent.jpg",LanTransferService.products(c,"Printed mug",994,994).get(0).get("imageUrl"));
+        assertEquals(1,LanTransferService.products(c,"tee green",994,994).size());
+        var body=JsonParser.parseString("""
+                {"destinationLocationId":995,"lines":[{"productId":994,"quantity":1},
+                  {"custom":{"itemId":994},"quantity":2},{"custom":{"itemId":995,"variantId":994},"quantity":3}]}
+                """).getAsJsonObject();
+        var bad=body.deepCopy();
+        bad.getAsJsonArray("lines").get(2).getAsJsonObject().getAsJsonObject("custom").addProperty("itemId",994);
+        assertThrows(LanTransferService.RuleViolation.class,()->LanTransferService.create(c,bad,device,994,"Sender",994));
+        long id=((Number)LanTransferService.create(c,body,device,994,"Sender",994).get("transferId")).longValue();
+        assertEquals(3,LanTransferService.items(c,id,994,995).size());
+        assertEquals(6,scalar(c,"SELECT quantity_on_hand FROM custom_variant_inventory WHERE location_id=994 AND custom_variant_id=994"));
+        assertEquals(6,scalar(c,"SELECT quantity_on_hand FROM custom_item_inventory WHERE location_id=994 AND custom_item_id=994"));
+        var reviewed=new JsonObject();
+        reviewed.add("expectedLines",body.get("lines"));
+        LanTransferService.receive(c,id,device,994,"Receiver",995,reviewed);
+        assertEquals(3,scalar(c,"SELECT quantity_on_hand FROM custom_variant_inventory WHERE location_id=995 AND custom_variant_id=994"));
+        assertEquals(2,scalar(c,"SELECT quantity_on_hand FROM custom_item_inventory WHERE location_id=995 AND custom_item_id=994"));
+        assertEquals(2,scalar(c,"SELECT count(*) FROM custom_order_item_movements WHERE location_id=995 AND receive_id IS NOT NULL"));
     }
 
     private static JsonObject edit(int quantity,String note) {
@@ -166,7 +243,7 @@ class StoreTransferChangeIntegrationTest {
             st.execute("CREATE TABLE products(product_id int PRIMARY KEY,sku text,name text,size text,product_type text,is_active boolean);INSERT INTO products VALUES(1,'SKU','Product','','INVENTORY',true),(2,'SKU2','Other product','','INVENTORY',true)");
             st.execute("CREATE TABLE inventory(product_id int,location_id int,quantity_on_hand int,PRIMARY KEY(product_id,location_id));INSERT INTO inventory VALUES(1,1,20),(2,1,10)");
             st.execute("CREATE TABLE store_transfers(transfer_id bigserial PRIMARY KEY,transfer_uuid uuid UNIQUE DEFAULT gen_random_uuid(),from_location_id int,to_location_id int,user_id int,user_name text,note text,status text DEFAULT 'PENDING',created_at timestamptz DEFAULT now(),received_at timestamptz,received_by_user_id int,received_by_name text,receive_id text)");
-            st.execute("CREATE TABLE store_transfer_items(transfer_item_id bigserial PRIMARY KEY,transfer_id bigint REFERENCES store_transfers,product_id int REFERENCES products,quantity int)");
+            st.execute("CREATE TABLE store_transfer_items(transfer_item_id bigserial PRIMARY KEY,transfer_id bigint REFERENCES store_transfers,product_id int REFERENCES products,quantity int,custom_item_id bigint,custom_variant_id bigint)");
             st.execute("CREATE TABLE inventory_movements(product_id int,location_id int,change_qty int,reason text,note text,user_name text,user_id int,device_id text)");
             st.execute("CREATE TABLE sync_outbox(cloud_sequence bigserial PRIMARY KEY,event_type text,location_id int,device_id text,user_id int,payload jsonb,origin_location_id int,origin_device_id text)");
             st.execute("CREATE TABLE sync_inbox(cloud_sequence bigint PRIMARY KEY,event_type text,payload jsonb,origin_location_id int,status text DEFAULT 'RECEIVED',applied_at timestamptz,last_error text)");

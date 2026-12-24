@@ -336,10 +336,12 @@ final class CrossStoreOrders {
                                               String legacyDetails)throws SQLException {
         try (var p = c.prepareStatement("""
                 SELECT l.custom_order_line_id,
-                       l.inventory_product_id IS NOT NULL OR l.quick_pick_snapshot IS NOT NULL
+                       (l.inventory_product_id IS NOT NULL AND COALESCE(p.product_type,'INVENTORY')='INVENTORY')
+                       OR l.quick_pick_snapshot IS NOT NULL
                        OR COALESCE(i.product_type='INVENTORY',false),s.name
                 FROM custom_order_lines l
                 LEFT JOIN custom_order_items i ON i.custom_item_id=l.custom_item_id
+                LEFT JOIN products p ON p.product_id=l.inventory_product_id
                 LEFT JOIN locations s ON s.location_id=l.stock_source_store_id
                 WHERE l.custom_order_id=?
                 """)) {

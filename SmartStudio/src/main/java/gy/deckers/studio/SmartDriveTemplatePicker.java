@@ -56,6 +56,7 @@ final class SmartDriveTemplatePicker {
             publishing.StudioDriveIdentity identity;
             try { identity=new publishing.StudioDriveIdentity(row.get("id").getAsString(),row.get("storageStoreId").getAsString(),kind); }
             catch(RuntimeException invalid){throw new IOException("Invalid SmartDrive template identity.",invalid);}
+            if(kind.equals("BADGE")&&BadgeTemplateLibrary.archived(name))continue;
             result.add(new Entry(name,store,Path.of(network),identity));
         }
         return List.copyOf(result);

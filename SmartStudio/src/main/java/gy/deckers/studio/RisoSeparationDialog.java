@@ -31,6 +31,7 @@ final class RisoSeparationDialog extends JDialog {
     private final List<JButton> buttons=new ArrayList<>();
     private final Map<String,Integer> imageAssignments=new LinkedHashMap<>();
     private boolean busy;
+    private boolean previewPending;
     private boolean updating;
 
     static void open(Component parent,Publication p){new RisoSeparationDialog(parent,p).setVisible(true);}
@@ -57,7 +58,9 @@ final class RisoSeparationDialog extends JDialog {
         JSplitPane split=new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,left,right);split.setResizeWeight(.3);add(split,BorderLayout.CENTER);
         JPanel bottom=DeckersSwing.panel();bottom.setLayout(new BorderLayout());bottom.add(status,BorderLayout.NORTH);JPanel actions=DeckersSwing.panel();button(actions,"Check output",()->review(null,inks().stream().filter(RisoSeparation.Ink::enabled).count(),marks.isSelected()));button(actions,"Export enabled inks PDF",this::export);button(actions,"Print selected ink…",this::print);JButton close=new JButton("Close");close.addActionListener(e->dispose());actions.add(close);bottom.add(actions,BorderLayout.SOUTH);add(bottom,BorderLayout.SOUTH);
         model.addTableModelListener(e->{if(!updating)refreshViews();});
-        view.addActionListener(e->{if(!updating&&!busy&&model.getRowCount()>0)try{preview();}catch(Exception ex){failure(ex);}});
+        view.addActionListener(e->requestPreview());
+        sheet.addChangeListener(e->requestPreview());
+        marks.addActionListener(e->requestPreview());
         setSize(1100,760);setLocationRelativeTo(parent);SwingUtilities.invokeLater(this::detect);
     }
     private void button(JPanel panel,String name,Runnable action){JButton b=StudioWorkspaceShell.button(name,()->{try{if(!busy)action.run();}catch(Exception ex){failure(ex);}});buttons.add(b);panel.add(b);}
@@ -71,7 +74,22 @@ final class RisoSeparationDialog extends JDialog {
     private void detect(){if(!imageAssignments.isEmpty()&&JOptionPane.showConfirmDialog(this,"Detecting a new palette resets picture ink assignments. Continue?","Detect inks",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;int count=(Integer)inkCount.getValue();work(()->{Iterable<BufferedImage> samples=()->java.util.stream.IntStream.range(0,renderer.sheets()).mapToObj(i->renderer.raster(i,25)).iterator();return RisoSeparation.detect(samples,count);},inks->{imageAssignments.clear();updating=true;model.setRowCount(0);for(var ink:inks)model.addRow(new Object[]{ink.enabled(),ink.name(),ink.color()});updating=false;refreshViews();preview();});}
     private BufferedImage plate(int index,int dpi,List<RisoSeparation.Ink> inks,int ink,boolean registration,Map<String,Integer> assignments){return RisoOutput.plate(publication,index,dpi,inks,ink,registration,assignments);}
     private Map<String,Integer> assignments(List<RisoSeparation.Ink> inks){var result=Map.copyOf(imageAssignments);RisoImageAssignments.resolve(publication,inks,result);return result;}
-    private void preview(){var inks=inks();var assigned=assignments(inks);int index=(Integer)sheet.getValue()-1,ink=view.getSelectedIndex()-1;boolean registration=marks.isSelected();work(()->plate(index,65,inks,ink,registration,assigned),result->{image.setText(null);image.setIcon(new ImageIcon(result));});}
+    private void requestPreview(){
+        if(updating||model.getRowCount()==0)return;
+        if(busy){previewPending=true;return;}
+        try{preview();}catch(Exception ex){failure(ex);}
+    }
+    private void preview(){
+        previewPending=false;
+        image.setIcon(null);
+        image.setText("Preparing preview…");
+        var inks=inks();var assigned=assignments(inks);
+        int index=(Integer)sheet.getValue()-1,ink=view.getSelectedIndex()-1;
+        boolean registration=marks.isSelected();
+        work(()->plate(index,65,inks,ink,registration,assigned),result->{
+            if(!previewPending){image.setText(null);image.setIcon(new ImageIcon(result));}
+        });
+    }
     private void export(){var inks=inks();var assigned=assignments(inks);boolean registration=marks.isSelected();if(!review("Continue to export…",inks.stream().filter(RisoSeparation.Ink::enabled).count(),registration))return;JFileChooser chooser=new JFileChooser();chooser.setSelectedFile(new java.io.File("Risograph separations.pdf"));if(chooser.showSaveDialog(this)!=JFileChooser.APPROVE_OPTION)return;Path target=chooser.getSelectedFile().toPath();if(!target.toString().toLowerCase(Locale.ROOT).endsWith(".pdf"))target=Path.of(target+".pdf");if(Files.exists(target)&&JOptionPane.showConfirmDialog(this,"Replace "+target.getFileName()+"?","Export",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;Path destination=target;
         work(()->{return RisoOutput.pdf(publication,inks,registration,destination,assigned);},saved->status.setText("Saved "+saved.getFileName()+" • Ink order follows the table; each ink includes all chosen sheets. Print at 100%."));
     }
@@ -94,6 +112,26 @@ final class RisoSeparationDialog extends JDialog {
                 inks+" ink "+(inks==1?"separation":"separations")+" · "+(new PublicationRenderer(publication).sheets()*inks)+" output sheets",
                 registration?"Registration marks 5 mm from the sheet edges":"Registration marks off");
     }
-    private <T> void work(java.util.concurrent.Callable<T> task,java.util.function.Consumer<T> done){busy=true;buttons.forEach(b->b.setEnabled(false));table.setEnabled(false);status.setText("Preparing separations…");new SwingWorker<T,Void>(){protected T doInBackground()throws Exception{return task.call();}protected void done(){busy=false;buttons.forEach(b->b.setEnabled(true));table.setEnabled(true);if(!isDisplayable())return;try{T result=get();status.setText("Ready • Preview every ink before printing. Single-sided, actual size / 100%.");done.accept(result);}catch(Exception ex){failure(ex.getCause()==null?ex:ex.getCause());}}}.execute();}
-    private void failure(Throwable ex){status.setText("Could not prepare separations.");JOptionPane.showMessageDialog(this,ex.getMessage(),"Risograph separations",JOptionPane.ERROR_MESSAGE);}
+    private <T> void work(java.util.concurrent.Callable<T> task,java.util.function.Consumer<T> done){
+        busy=true;buttons.forEach(b->b.setEnabled(false));table.setEnabled(false);
+        status.setText("Preparing separations…");
+        new SwingWorker<T,Void>(){
+            protected T doInBackground()throws Exception{return task.call();}
+            protected void done(){
+                busy=false;buttons.forEach(b->b.setEnabled(true));table.setEnabled(true);
+                if(!isDisplayable())return;
+                try{
+                    T result=get();
+                    status.setText("Ready • Preview every ink before printing. Single-sided, actual size / 100%.");
+                    done.accept(result);
+                }catch(Exception ex){failure(ex.getCause()==null?ex:ex.getCause());}
+                if(previewPending&&!busy&&isDisplayable())requestPreview();
+            }
+        }.execute();
+    }
+    private void failure(Throwable ex){
+        if(image.getIcon()==null)image.setText("Preview unavailable");
+        status.setText("Could not prepare separations.");
+        JOptionPane.showMessageDialog(this,ex.getMessage(),"Risograph separations",JOptionPane.ERROR_MESSAGE);
+    }
 }

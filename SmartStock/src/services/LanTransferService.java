@@ -1,5 +1,7 @@
 package services;
 
+import services.LanApiClient.TransferLine;
+
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import managers.ServerReceiptNumberManager;
@@ -41,21 +43,53 @@ final class LanTransferService {
         requirePermission(c, userId);
         String search = query == null ? "" : query.trim();
         if (search.length() > 300) throw rule(400,"VALIDATION_ERROR","Search text is too long.");
+        if (!search.isBlank()) {
+            var exact = productRows(c,search,locationId,true);
+            if (!exact.isEmpty() || BarcodeNormalizer.reusedLabel(search)) return exact;
+        }
+        return productRows(c,search,locationId,false);
+    }
+
+    private static List<Map<String,Object>> productRows(Connection c,String search,int locationId,boolean scan)throws Exception {
         StringBuilder sql = new StringBuilder("""
                 SELECT p.product_id,COALESCE(p.sku,''),p.name||
                   CASE WHEN COALESCE(p.size,'')='' THEN '' ELSE ' ('||p.size||')' END,
-                  COALESCE(i.quantity_on_hand,0),COALESCE(p.color,''),COALESCE(p.flavor,''),COALESCE(p.size,''),COALESCE(p.description,'')
+                  COALESCE(i.quantity_on_hand,0),COALESCE(p.color,''),COALESCE(p.flavor,''),COALESCE(p.size,''),COALESCE(p.description,''),NULL::bigint,NULL::bigint,COALESCE(p.image_url,''),p.price
                 FROM products p JOIN inventory i ON i.product_id=p.product_id
                 WHERE i.location_id=? AND COALESCE(p.product_type,'INVENTORY')='INVENTORY' AND p.is_active=TRUE
                 """);
-        if (!search.isBlank()) sql.append(" AND ").append(ProductSearchHelper.predicate("p",locationId,search));
-        sql.append(" ORDER BY p.name LIMIT 300");
+        if (scan) sql.append(" AND ").append(LanInventoryService.customScanMatch("p","product_barcodes","product_id"));
+        else if (!search.isBlank()) sql.append(" AND ").append(ProductSearchHelper.predicate("p",locationId,search));
+        sql.append("""
+                 UNION ALL
+                SELECT 0,COALESCE(v.sku,a.sku,''),concat_ws(' · ',a.item_name,v.variant_name,'Custom'),
+                       floor(COALESCE(vi.quantity_on_hand,ai.quantity_on_hand,0)),
+                       COALESCE(v.color,a.color,''),'',COALESCE(v.size,a.size,''),COALESCE(a.description,''),
+                       a.custom_item_id,v.custom_variant_id,COALESCE(NULLIF(trim(v.image_url),''),a.image_url,''),COALESCE(v.fixed_price,a.fixed_price)
+                FROM custom_order_items a
+                LEFT JOIN custom_order_item_variants v ON a.has_variants AND v.custom_item_id=a.custom_item_id
+                LEFT JOIN custom_item_inventory ai ON NOT a.has_variants AND ai.custom_item_id=a.custom_item_id AND ai.location_id=?
+                LEFT JOIN custom_variant_inventory vi ON vi.custom_variant_id=v.custom_variant_id AND vi.location_id=?
+                WHERE a.is_active AND NOT a.is_archived AND a.product_type='INVENTORY' AND (NOT a.has_variants OR v.is_active)
+                """);
+        if(scan)sql.append(" AND (").append(LanInventoryService.customScanMatch("a","custom_order_item_barcodes","custom_item_id"))
+                .append(" OR ").append(LanInventoryService.customScanMatch("v","custom_order_item_variant_barcodes","custom_variant_id")).append(")");
+        else if(!search.isBlank())sql.append(" AND ").append(ProductSearchHelper.customVariantPredicate("a","v",search));
+        sql.append(" ORDER BY 3,2 LIMIT 300");
         List<Map<String,Object>> rows=new ArrayList<>();
         try(PreparedStatement ps=c.prepareStatement(sql.toString())){
-            ps.setInt(1,locationId); if(!search.isBlank())ProductSearchHelper.bindTokens(ps,2,search);
+            ps.setInt(1,locationId);
+            var codes=scan?c.createArrayOf("text",BarcodeNormalizer.lookupCandidates(search).toArray()):null;
+            int index=2;
+            if(scan)for(int i=0;i<3;i++)ps.setArray(index++,codes);
+            else index=ProductSearchHelper.bindTokens(ps,index,search);
+            ps.setInt(index++,locationId);
+            ps.setInt(index++,locationId);
+            if(scan)for(int i=0;i<6;i++)ps.setArray(index++,codes);
+            else ProductSearchHelper.bindTokens(ps,index,search);
             try(ResultSet rs=ps.executeQuery()){while(rs.next())rows.add(map(
                     "productId",rs.getInt(1),"sku",rs.getString(2),"name",rs.getString(3),
-                    "availableQuantity",rs.getInt(4),"color",rs.getString(5),"flavor",rs.getString(6),"size",rs.getString(7),"description",rs.getString(8)));}
+                    "availableQuantity",rs.getInt(4),"color",rs.getString(5),"flavor",rs.getString(6),"size",rs.getString(7),"description",rs.getString(8),"custom",TransferStock.custom(rs,9),"imageUrl",rs.getString(11),"price",rs.getBigDecimal(12)));}
         }
         return rows;
     }
@@ -95,15 +129,23 @@ final class LanTransferService {
     static List<Map<String,Object>> items(Connection c,long transferId,int userId,int locationId)throws Exception{
         requirePermission(c,userId); List<Map<String,Object>>rows=new ArrayList<>();
         try(PreparedStatement ps=c.prepareStatement("""
-                SELECT i.product_id,COALESCE(p.sku,''),COALESCE(p.name,'Unknown')||CASE WHEN COALESCE(p.size,'')='' THEN '' ELSE ' ('||p.size||')' END,i.quantity,inv.quantity_on_hand
+                SELECT i.product_id,COALESCE(v.sku,a.sku,p.sku,''),
+                       CASE WHEN a.custom_item_id IS NOT NULL THEN concat_ws(' · ',a.item_name,v.variant_name,'Custom')
+                            ELSE COALESCE(p.name,'Unknown')||CASE WHEN COALESCE(p.size,'')='' THEN '' ELSE ' ('||p.size||')' END END,
+                       i.quantity,COALESCE(inv.quantity_on_hand,floor(vi.quantity_on_hand)::int,floor(ai.quantity_on_hand)::int),
+                       i.custom_item_id,i.custom_variant_id
                 FROM store_transfer_items i JOIN store_transfers st ON st.transfer_id=i.transfer_id
                 LEFT JOIN products p ON p.product_id=i.product_id
+                LEFT JOIN custom_order_items a ON a.custom_item_id=i.custom_item_id
+                LEFT JOIN custom_order_item_variants v ON v.custom_variant_id=i.custom_variant_id
+                LEFT JOIN custom_item_inventory ai ON NOT a.has_variants AND ai.custom_item_id=a.custom_item_id AND ai.location_id=st.from_location_id
+                LEFT JOIN custom_variant_inventory vi ON vi.custom_variant_id=v.custom_variant_id AND vi.location_id=st.from_location_id
                 LEFT JOIN inventory inv ON inv.product_id=i.product_id AND inv.location_id=st.from_location_id
                 WHERE i.transfer_id=? AND (st.to_location_id=? OR st.from_location_id=?)
                   AND (UPPER(COALESCE(st.status,'PENDING'))='PENDING' OR st.status LIKE 'CHANGE_PENDING:%')
                 ORDER BY p.name,i.product_id
                 """)){ps.setLong(1,transferId);ps.setInt(2,locationId);ps.setInt(3,locationId);try(ResultSet rs=ps.executeQuery()){while(rs.next())rows.add(map(
-                        "productId",rs.getInt(1),"sku",rs.getString(2),"name",rs.getString(3),"quantity",rs.getInt(4),"availableQuantity",rs.getObject(5)));}}
+                        "productId",rs.getInt(1),"sku",rs.getString(2),"name",rs.getString(3),"quantity",rs.getInt(4),"availableQuantity",rs.getObject(5),"custom",TransferStock.custom(rs,6)));}}
         if(rows.isEmpty())throw rule(404,"TRANSFER_NOT_FOUND","Pending transfer was not found for this store.");
         return rows;
     }
@@ -116,10 +158,15 @@ final class LanTransferService {
         if(request.destinationLocationId()<=0||request.destinationLocationId()==sourceLocationId)
             throw rule(400,"VALIDATION_ERROR","Source and destination stores must be different.");
         try(PreparedStatement ps=c.prepareStatement("SELECT 1 FROM locations WHERE location_id=?")){ps.setInt(1,request.destinationLocationId());try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw rule(404,"LOCATION_NOT_FOUND","Destination store was not found.");}}
-        List<TransferLine> lines=new ArrayList<>(request.lines()); lines.sort(Comparator.comparingInt(TransferLine::productId));
-        Set<Integer> unique=new HashSet<>();
-        for(TransferLine line:lines){if(line.productId()<=0||line.quantity()<=0||line.quantity()>1_000_000||!unique.add(line.productId()))throw rule(400,"VALIDATION_ERROR","Every product must appear once with a valid quantity.");}
+        List<TransferLine> lines=new ArrayList<>(request.lines()); if(lines.contains(null))throw rule(400,"VALIDATION_ERROR","Invalid transfer line.");
+        lines.sort(Comparator.comparingInt(TransferLine::productId).thenComparingLong(l->l.custom()==null?0:l.custom().itemId()));
+        Set<Object> unique=new HashSet<>();
+        for(TransferLine line:lines){if(!line.validIdentity()||line.quantity()<=0||line.quantity()>1_000_000||!unique.add(line.key()))throw rule(400,"VALIDATION_ERROR","Every product must appear once with a valid quantity.");}
         for(TransferLine line:lines){
+            if(line.custom()!=null){
+                validateCustom(c,line);
+                continue;
+            }
             try(PreparedStatement ps=c.prepareStatement("SELECT COALESCE(i.quantity_on_hand,0) FROM inventory i JOIN products p ON p.product_id=i.product_id WHERE i.product_id=? AND i.location_id=? AND COALESCE(p.product_type,'INVENTORY')='INVENTORY' AND p.is_active=TRUE FOR UPDATE OF i")){
                 ps.setInt(1,line.productId());ps.setInt(2,sourceLocationId);try(ResultSet rs=ps.executeQuery()){
                     if(!rs.next())throw rule(404,"PRODUCT_NOT_FOUND","A transfer product is unavailable at this store.");
@@ -131,13 +178,18 @@ final class LanTransferService {
             ps.setInt(1,sourceLocationId);ps.setInt(2,request.destinationLocationId());ps.setInt(3,userId);ps.setString(4,userName);ps.setString(5,clean(request.note(),1000));ps.executeUpdate();
             try(ResultSet keys=ps.getGeneratedKeys()){if(!keys.next())throw new SQLException("Transfer could not be created.");transferId=keys.getLong(1);}
         }
-        try(PreparedStatement item=c.prepareStatement("INSERT INTO store_transfer_items(transfer_id,product_id,quantity) VALUES (?,?,?)");
+        try(PreparedStatement item=c.prepareStatement(TransferStock.INSERT);
             PreparedStatement stock=c.prepareStatement("UPDATE inventory SET quantity_on_hand=quantity_on_hand-? WHERE product_id=? AND location_id=?");
             PreparedStatement movement=c.prepareStatement("INSERT INTO inventory_movements(product_id,location_id,change_qty,reason,note,user_name,user_id,device_id) VALUES (?,?,?,?,?,?,?,?)")){
             for(TransferLine line:lines){
+                TransferStock.batch(item,transferId,line);
+                if(line.custom()!=null){
+                    TransferStock.move(c,line.custom(),sourceLocationId,-line.quantity(),
+                            "transfer_id="+transferId+"; to_location_id="+request.destinationLocationId(),userName,userId,deviceId.toString(),null);
+                    continue;
+                }
                 stock.setInt(1,line.quantity());stock.setInt(2,line.productId());stock.setInt(3,sourceLocationId);
                 if(stock.executeUpdate()!=1)throw rule(409,"STOCK_CHANGED","Transfer stock changed. Refresh and retry the transfer.");
-                item.setLong(1,transferId);item.setInt(2,line.productId());item.setInt(3,line.quantity());item.addBatch();
                 movement.setInt(1,line.productId());movement.setInt(2,sourceLocationId);movement.setInt(3,-line.quantity());movement.setString(4,"TRANSFER_OUT");
                 movement.setString(5,"transfer_id="+transferId+"; from_location_id="+sourceLocationId+"; to_location_id="+request.destinationLocationId());
                 movement.setString(6,userName);movement.setInt(7,userId);movement.setString(8,deviceId.toString());movement.addBatch();
@@ -165,7 +217,7 @@ final class LanTransferService {
         }
         JsonObject envelope=CrossStoreTransferSyncService.changeEnvelope(c,id,locationId);
         List<TransferLine> original=new ArrayList<>();
-        for(var element:envelope.getAsJsonArray("items")){var item=element.getAsJsonObject();original.add(new TransferLine(item.get("product_id").getAsInt(),item.get("quantity").getAsInt()));}
+        for(var element:envelope.getAsJsonArray("items")){var item=element.getAsJsonObject();original.add(TransferStock.decode(c,item,false));}
         requireExpectedItems(body,original);
         if(body.has("expectedNote")) {
             String expectedNote;
@@ -183,11 +235,15 @@ final class LanTransferService {
             catch(RuntimeException ex) {throw rule(400,"VALIDATION_ERROR","Invalid transfer items.");}
             if(request.lines()==null||request.lines().isEmpty()||request.lines().size()>300)
                 throw rule(400,"VALIDATION_ERROR","Add between 1 and 300 transfer items.");
-            Set<Integer> seen=new HashSet<>();
+            Set<Object> seen=new HashSet<>();
             com.google.gson.JsonArray items=new com.google.gson.JsonArray();
             for(TransferLine line:request.lines()) {
-                if(line==null||line.productId()<=0||line.quantity()<=0||line.quantity()>1_000_000||!seen.add(line.productId()))
+                if(line==null||!line.validIdentity()||line.quantity()<=0||line.quantity()>1_000_000||!seen.add(line.key()))
                     throw rule(400,"VALIDATION_ERROR","Every product must appear once with a valid quantity.");
+                if(line.custom()!=null){
+                    items.add(validateCustom(c,line));
+                    continue;
+                }
                 try(PreparedStatement ps=c.prepareStatement("SELECT 1 FROM products p JOIN inventory i ON i.product_id=p.product_id WHERE p.product_id=? AND i.location_id=? AND p.is_active=TRUE AND COALESCE(p.product_type,'INVENTORY')='INVENTORY'")) {
                     ps.setInt(1,line.productId());ps.setInt(2,locationId);
                     try(ResultSet rs=ps.executeQuery()){if(!rs.next())throw rule(400,"PRODUCT_NOT_FOUND","A transfer product is unavailable at this store.");}
@@ -221,8 +277,8 @@ final class LanTransferService {
             }
         }
         List<TransferLine>lines=new ArrayList<>();
-        try(PreparedStatement ps=c.prepareStatement("SELECT product_id,quantity FROM store_transfer_items WHERE transfer_id=? ORDER BY product_id FOR UPDATE")){
-            ps.setLong(1,transferId);try(ResultSet rs=ps.executeQuery()){while(rs.next())lines.add(new TransferLine(rs.getInt(1),rs.getInt(2)));}
+        try(PreparedStatement ps=c.prepareStatement(TransferStock.SELECT+" FOR UPDATE")){
+            ps.setLong(1,transferId);try(ResultSet rs=ps.executeQuery()){while(rs.next())lines.add(TransferStock.read(rs));}
         }
         if(lines.isEmpty())throw rule(409,"TRANSFER_EMPTY","Transfer has no items.");
         requireExpectedItems(body,lines);
@@ -234,6 +290,11 @@ final class LanTransferService {
             PreparedStatement add=c.prepareStatement("UPDATE inventory SET quantity_on_hand=quantity_on_hand+? WHERE product_id=? AND location_id=?");
             PreparedStatement movement=c.prepareStatement("INSERT INTO inventory_movements(product_id,location_id,change_qty,reason,note,user_name,user_id,device_id,receive_id,receive_device_id,receive_sequence) VALUES (?,?,?,?,?,?,?,?,?,?,?)")){
             for(TransferLine line:lines){
+                if(line.custom()!=null){
+                    TransferStock.move(c,line.custom(),locationId,line.quantity(),
+                            "transfer_id="+transferId+"; from_location_id="+fromLocation,userName,userId,deviceId.toString(),receive);
+                    continue;
+                }
                 ensure.setInt(1,line.productId());ensure.setInt(2,locationId);ensure.executeUpdate();
                 add.setInt(1,line.quantity());add.setInt(2,line.productId());add.setInt(3,locationId);if(add.executeUpdate()!=1)throw new SQLException("Receiving inventory changed unexpectedly.");
                 movement.setInt(1,line.productId());movement.setInt(2,locationId);movement.setInt(3,line.quantity());movement.setString(4,"INVENTORY_ENTRY");
@@ -256,15 +317,23 @@ final class LanTransferService {
         return map("transferId",transferId,"receiveId",receive.receiveId(),"lineCount",lines.size());
     }
 
+    private static JsonObject validateCustom(Connection c,TransferLine line)throws Exception {
+        try{return TransferStock.envelope(c,line,true);}
+        catch(SQLException e){
+            if(!"22023".equals(e.getSQLState()))throw e;
+            throw rule(404,"PRODUCT_NOT_FOUND",e.getMessage());
+        }
+    }
+
     private static void requireExpectedItems(JsonObject body,List<TransferLine> actual)throws Exception {
         if(body==null||!body.has("expectedLines"))return; // Compatibility with earlier registers.
         TransferLine[] expected;
         try {expected=GSON.fromJson(body.get("expectedLines"),TransferLine[].class);}
         catch(RuntimeException ex){throw rule(400,"VALIDATION_ERROR","Invalid transfer verification items.");}
         if(expected==null||expected.length==0||expected.length>300)throw rule(400,"VALIDATION_ERROR","Invalid transfer verification items.");
-        Map<Integer,Integer> reviewed=new java.util.TreeMap<>(),current=new java.util.TreeMap<>();
-        for(TransferLine line:expected){if(line==null||line.productId()<=0||line.quantity()<=0||line.quantity()>1_000_000||reviewed.putIfAbsent(line.productId(),line.quantity())!=null)throw rule(400,"VALIDATION_ERROR","Invalid transfer verification quantity.");}
-        for(TransferLine line:actual)current.put(line.productId(),line.quantity());
+        Map<Object,Integer> reviewed=new LinkedHashMap<>(),current=new LinkedHashMap<>();
+        for(TransferLine line:expected){if(line==null||!line.validIdentity()||line.quantity()<=0||line.quantity()>1_000_000||reviewed.putIfAbsent(line.key(),line.quantity())!=null)throw rule(400,"VALIDATION_ERROR","Invalid transfer verification quantity.");}
+        for(TransferLine line:actual)current.put(line.key(),line.quantity());
         if(!current.equals(reviewed))throw rule(409,"TRANSFER_CHANGED","Transfer items changed. Refresh and verify the items and quantities again before continuing.");
     }
 
@@ -275,5 +344,4 @@ final class LanTransferService {
     private static RuleViolation rule(int status,String code,String message){return new RuleViolation(status,code,message);}
     static final class RuleViolation extends Exception{private final int status;private final String code;private final String safeMessage;RuleViolation(int s,String c,String m){super(m);status=s;code=c;safeMessage=m;}int status(){return status;}String code(){return code;}String safeMessage(){return safeMessage;}}
     private record CreateRequest(int destinationLocationId,String note,List<TransferLine>lines){}
-    private record TransferLine(int productId,int quantity){}
 }

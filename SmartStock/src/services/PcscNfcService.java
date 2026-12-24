@@ -33,6 +33,24 @@ public final class PcscNfcService {
     private PcscNfcService() {
     }
 
+    // Reuse only the reader handle across idle polls. Never retain a card or its contents.
+    private record Reader(CardTerminal terminal, long foundAt) {}
+    private static volatile Reader reader;
+
+    private static CardTerminal readTerminal() throws CardException {
+        Reader current = reader;
+        if (current != null && System.nanoTime() - current.foundAt() < Duration.ofSeconds(15).toNanos()) {
+            return current.terminal();
+        }
+        List<CardTerminal> terminals = matchingTerminals();
+        if (terminals.isEmpty()) {
+            reader = null;
+            return null;
+        }
+        reader = new Reader(terminals.get(0), System.nanoTime());
+        return terminals.get(0);
+    }
+
     public static boolean hasReader() {
         if (com.sun.jna.Platform.isMac()) return MacNfcReader.hasReader();
         return hasLocalReader();
@@ -40,7 +58,7 @@ public final class PcscNfcService {
 
     static boolean hasLocalReader() {
         try {
-            return !matchingTerminals().isEmpty();
+            return readTerminal() != null;
         } catch (Exception ignored) {
             return false;
         }
@@ -55,7 +73,7 @@ public final class PcscNfcService {
 
     static String writeLocal(String payload) throws Exception {
         byte[] expected = payload.getBytes(StandardCharsets.UTF_8);
-        return withCard(channel -> {
+        return withCard((channel, detected) -> {
             byte[] uid = getUid(channel);
             CardFamily family = cardFamily(channel.getCard().getATR().getBytes());
             byte[] actual;
@@ -89,7 +107,7 @@ public final class PcscNfcService {
 
     static String prepareLocal(String newToken) throws Exception {
         ServerStoreKeyService.validateCardToken(newToken);
-        return withCard(channel -> {
+        return withCard((channel, detected) -> {
             CardFamily family=cardFamily(channel.getCard().getATR().getBytes());
             byte[] raw;
             if(family==CardFamily.MIFARE_CLASSIC) {
@@ -138,52 +156,81 @@ public final class PcscNfcService {
     }
 
     public static ReadResult read(Duration timeout) throws Exception {
+        ReadResult card = com.sun.jna.Platform.isMac()
+                ? MacNfcReader.request(MacNfcReader.Operation.READ, timeout, "")
+                : readLocal(timeout);
+        ui.helpers.PerformanceDiagnostics.recordAlways("nfc", "read-card", card.detectedNanos(), true, -1);
+        return card;
+    }
+
+    /** Re-arm immediately on removal instead of repeatedly decoding a held badge. */
+    public static boolean awaitRemoval() throws InterruptedException, CardException {
         if (com.sun.jna.Platform.isMac()) {
-            return MacNfcReader.request(MacNfcReader.Operation.READ, timeout, "");
+            // The helper owns the PC/SC handle. The login monitor still filters duplicate UIDs.
+            Thread.sleep(750);
+            return false;
         }
-        return readLocal(timeout);
+        Reader current = reader;
+        if (current == null) return false;
+        try {
+            while (!current.terminal().waitForCardAbsent(150)) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            }
+            return true;
+        } catch (CardException disconnected) {
+            reader = null;
+            throw disconnected;
+        }
     }
 
     static ReadResult readLocal(Duration timeout) throws Exception {
-        return withCard(timeout, channel -> {
+        return withCard(timeout, readTerminal(), (channel, detected) -> {
             byte[] uid = getUid(channel);
             CardFamily family = cardFamily(channel.getCard().getATR().getBytes());
             byte[] payload;
             if (family == CardFamily.MIFARE_CLASSIC) {
                 payload = readClassicRecord(channel);
             } else {
-                ensureType2Tag(channel);
                 payload = readSmartStockPayload(channel);
             }
             String actual = new String(payload, StandardCharsets.UTF_8);
-            return new ReadResult(actual, HexFormat.of().withUpperCase().formatHex(uid));
+            return new ReadResult(actual, HexFormat.of().withUpperCase().formatHex(uid), detected);
         });
     }
 
     private static <T> T withCard(CardAction<T> action) throws Exception {
-        return withCard(CARD_TIMEOUT, action);
+        return withCard(CARD_TIMEOUT, matchingTerminals().stream().findFirst().orElse(null), action);
     }
 
-    private static <T> T withCard(Duration timeout, CardAction<T> action) throws Exception {
-        List<CardTerminal> terminals = matchingTerminals();
-        if (terminals.isEmpty()) {
+    private static <T> T withCard(Duration timeout, CardTerminal terminal, CardAction<T> action) throws Exception {
+        if (terminal == null) {
             throw new IllegalStateException("No PC/SC NFC reader is available. The ACR122U may be connected at USB level, "
                     + "but the operating system must also list it as a Smart Card reader. "
                     + "Check the USB connection and reader driver. On Windows, check that the Smart Card "
                     + "(SCardSvr) service is running, then restart SmartStock.");
         }
-        CardTerminal terminal = terminals.get(0);
+        try {
+            return useTerminal(timeout, terminal, action);
+        } catch (CardException disconnected) {
+            reader = null;
+            throw disconnected;
+        }
+    }
+
+    private static <T> T useTerminal(Duration timeout, CardTerminal terminal, CardAction<T> action) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
-        while (!terminal.isCardPresent() && System.nanoTime() < deadline) {
-            terminal.waitForCardPresent(500);
+        while (!terminal.isCardPresent()) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (System.nanoTime() >= deadline) {
+                throw new NoCardPresentException("No NFC card was detected. Place one card flat on the reader and try again.");
+            }
+            if (terminal.waitForCardPresent(150)) break;
         }
-        if (!terminal.isCardPresent()) {
-            throw new NoCardPresentException("No NFC card was detected. Place one card flat on the reader and try again.");
-        }
+        long detected = System.nanoTime();
         Card card = null;
         try {
             card = terminal.connect("*");
-            return action.run(card.getBasicChannel());
+            return action.run(card.getBasicChannel(), detected);
         } finally {
             if (card != null) {
                 try { card.disconnect(false); } catch (CardException ignored) { }
@@ -328,11 +375,15 @@ public final class PcscNfcService {
     }
 
     private static void ensureType2Tag(CardChannel channel) throws CardException {
-        byte[] header = readPages(channel, 0);
+        type2Capacity(readPages(channel, 0));
+    }
+
+    private static int type2Capacity(byte[] header) {
         if (header.length < 16 || header[12] != (byte) 0xe1) {
             throw new IllegalStateException("This card is not an NFC Forum Type 2 tag (NTAG/MIFARE Ultralight). "
                     + "SmartStock did not write it. Use an NTAG213/215/216 or MIFARE Ultralight card.");
         }
+        return (header[14] & 0xff) * 8;
     }
 
     private static void writePages(CardChannel channel, byte[] data) throws CardException {
@@ -352,12 +403,29 @@ public final class PcscNfcService {
     }
 
     private static byte[] readSmartStockPayload(CardChannel channel) throws CardException {
-        ByteArrayOutputStream memory = new ByteArrayOutputStream();
-        int capacityBytes = (readPages(channel, 0)[14] & 0xff) * 8;
-        for (int page = 4; memory.size() < capacityBytes; page += 4) {
-            memory.writeBytes(readPages(channel, page));
+        return readType2Payload(page -> readPages(channel, page));
+    }
+
+    @FunctionalInterface
+    interface PageReader {
+        byte[] read(int firstPage) throws CardException;
+    }
+
+    static byte[] readType2Payload(PageReader reader) throws CardException {
+        int capacity = type2Capacity(reader.read(0));
+        byte[] memory = new byte[capacity];
+        int required = capacity;
+        for (int offset = 0; offset < required; offset += 16) {
+            byte[] block = reader.read(4 + offset / 4);
+            int count = Math.min(16, capacity - offset);
+            if (block.length < count) throw new CardException("Incomplete NFC page read.");
+            System.arraycopy(block, 0, memory, offset, count);
+            // SmartStock writes the NDEF TLV first. Keep the full scan for other layouts.
+            if (offset == 0 && memory[0] == 0x03) {
+                required = ndefEnd(memory, 1);
+            }
         }
-        return decodeMimeNdef(memory.toByteArray());
+        return decodeMimeNdef(Arrays.copyOf(memory, required));
     }
 
     private static byte[] readPages(CardChannel channel, int firstPage) throws CardException {
@@ -398,6 +466,18 @@ public final class PcscNfcService {
         return out.toByteArray();
     }
 
+    private static int ndefEnd(byte[] memory, int offset) {
+        if (offset >= memory.length) throw new IllegalStateException("Missing NDEF length.");
+        int length = memory[offset++] & 0xff;
+        if (length == 0xff) {
+            if (offset + 2 > memory.length) throw new IllegalStateException("Incomplete NDEF length.");
+            length = ((memory[offset++] & 0xff) << 8) | (memory[offset++] & 0xff);
+        }
+        int end = offset + length;
+        if (end > memory.length || length < 3) throw new IllegalStateException("The NFC card contains an invalid NDEF message.");
+        return end;
+    }
+
     static byte[] decodeMimeNdef(byte[] memory) {
         int offset = 0;
         while (offset < memory.length && (memory[offset] & 0xff) != 0x03) {
@@ -407,35 +487,40 @@ public final class PcscNfcService {
         if (offset >= memory.length || (memory[offset++] & 0xff) != 0x03) {
             throw new IllegalStateException("No NDEF message was found on this NFC card.");
         }
-        int length = memory[offset++] & 0xff;
-        if (length == 0xff) length = ((memory[offset++] & 0xff) << 8) | (memory[offset++] & 0xff);
-        int end = offset + length;
-        if (end > memory.length || length < 3) throw new IllegalStateException("The NFC card contains an invalid NDEF message.");
+        int end = ndefEnd(memory, offset);
+        offset += (memory[offset] & 0xff) == 0xff ? 3 : 1;
         int flags = memory[offset++] & 0xff;
         int typeLength = memory[offset++] & 0xff;
         boolean shortRecord = (flags & 0x10) != 0;
         int payloadLength;
+        if (!shortRecord && end - offset < 4) throw new IllegalStateException("Incomplete NFC payload length.");
         if (shortRecord) payloadLength = memory[offset++] & 0xff;
         else payloadLength = ((memory[offset++] & 0xff) << 24) | ((memory[offset++] & 0xff) << 16)
                 | ((memory[offset++] & 0xff) << 8) | (memory[offset++] & 0xff);
-        if ((flags & 0x08) != 0) offset += 1 + (memory[offset] & 0xff);
+        if ((flags & 0x08) != 0) {
+            if (offset >= end) throw new IllegalStateException("Missing NFC record ID length.");
+            offset += 1 + (memory[offset] & 0xff);
+        }
+        if (offset + typeLength > end) throw new IllegalStateException("Incomplete NFC record type.");
         byte[] type = Arrays.copyOfRange(memory, offset, offset + typeLength);
         offset += typeLength;
-        if (!Arrays.equals(type, MIME_TYPE) || offset + payloadLength > end) {
+        if (!Arrays.equals(type, MIME_TYPE) || payloadLength < 0 || payloadLength > end - offset) {
             throw new IllegalStateException("This NFC card does not contain a SmartStock employee badge record.");
         }
         return Arrays.copyOfRange(memory, offset, offset + payloadLength);
     }
 
     public record TestResult(String payload, boolean matchesExpectedEmployee, String cardUid) { }
-    public record ReadResult(String payload, String cardUid) { }
+    public record ReadResult(String payload, String cardUid, long detectedNanos) {
+        public ReadResult(String payload, String cardUid) { this(payload, cardUid, 0); }
+    }
 
     public static final class NoCardPresentException extends IllegalStateException {
         public NoCardPresentException(String message) { super(message); }
     }
 
     @FunctionalInterface
-    private interface CardAction<T> { T run(CardChannel channel) throws Exception; }
+    private interface CardAction<T> { T run(CardChannel channel, long detectedNanos) throws Exception; }
 
     enum CardFamily {
         TYPE_2("NTAG / MIFARE Ultralight"),

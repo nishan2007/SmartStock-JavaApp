@@ -96,7 +96,7 @@ test('Deckers workspace releases the form after camera and gallery photo process
  await page.goto('https://test.invalid/');
  const body=source('mobile-web/index.html').match(/<body[^>]*>([\s\S]+)<\/body>/i)[1].replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
  await page.evaluate(async body=>{
-  const order={orderId:12,number:'TEST',customer:'Demo',status:'OPEN'};
+  const order={orderId:12,number:'TEST',customer:'Demo',status:'DELIVERED'};
   window.saved=[];
   await window.DeckersScreens.mount(document.querySelector('#host'),{
    app:'CUSTOM_ORDER_SPOILS',body,bodyAttributes:'',path:'/?spoils=1',styles:['mobile-web/app.css'],
@@ -105,14 +105,14 @@ test('Deckers workspace releases the form after camera and gallery photo process
    session:async()=>({permissions:['RECORD_CUSTOM_ORDER_SPOILS']}),
    api:async(route,payload,key)=>{
     if(route==='mobile/spoils/submit')window.saved.push([payload.photos.length,key===payload.reportId]);
-    return {orders:[order],order,lines:[{lineId:7,item:'Shirt',eligible:true,productType:'INVENTORY'},{lineId:8,item:'Cap',eligible:false,delivery:'DELIVERED'}],reports:[]};
+    return {orders:[order],order,lines:[{lineId:7,item:'Shirt',eligible:true,delivery:'DELIVERED',productType:'INVENTORY'},{lineId:8,item:'Cap',eligible:false,delivery:'DELIVERED',returned:'FULL'}],reports:[]};
    }
   });
  },body);
  await page.tap('#spoilOrders button');
  await page.selectOption('#spoilLine','8');
  assert.equal(await page.isDisabled('#spoilSubmit'),true);
- assert.match(await page.innerText('#spoilSubmit'),/line delivered/);
+ assert.match(await page.innerText('#spoilSubmit'),/fully returned/);
  await page.selectOption('#spoilLine','7');
  for(const input of ['#spoilCamera','#spoilPhotos']){
   await page.setInputFiles(input,{name:'photo.png',mimeType:'image/png',buffer:await page.screenshot()});
@@ -124,6 +124,7 @@ test('Deckers workspace releases the form after camera and gallery photo process
   await page.fill('#spoilReason','Smudged print');
   await page.tap('#spoilSubmit');
   assert.equal(await page.isVisible('#spoilConfirmation'),true);
+  assert.match(await page.innerText('#spoilConfirmation'),/One replacement will be deducted.*stay delivered.*No refund/);
   await page.tap('#spoilConfirm');
   await page.waitForSelector('#spoilStatus:has-text("Spoil recorded")');
  }

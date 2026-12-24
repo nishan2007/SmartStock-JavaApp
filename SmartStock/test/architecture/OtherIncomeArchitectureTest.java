@@ -15,7 +15,7 @@ class OtherIncomeArchitectureTest {
         String server = source("src/services/ServerBalanceSheetService.java");
         String client = source("src/services/BalanceSheetService.java");
         String api = source("src/services/LanApiServer.java");
-        String screen = source("src/ui/screens/BalanceSheet.java");
+        String screen = source("src/ui/screens/BalanceSheetView.java");
         String setup = source("database/v1/local/001_schema.sql");
         String contract = source("src/services/SchemaContractService.java");
         String sync = source("src/services/ReferenceDataSyncService.java");

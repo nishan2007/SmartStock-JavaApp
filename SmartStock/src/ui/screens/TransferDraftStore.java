@@ -1,5 +1,7 @@
 package ui.screens;
 
+import services.LanApiClient;
+
 import com.google.gson.Gson;
 import java.nio.file.*;
 import java.io.IOException;
@@ -8,7 +10,10 @@ import utils.SecureFilePermissions;
 
 /** Workstation-local preparation only. Never reserves or mutates store stock. */
 final class TransferDraftStore {
-    record Line(int productId,String sku,String name,int quantity) {}
+    record Line(int productId,String sku,String name,int quantity,LanApiClient.TransferCustom custom) {
+        Line(int id,String sku,String name,int quantity){this(id,sku,name,quantity,null);}
+        LanApiClient.TransferLine transferLine(){return new LanApiClient.TransferLine(productId,quantity,custom);}
+    }
     record Draft(String id,int destinationId,String destination,String note,List<Line> lines) {
         @Override public String toString(){return (destination==null||destination.isBlank()?"No destination":destination)+" · "+lines.size()+" items · "+id.substring(0,8);}
     }
@@ -41,7 +46,7 @@ final class TransferDraftStore {
     private static void validate(Draft draft){
         Objects.requireNonNull(draft);UUID.fromString(draft.id());
         if(draft.destinationId()<0||draft.note()==null||draft.note().length()>1000||draft.lines()==null||draft.lines().size()>300)throw new IllegalArgumentException("Invalid transfer draft.");
-        Set<Integer> ids=new HashSet<>();
-        for(Line line:draft.lines())if(line==null||line.productId()<=0||line.quantity()<1||line.quantity()>1_000_000||!ids.add(line.productId())||line.sku()==null||line.name()==null)throw new IllegalArgumentException("Invalid transfer draft item.");
+        Set<Object> ids=new HashSet<>();
+        for(Line line:draft.lines())if(line==null||!line.transferLine().validIdentity()||line.quantity()<1||line.quantity()>1_000_000||!ids.add(line.transferLine().key())||line.sku()==null||line.name()==null)throw new IllegalArgumentException("Invalid transfer draft item.");
     }
 }

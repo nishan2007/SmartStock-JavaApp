@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class CashDrawerCloseReceiptPrinterTest {
     @Test
@@ -29,6 +29,7 @@ class CashDrawerCloseReceiptPrinterTest {
                         new CashDrawerCloseReceiptPrinter.BreakdownLine(1000, 20, 10, 10)
                 ), List.of("Alice", "Bob", "Carol"),new BigDecimal("5500"));
 
+        ReceiptPaperTest.assertRollLayout(CashDrawerCloseReceiptPrinter.formatEscPos(receipt, null), receipt);
         assertTrue(receipt.contains("Set Cash"));
         assertTrue(receipt.contains("Expected Cash"));
         assertTrue(receipt.contains("Total Expected CIH"));
@@ -49,5 +50,36 @@ class CashDrawerCloseReceiptPrinterTest {
         assertTrue(receipt.contains("Bob"));
         assertTrue(receipt.contains("Cashier 3"));
         assertTrue(receipt.contains("Carol"));
+        assertFalse(receipt.contains("OVERSEAS ORDER CASH"));
+    }
+
+    private static String receipt(CashDrawerSession.OverseasCash overseas, String report) {
+        var session = new CashDrawerSession(42, 3, 1, "device-1", "Front Draw", "Register 1",
+                BigDecimal.valueOf(20000), BigDecimal.valueOf(41860), BigDecimal.valueOf(41860),
+                BigDecimal.valueOf(21860), BigDecimal.ZERO, "CLOSED", null, "Alice", 1, "Alice",
+                1, "Alice", null, "Alice", 1, "Alice", null, null, report, overseas);
+        return CashDrawerCloseReceiptPrinter.formatText(session, BigDecimal.valueOf(21860),
+                BigDecimal.valueOf(20000), List.of(), List.of("Alice"), BigDecimal.ZERO, null);
+    }
+
+    @Test void overseasHandoverIsSeparateAndDoesNotChangeRegisterFigures() {
+        var cash = new CashDrawerSession.OverseasCash(BigDecimal.valueOf(12500), BigDecimal.valueOf(12000),
+                "Shortage after a second count at the end of the shift.");
+        String printed = receipt(cash, "Overseas counted / handed over: 777");
+        int divider = printed.indexOf("OVERSEAS ORDER CASH");
+        assertTrue(divider > printed.indexOf("Cash to Remove"));
+        assertEquals(receipt(null, null).strip(), printed.substring(0, divider).strip());
+        String section = printed.substring(divider);
+        assertTrue(section.lines().anyMatch(line -> line.startsWith("Overseas Cash Total") && line.endsWith("$12,000")));
+        assertTrue(section.lines().anyMatch(line -> line.startsWith("Variance") && line.endsWith("-$500")));
+        assertTrue(section.lines().allMatch(line -> line.length() <= 40));
+        assertFalse(section.contains("777"));
+    }
+
+    @Test void olderReportsAndZeroCountsStillShowTheOverseasTotal() {
+        String printed = receipt(null, "Overseas expected: 500.00\nOverseas counted / handed over: 500.00\nOverseas variance: 0.00");
+        assertTrue(printed.lines().anyMatch(line -> line.startsWith("Overseas Cash Total") && line.endsWith("$500")));
+        String zero = receipt(new CashDrawerSession.OverseasCash(BigDecimal.ZERO, BigDecimal.ZERO, null), null);
+        assertTrue(zero.lines().anyMatch(line -> line.startsWith("Overseas Cash Total") && line.endsWith("$0")));
     }
 }

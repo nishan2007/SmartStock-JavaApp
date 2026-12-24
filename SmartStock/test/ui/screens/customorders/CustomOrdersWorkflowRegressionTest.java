@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -93,34 +94,43 @@ final class CustomOrdersWorkflowRegressionTest {
     }
 
     @Test
-    void setActionsAreAvailableFromTheCartSummary() throws Exception {
+    void cartAndAmendmentsOpenTheSelectedSetsFromDoubleClickAndToolbar() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            boolean[] selected = {false};
-            List<String> actions = new ArrayList<>();
-            var panel = new CustomOrdersNewOrderTabPanel(new NoOpHandler() {
-                @Override public boolean cartSetSelected() { return selected[0]; }
-                @Override public void editOrderSet() { actions.add("edit set"); }
-                @Override public void removeOrderSet() { actions.add("remove set"); }
+            var edits=new ArrayList<List<CustomOrders.CartLine>>();
+            var removed=new ArrayList<List<CustomOrders.CartLine>>();
+            var panel=new CustomOrdersNewOrderTabPanel(new NoOpHandler(){
+                @Override public void editPiece(List<CustomOrders.CartLine> lines){edits.add(lines);}
+                @Override public void deletePieces(List<CustomOrders.CartLine> lines){removed.add(lines);}
             });
-            List<AbstractButton> buttons = new ArrayList<>();
-            collectButtons(panel, buttons);
-            var edit = buttons.stream().filter(b -> "Edit Set".equals(b.getText())).findFirst().orElseThrow();
-            var remove = buttons.stream().filter(b -> "Remove Set".equals(b.getText())).findFirst().orElseThrow();
-            assertTrue(edit.isVisible());
-            assertFalse(edit.isEnabled());
-            assertFalse(remove.isEnabled());
-            panel.quantitySummaryModel.addElement("3 × Shirt set / Small × 1, Medium × 2");
-            selected[0] = true;
-            panel.quantitySummaryList.setSelectedIndex(0);
-            edit.doClick();
-            remove.doClick();
-            assertEquals(List.of("edit set", "remove set"), actions);
-            selected[0] = false;
-            panel.quantitySummaryList.clearSelection();
-            assertFalse(edit.isEnabled());
-            assertFalse(remove.isEnabled());
+            var item=new services.CustomOrderDataService.CustomItemOption(1L,"Shirt","M","Red",null,"T-SHIRT","FIXED",
+                    BigDecimal.TEN,false,null,null,null,null,null);
+            var cart=new ArrayList<CustomOrders.CartLine>();
+            new OrderItemPicker.Choice(item,null,2,BigDecimal.TEN,"A").append(cart);
+            new OrderItemPicker.Choice(item,null,1,BigDecimal.TEN,"B").append(cart);
+            panel.cartContents(cart,false,BigDecimal.valueOf(30));
+            var buttons=new ArrayList<AbstractButton>();
+            collectButtons(panel,buttons);
+            assertTrue(buttons.stream().noneMatch(b->List.of("Item details","Edit Line","Back to order items","Edit notes","Edit sets")
+                    .contains(String.valueOf(b.getText()))));
+            var table=find(panel,OrderPieceTable.class).table;
+            table.setSize(640,300);
+            table.doLayout();
+            var cell=table.getCellRect(0,1,true);
+            for(int clicks=1;clicks<=2;clicks++)table.dispatchEvent(new java.awt.event.MouseEvent(table,
+                    java.awt.event.MouseEvent.MOUSE_CLICKED,1,0,cell.x+80,cell.y+12,clicks,false,java.awt.event.MouseEvent.BUTTON1));
+            assertEquals(List.of(cart),edits);
+            panel.configureAmendment("Edit",new JLabel(),()->{},()->{},()->{});
+            assertSame(table,find(panel,OrderPieceTable.class).table);
+            table.setRowSelectionInterval(0,0);
+            var editButtons=buttons.stream().filter(b->"Edit".equals(b.getText())).toList();
+            assertEquals(1,editButtons.size());
+            editButtons.get(0).doClick();
+            assertEquals(List.of(cart,cart),edits);
+            buttons.stream().filter(b->"Remove checked".equals(b.getText())).findFirst().orElseThrow().doClick();
+            assertEquals(List.of(cart),removed);
         });
     }
+
     @Test
     void customerItemButtonsOpenTheSameDetailsAction() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
@@ -204,7 +214,7 @@ final class CustomOrdersWorkflowRegressionTest {
             List<AbstractButton> buttons = new ArrayList<>();
             collectButtons(panel, buttons);
 
-            for (String label : List.of("Lookup", "Add Placement", "Delete Line", "Clear Order", "Back", "Review order")) {
+            for (String label : List.of("Edit", "Files", "Remove checked", "Clear Order", "Back", "Review order")) {
                 AbstractButton button = buttons.stream().filter(candidate -> label.equals(candidate.getText()))
                         .findFirst().orElseThrow(() -> new AssertionError("Missing button: " + label));
                 assertTrue(button.getUI() instanceof BasicButtonUI, label + " must paint its configured background");

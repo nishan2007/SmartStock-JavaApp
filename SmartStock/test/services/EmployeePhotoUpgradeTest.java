@@ -15,7 +15,7 @@ class EmployeePhotoUpgradeTest {
             st.execute("""
                 CREATE TEMP TABLE users(user_id serial PRIMARY KEY,username text,first_name text,middle_name text,last_name text,
                 full_name text,nickname text,email text,phone text,employee_photo_url text,employee_photo_source_url text,
-                employee_photo_frame text,employee_id_card_document_url text,date_of_birth date,hire_date date,badge_id text,
+                employee_photo_frame text,social_profiles text,employee_id_card_document_url text,date_of_birth date,hire_date date,badge_id text,
                 badge_generated_at timestamptz,badge_print_count int,badge_rotated_at timestamptz,badge_rotated_by_user_id int,
                 badge_rotated_by_name text,compensation_type text,salary numeric,role_id int,auth_user_id uuid,is_active boolean,
                 deactivated_at timestamptz,deactivated_by_user_id int,deactivated_by_name text,created_at timestamptz,updated_at timestamptz)
@@ -26,11 +26,25 @@ class EmployeePhotoUpgradeTest {
             row.addProperty("badge_print_count",0);row.addProperty("is_active",true);row.addProperty("created_at","2026-11-21T12:00:00Z");row.addProperty("updated_at","2026-11-21T12:00:00Z");
             row.addProperty("employee_photo_url","display");row.addProperty("employee_photo_source_url","original");
             String frame=EmployeePhotoFraming.encode(EmployeePhotoFraming.fit());row.addProperty("employee_photo_frame",frame);
+            String profiles=new com.google.gson.Gson().toJson(List.of(EmployeeSocialProfiles.parse("Instagram","@example",true)));
+            row.addProperty("social_profiles",profiles);
             var method=CrossStoreReferenceSyncService.class.getDeclaredMethod("upsertUser",Connection.class,com.google.gson.JsonObject.class);method.setAccessible(true);
             method.invoke(null,c,row);
             try(var r=st.executeQuery("SELECT employee_photo_url,employee_photo_source_url,employee_photo_frame FROM users WHERE user_id=4")){assertTrue(r.next());assertEquals("display",r.getString(1));assertEquals("original",r.getString(2));assertEquals(frame,r.getString(3));}
+            row.remove("social_profiles"); // Older servers omit this field.
             row.addProperty("employee_photo_source_url","next-original");row.addProperty("updated_at","2026-11-21T13:00:00Z");method.invoke(null,c,row);
             try(var r=st.executeQuery("SELECT employee_photo_source_url FROM users WHERE user_id=4")){assertTrue(r.next());assertEquals("next-original",r.getString(1));}
+            try(var r=st.executeQuery("SELECT social_profiles FROM users WHERE user_id=4")){
+                assertTrue(r.next());
+                assertEquals(profiles,r.getString(1));
+            }
+            row.addProperty("social_profiles","[]");
+            row.addProperty("updated_at","2026-11-21T14:00:00Z");
+            method.invoke(null,c,row);
+            try(var r=st.executeQuery("SELECT social_profiles FROM users WHERE user_id=4")){
+                assertTrue(r.next());
+                assertEquals("[]",r.getString(1));
+            }
         }
     }
     @Test void upgradePreservesPhotoEnforcesDriftGuardAndSavesFraming()throws Exception {

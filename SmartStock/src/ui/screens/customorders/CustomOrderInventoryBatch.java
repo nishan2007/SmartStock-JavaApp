@@ -24,6 +24,29 @@ final class CustomOrderInventoryBatch {
     record Selection(CatalogProduct product, int quantity) {}
     record Unit(CustomItemOption item, CustomOrderShirtText.Applied applied) {}
 
+    static String typeLabel(String type) {
+        return switch (type) {
+            case "SERVICE" -> "Service";
+            case "NON_INVENTORY" -> "Non-inventory item";
+            case "INVENTORY" -> "Inventory item";
+            default -> throw new IllegalArgumentException("Unsupported product type.");
+        };
+    }
+
+    static boolean supported(CatalogProduct product) {
+        return product.productId() > 0 && product.productType() != null
+                && Set.of("INVENTORY", "SERVICE", "NON_INVENTORY").contains(product.productType());
+    }
+
+    static boolean tracksStock(CatalogProduct product) {
+        return "INVENTORY".equals(product.productType());
+    }
+
+    static String displayName(CatalogProduct product) {
+        return product.brandName()==null || product.brandName().isBlank()
+                ? product.name() : product.name()+" · "+product.brandName();
+    }
+
     static String label(CatalogProduct product) {
         return Stream.of(product.name(), product.size(), product.color(), product.sku())
                 .filter(value -> value != null && !value.isBlank())
@@ -55,12 +78,15 @@ final class CustomOrderInventoryBatch {
         Set<Integer> products = new HashSet<>();
         for (var row : selection) {
             var product = row.product();
-            if (product.productId() <= 0 || !products.add(product.productId()))
+            if (!supported(product) || !products.add(product.productId()))
                 throw new IllegalArgumentException("Select each inventory item once.");
             if (product.price() == null || product.price().signum() < 0)
                 throw new IllegalArgumentException(label(product) + " needs a selling price.");
+            if (row.quantity() < 1 || row.quantity() > 10_000)
+                throw new IllegalArgumentException("Enter a quantity between 1 and 10,000.");
+            if (!tracksStock(product)) continue;
             long available = (long) product.quantityOnHand() - alreadyInCart.applyAsInt(product.productId());
-            if (row.quantity() < 1 || row.quantity() > available)
+            if (row.quantity() > available)
                 throw new IllegalArgumentException(label(product) + " has " + Math.max(0, available)
                         + " available after items already in this order.");
         }
@@ -104,11 +130,11 @@ final class CustomOrderInventoryBatch {
             var product = row.product();
             var price = product.price();
             var item = new CustomItemOption(null, product.name(), product.size(), product.color(), product.sku(),
-                    "INVENTORY", "FIXED", price, false, null, null, null, null, null,product.imageUrl());
+                    product.productType(), "FIXED", price, false, null, null, null, null, null,product.imageUrl());
             BigDecimal original = price.add(charge);
             BigDecimal reduction = discount(original, percent);
             var request = new OrderLineRequest(null, null, product.name(), null, "FIXED",
-                    unitPrice(original, reduction), "Inventory item | SKU: " + Objects.toString(product.sku(), ""),
+                    unitPrice(original, reduction), typeLabel(product.productType()) + " | SKU: " + Objects.toString(product.sku(), ""),
                     notes, null, null, null, null, null, price, price, null, null, null, null,
                     charge, lineCount, original, percent, reduction, null, null, discountReason, BigDecimal.ZERO,
                     price, null, null, null, null, addOns, approvalToken, null, product.size(), product.color(),

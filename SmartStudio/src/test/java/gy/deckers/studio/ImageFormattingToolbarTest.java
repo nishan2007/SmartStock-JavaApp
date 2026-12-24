@@ -23,6 +23,10 @@ class ImageFormattingToolbarTest{
   SwingUtilities.invokeAndWait(()->{
    var selected=new AtomicReference<>(new ImageFormattingToolbar.Picture("one",50.8,25.4));var count=new AtomicInteger();
    var toolbar=new ImageFormattingToolbar(selected::get,size->{count.incrementAndGet();selected.set(new ImageFormattingToolbar.Picture(selected.get().key(),size.width(),size.height()));});
+   new StudioRibbon().inline("Picture format",toolbar);
+   assertEquals(StudioVisuals.icon("lock aspect ratio",19),toolbar.locked.getSelectedIcon());
+   assertEquals(StudioVisuals.icon("unlock aspect ratio",19),toolbar.locked.getIcon());
+   assertTrue(toolbar.locked.getToolTipText().contains("locked"));
    assertTrue(toolbar.locked.isSelected());assertEquals(2.,toolbar.width.getValue());assertEquals(0,count.get());
    assertNotNull(toolbar.locked.getIcon());assertNotNull(toolbar.locked.getSelectedIcon());
    assertNotSame(toolbar.locked.getIcon(),toolbar.locked.getSelectedIcon());

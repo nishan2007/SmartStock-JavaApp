@@ -28,17 +28,22 @@ export function configuredOrigins(env){
   return list;
 }
 const origins=configuredOrigins;
-async function storefrontEnvironment(env,syncStoreId){
+async function storefrontEnvironment(env,syncStoreId,senderOnly=false){
   const managedEnrollment=env.MANAGED_STOREFRONT_ENROLLMENT==='true';
   const managedSync=env.MANAGED_STOREFRONT_SYNC==='true'&&env.BROWSE_ONLY!=='false'&&Number.isSafeInteger(syncStoreId)&&syncStoreId>0;
   if(!managedEnrollment&&!managedSync)return env;
   const legacy=JSON.parse(env.ORIGINS_JSON||'[]');
-  if(!managedEnrollment&&legacy.some(store=>store.storeId===syncStoreId))return env;
+  if((senderOnly||!managedEnrollment)&&legacy.some(store=>store.storeId===syncStoreId))return env;
   const keys=JSON.parse(env.ORIGIN_KEYS_JSON||'{}');
+  const expected=env.MANAGED_ORIGINS_JSON?JSON.parse(env.MANAGED_ORIGINS_JSON):null;
   let managed;
-  try{managed=await env.STOREFRONT_DIRECTORY.listStorefrontOrigins();}
+  // Authenticate the sender at ingress. The coordinator independently rechecks
+  // the full configured directory immediately before processing the sync.
+  const requested=senderOnly?[syncStoreId]:expected?.map(o=>o.storeId);
+  try{managed=await env.STOREFRONT_DIRECTORY.listStorefrontOrigins(requested);}
   catch(error){if(legacy.length)return env;throw error;}
   for(const {storeId,instanceId,edgeKey} of managed){
+    if(expected&&!expected.some(o=>o.storeId===storeId&&o.instanceId===instanceId))continue;
     if(!managedEnrollment&&storeId!==syncStoreId)continue;
     if(!Number.isSafeInteger(storeId)||storeId<1||storeId>999999999||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(instanceId||'')||
@@ -145,6 +150,32 @@ async function proxy(request, origin, env, body) {
   }
   return response;
 }
+// Keep peer IDs separate from local IDs, even for older clients and saved bags.
+async function attachListings(catalog,selected,configured,url,env){
+  if(catalog.locationId!==selected||catalog.store?.id!==selected||catalog.products?.length!==0||
+     !catalog.settings?.currency||catalog.servingBackup)return;
+  const sources=configured.filter(o=>o.storeId!==selected&&catalog.stockForListings?.[o.storeId]?.products);
+  if(sources.length!==1)return;
+  const source=sources[0],storeId=source.storeId;
+  try{
+    const response=await fetch(source.url+'/shop/api/v1/catalog',{
+      method:'POST',redirect:'manual',signal:AbortSignal.timeout(4000),
+      headers:{...originHeaders(env,source),Origin:url.origin,
+        'X-Storefront-Request':'same-origin','Content-Type':'application/json'},
+      body:JSON.stringify({storeId})
+    });
+    if(!response.ok)return;
+    const peer=await response.json();
+    if(peer.locationId!==storeId||peer.store?.id!==storeId||peer.servingBackup||
+       peer.settings?.currency!==catalog.settings.currency||!Array.isArray(peer.products))return;
+    const stock=catalog.stockForListings[storeId].products;
+    const products=peer.products.filter(p=>Number.isSafeInteger(p.id)&&p.id>0&&Object.hasOwn(stock,p.id))
+      .map(p=>({...p,canOrder:false}));
+    if(products.length)catalog.sharedListings={locationId:storeId,store:{id:storeId,name:peer.store.name},
+      capturedAt:peer.capturedAt,settings:{currency:peer.settings.currency},products};
+  }catch{/* The browser can still request the other branch independently. */}
+}
+
 export default {
   async fetch(request,env) {
     try {
@@ -158,8 +189,17 @@ export default {
         return Response.redirect(destination.toString(),308);
       }
       const syncStoreId=url.pathname==='/shop/internal/sync'?Number(url.searchParams.get('storeId')):undefined;
-      env=await storefrontEnvironment(env,syncStoreId);
+      const senderOnly=Number.isSafeInteger(syncStoreId)&&syncStoreId>0&&url.hostname!=='upload.deckers.gy'&&url.hostname!==env.PHOTO_HOST;
+      env=await storefrontEnvironment(env,syncStoreId,senderOnly);
       const configured=origins(env);
+      if(env.DOCUMENT_UPLOADS==='true'&&env.MANAGED_ORIGINS_JSON&&
+         !JSON.parse(env.MANAGED_ORIGINS_JSON).every(o=>configured.some(c=>c.storeId===o.storeId&&c.instanceId===o.instanceId))){
+        // Never accept a partial directory for identity linking or document delivery.
+        if(url.pathname==='/shop/internal/customer-auth'||url.pathname==='/shop/internal/documents'||
+           accountPath(url.pathname)||url.hostname==='upload.deckers.gy')
+          return json({message:'A store registration is unavailable. Please retry shortly.'},503);
+        env={...env,CUSTOMER_ACCOUNTS:'false',DOCUMENT_UPLOADS:'false'};
+      }
       if(url.hostname==='upload.deckers.gy')return await uploadRoute(request,env,configured,readBoundedBody,
         async id=>(await stub(env,id).fetch('https://coordinator/meta')).json());
       if(['/photo.webmanifest','/photo-qr.js','/photo-icon-180.png','/photo-icon-192.png','/photo-icon-512.png'].includes(url.pathname))return await queueRoute(request,env,configured);
@@ -179,7 +219,9 @@ export default {
         const id=Number(url.searchParams.get('storeId')),origin=configured.find(x=>x.storeId===id);
         if(!origin||request.method!=='POST'||request.headers.get('X-Storefront-Instance')!==origin.instanceId||request.headers.get('X-Storefront-Key')!==originKey(env,origin))return json({message:'Forbidden'},403);
         // Keep large JSON processing outside the free Worker's 10 ms CPU budget.
-        return stub(env,'sync:'+id).fetch(request);
+        // The public catalog can be committed by its own store in this call.
+        // Checkout synchronization keeps the separate queue for cross-store writes.
+        return stub(env,browseOnly?id:'sync:'+id).fetch(request);
       }
       if(url.pathname==='/shop/internal/customer-auth')return identityRoute(request,env,configured,stub,readBoundedBody);
       if(url.pathname==='/shop/internal/documents'&&uploadsEnabled(env))return await internalDocuments(request,env,configured,readBoundedBody);
@@ -196,6 +238,8 @@ export default {
       let body=request.method==='POST'?await readBoundedBody(request,url.pathname==='/shop/api/v1/custom-quote-file'?6100000:url.pathname==='/shop/api/v1/custom-order-private'?1500000:65536):undefined;
       let data=body?parseObject(body):{};for(const key of Object.keys(data))if(key.startsWith('_'))delete data[key];
       const selected=selectedStoreId(data,url,configured);
+      const peerOnly=url.pathname==='/shop/api/v1/catalog'&&data.peerOnly===true;
+      if(peerOnly)delete data.peerOnly;
       if(!configured.some(x=>x.storeId===selected))return json({message:'Choose a store'},400);
       if(['/shop/api/v1/upload-pass','/shop/api/v1/upload-receipts'].includes(url.pathname)){
         if(!uploadsEnabled(env)||request.method!=='POST'||url.hostname!==(env.CANONICAL_HOST||'www.deckers.gy'))
@@ -229,11 +273,18 @@ export default {
         return json({message:'This store is temporarily unavailable for custom requests. Please retry shortly.'},503);
       }
       if(url.pathname.endsWith('/checkout')||url.pathname.endsWith('/quote'))return stub(env,selected).fetch(new Request(request,{body:JSON.stringify(data)}));
-      for(const origin of await healthy(env,selected,url.pathname.startsWith('/shop/api/v1/auth/')||url.pathname==='/shop/api/v1/account')){try{const response=await proxy(request,origin,env,body?JSON.stringify(data):undefined);if(response.status<500){if((browseOnly||accounts)&&url.pathname==='/shop/api/v1/catalog'&&response.ok){
+      // Account identities are shared. Only dispatch code requests to a configured Gmail sender.
+      const sendsCode=['activate','recover','profile'].some(action=>url.pathname==='/shop/api/v1/auth/'+action);
+      const mailStore=sendsCode&&env.ACCOUNT_EMAIL_STORE_ID?Number(env.ACCOUNT_EMAIL_STORE_ID):null;
+      const candidates=await healthy(env,mailStore??selected,url.pathname.startsWith('/shop/api/v1/auth/')||url.pathname==='/shop/api/v1/account');
+      for(const origin of candidates){
+        if(mailStore!==null&&origin.storeId!==mailStore)continue;
+        try{const response=await proxy(request,origin,env,body?JSON.stringify(data):undefined);if(response.status<500){if((browseOnly||accounts)&&url.pathname==='/shop/api/v1/catalog'&&response.ok){
           const catalog=await response.json();
           catalog.accountsEnabled=accounts;
           catalog.uploadsEnabled=uploadsEnabled(env);
           if(!browseOnly)return json(catalog);
+          if(request.method==='POST'&&!peerOnly)await attachListings(catalog,selected,configured,url,env);
           catalog.browseOnly=true;if(catalog.settings)catalog.settings.enabled=false;catalog.products=(catalog.products||[]).map(product=>({...product,canOrder:false}));if(catalog.campaign?.topic==='3D Printing')catalog.campaign={...catalog.campaign,description:'Discover what Deckers can create with 3D printing. Ask your store about current availability.',steps:'Bring your idea · Discuss the details · Plan the print',primary:'Find your store',primaryAction:'START'};return json(catalog);}return response;}}catch{}}
       return json({message:'Stores are temporarily unavailable. Your bag is saved.'},503);
     }catch(error){if(error instanceof RequestFailure)return json({message:error.message},error.status);return json({message:'The request could not be completed. Please retry.'},503);}
@@ -273,7 +324,15 @@ export class StoreCoordinator {
   async handle(request){
     const url=new URL(request.url),storage=this.state.storage;
     if(url.pathname==='/shop/internal/sync'){
-      try{return await synchronize(request,await storefrontEnvironment(this.env,Number(url.searchParams.get('storeId'))));}
+      try{
+        const id=Number(url.searchParams.get('storeId'));
+        const env=await storefrontEnvironment(this.env,id);
+        // Older senders and full checkout sync still use the dedicated queue.
+        // Write locally only when this object owns the authenticated store.
+        const own=env.BROWSE_ONLY!=='false'&&this.state.id!=null&&
+          String(this.state.id)===String(env.STORES.idFromName(String(id)));
+        return await synchronize(request,env,own?storage:null);
+      }
       catch{return json({message:'The storefront directory is temporarily unavailable.'},503);}
     }
     if(url.pathname==='/customer-identity')return identityOperation(storage,await request.json());
@@ -288,7 +347,13 @@ export class StoreCoordinator {
       const body=await request.json(),until=await storage.get('revoked-cookie:'+body.cookieHash),before=await storage.get('revoked-user:'+body.id);
       return json({revoked:!!(until>Date.now()||before&&(!body.issuedAt||body.issuedAt<before))});
     }
-    if(url.pathname==='/snapshot')return acceptSnapshot(storage,request);
+    if(url.pathname==='/snapshot'){
+      const result=await acceptSnapshot(storage,request);
+      if(!result.ok||url.searchParams.get('public')!=='1')return result;
+      // Return the accepted version, even if an older snapshot arrived late.
+      const snapshot=await readSnapshot(storage);
+      return json({ok:true,snapshot:snapshot?publicSyncSnapshot(snapshot):null});
+    }
     if(url.pathname==='/enrollment'){
       const {source,enrollment}=await request.json(),key='enrollment:'+enrollment.enrollment_id,old=await storage.get(key);
       if(!old&&source!==enrollment.source_server&&source!==enrollment.location_id)return json({message:'Invalid enrolling server.'},403);
@@ -358,7 +423,7 @@ export class StoreCoordinator {
 
 
 // Internal binding only: recheck the registered instance before reading any body.
-async function synchronize(request,env){
+async function synchronize(request,env,ownStorage){
  try{const url=new URL(request.url),configured=origins(env),browseOnly=env.BROWSE_ONLY!=='false';
 
     const id=Number(url.searchParams.get('storeId')),origin=configured.find(x=>x.storeId===id);
@@ -367,7 +432,15 @@ async function synchronize(request,env){
     const body=parseObject(raw);if(body.snapshot?.locationId!==id)return json({message:'Store mismatch'},400);
     if(browseOnly&&(!Array.isArray(body.events||[])||!Array.isArray(body.enrollments||[])||(body.events||[]).length||(body.enrollments||[]).length
       ||Object.keys(body.snapshot).some(key=>!publicSnapshotKeys.includes(key))))return json({message:'Customer synchronization is disabled during browse-only launch.'},409);
-    await stub(env,id).fetch('https://coordinator/snapshot',{method:'POST',body:JSON.stringify(browseOnly?publicSyncSnapshot(body.snapshot):body.snapshot)});
+    let local=null;
+    if(browseOnly&&ownStorage){
+      await storeSnapshot(ownStorage,publicSyncSnapshot(body.snapshot));
+      local={snapshot:await readSnapshot(ownStorage)};
+    }else{
+      const saved=await stub(env,id).fetch('https://coordinator/snapshot'+(browseOnly?'?public=1':''),{method:'POST',body:JSON.stringify(browseOnly?publicSyncSnapshot(body.snapshot):body.snapshot)});
+      if(!saved.ok)return json({message:'Snapshot synchronization failed. Please retry.'},503);
+      if(browseOnly)local=await saved.json();
+    }
     for(const event of body.events||[]){const order=event.payload;if(!configured.some(x=>x.storeId===order.location_id))return json({message:'Unknown fulfillment store'},400);
       const accepted=await stub(env,order.location_id).fetch('https://coordinator/event',{method:'POST',body:JSON.stringify({source:id,order})});
       if(!accepted.ok)return json({message:'Order handoff was rejected. Reconcile this order before acknowledging events.'},409);}
@@ -377,12 +450,16 @@ async function synchronize(request,env){
       if(!accepted.ok)return json({message:'Account handoff was rejected.'},409);
     }
     const snapshots=[], orders=[], enrollments=[];
-    for(const store of configured){const state=await (await stub(env,store.storeId).fetch('https://coordinator/state'+(browseOnly?'?public=1':''))).json();if(state.snapshot)snapshots.push(browseOnly?publicSyncSnapshot(state.snapshot):state.snapshot);if(!browseOnly){orders.push(...state.orders);enrollments.push(...state.enrollments);}}
+    for(const store of configured){
+      const state=store.storeId===id&&local&&Object.hasOwn(local,'snapshot')?local:
+        await (await stub(env,store.storeId).fetch('https://coordinator/state'+(browseOnly?'?public=1':''))).json();if(state.snapshot)snapshots.push(browseOnly?publicSyncSnapshot(state.snapshot):state.snapshot);if(!browseOnly){orders.push(...state.orders);enrollments.push(...state.enrollments);}}
     return json({snapshots,orders,enrollments});
  }catch(error){if(error instanceof RequestFailure)return json({message:error.message},error.status);return json({message:'The request could not be completed. Please retry.'},503);}
 }
 async function acceptSnapshot(storage,request){
-  const snapshot=await request.json();
+  return storeSnapshot(storage,await request.json());
+}
+async function storeSnapshot(storage,snapshot){
   const meta=await storage.get('snapshot:meta');
   const previous=meta||await readSnapshot(storage);
   if(previous&&!(snapshot.capturedAt>=previous.capturedAt))return json({ok:true});

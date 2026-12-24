@@ -62,6 +62,22 @@ class OrderProductSearchTest {
             new VariantOption(12L,"Large","L","Red","L","Red","RED-L",BigDecimal.ONE));
     private final ItemSearchOption large=new ItemSearchOption(1L,12L,"Shirt / Large",null,true);
 
+    @Test void combinedSuggestionsPreserveSourceBrandAndVariant()throws Exception {
+        var hit=new ItemSearchOption(1L,12L,"Shirt / Red / Gildan");
+        var red=new LanApiClient.CatalogProduct(7,"Polo","M","","ABC",BigDecimal.TEN,"INVENTORY",null,6,
+                "Russell",null,"Collared polo red Russell",null,"Red",null,null,null);
+        var white=new LanApiClient.CatalogProduct(8,"Polo","M","","XYZ",BigDecimal.TEN,"INVENTORY",null,6,
+                "Russell",null,"Collared polo white Russell",null,"White",null,null,null);
+        var rows=OrderCartScan.suggestions("red",List.of(hit),List.of(white,red));
+        assertEquals(2,rows.size());
+        assertTrue(rows.get(0).label().contains("Gildan"));
+        assertEquals(12L,rows.get(0).customVariantId());
+        assertTrue(rows.get(1).label().contains("Russell"));
+        assertEquals(red,OrderCartScan.selected(rows.get(1),List.of()).options().get(0).stock());
+        assertEquals(List.of(hit),OrderProductSearch.matches(List.of(shirt),"red",List.of(hit)));
+        assertTrue(OrderProductSearch.matches(List.of(shirt),"red",List.of()).isEmpty());
+    }
+
     @Test void exactIdentifierSurvivesLanSerializationAndOutranksText(){
         var json=LanJson.create();
         var server=new services.ServerCustomOrderDataService.ItemSearchOption(1L,12L,"Shirt / Large",null,true);
@@ -136,6 +152,25 @@ class OrderProductSearchTest {
         var only=OrderCartScan.resolve(stock,List.of(),List.of(shirt),id->sizes);
         assertFalse(only.choose());
         assertEquals(cap,only.options().get(0).stock());
+    }
+
+    @Test void servicesAndNonInventoryCanBeScannedAndRepeatedWithoutStock() throws Exception {
+        for (String type : List.of("SERVICE","NON_INVENTORY")) {
+            var product=new LanApiClient.CatalogProduct(9,"Setup","","","ABC",BigDecimal.TEN,type,null,0,
+                    null,null,null,null,null,null,null,null);
+            var lookup=new LanApiClient.CatalogIdentifierLookup("MATCH","ABC",List.of(product));
+            var match=OrderCartScan.resolve(lookup,List.of(),List.of(),id->List.of());
+            assertEquals(product,match.options().get(0).stock());
+            var selection=List.of(new CustomOrderInventoryBatch.Selection(product,2));
+            CustomOrderInventoryBatch.validate(selection,id->fail("Unexpected stock check"));
+            assertThrows(IllegalArgumentException.class,()->CustomOrderInventoryBatch.validate(
+                    List.of(new CustomOrderInventoryBatch.Selection(product,0)),id->0));
+            var units=CustomOrderInventoryBatch.expand(selection,List.of(),List.of(),"",BigDecimal.ZERO,"",null);
+            assertEquals(2,units.size());
+            assertEquals(type,units.get(0).item().productType());
+            assertEquals(9,units.get(0).applied().request().inventoryProductId());
+            assertEquals(10,units.get(0).applied().request().unitPrice().intValueExact());
+        }
     }
 
     @Test void inventoryOnlyAutoSelectsUniqueRegularStock(){

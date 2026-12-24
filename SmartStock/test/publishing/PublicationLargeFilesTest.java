@@ -25,7 +25,7 @@ class PublicationLargeFilesTest {
         Path file=temp.resolve("keep.sspub");Files.writeString(file,"keep");
         Publication p=new Publication();
         p.assetFiles.clear();Path image=source(100L*1024*1024);
-        for(int i=0;i<52;i++)p.assetFiles.put("image"+i,image);
+        for(int i=0;i<103;i++)p.assetFiles.put("image"+i,image);
         assertThrows(IOException.class,()->PublicationLargeFiles.write(file,p));assertEquals("keep",Files.readString(file));
     }
     @Test void maliciousEntryAndExpandedImageLimitAreEnforced()throws Exception {
@@ -39,16 +39,16 @@ class PublicationLargeFilesTest {
         try(var paths=Files.list(cache)){assertEquals(1,paths.count());}
     }
     @Test @EnabledIfSystemProperty(named="smartstudio.largeTemplateProof",matches="true")
-    void actualNearFiveGiBZip64RoundTripUsesBoundedHeap()throws Exception {
+    void actualNearTenGiBZip64RoundTripUsesBoundedHeap()throws Exception {
         Publication p=new Publication();p.template=true;Path image=source(100L*1024*1024);
-        for(int i=0;i<51;i++)p.assetFiles.put("image"+i,image);
-        Path file=temp.resolve("five-gib.sspub");PublicationLargeFiles.write(file,p);
-        assertTrue(Files.size(file)>4L*1024*1024*1024);assertTrue(Files.size(file)<=PublicationLargeFiles.MAX_BYTES);
+        for(int i=0;i<102;i++)p.assetFiles.put("image"+i,image);
+        Path file=temp.resolve("ten-gib.sspub");PublicationLargeFiles.write(file,p);
+        assertTrue(Files.size(file)>9L*1024*1024*1024);assertTrue(Files.size(file)<=PublicationLargeFiles.MAX_BYTES);
         Publication reopened=PublicationLargeFiles.read(file,temp.resolve("cache"));
-        assertEquals(51,reopened.assetFiles.size());assertTrue(reopened.assets.isEmpty());
+        assertEquals(102,reopened.assetFiles.size());assertTrue(reopened.assets.isEmpty());
         for(String id:reopened.assetIds())assertEquals(100L*1024*1024,reopened.assetSize(id));
         assertEquals(1,reopened.assetFiles.values().stream().distinct().count());
         try(RandomAccessFile input=new RandomAccessFile(reopened.assetFiles.get("image50").toFile(),"r")){input.seek(100L*1024*1024-1L);assertEquals(99,input.read());}
-        System.out.println("ZIP64 proof: "+Files.size(file)+" bytes; 51 x 100 MiB assets reopened with disk-backed references.");
+        System.out.println("ZIP64 proof: "+Files.size(file)+" bytes; 102 x 100 MiB assets reopened with disk-backed references.");
     }
 }

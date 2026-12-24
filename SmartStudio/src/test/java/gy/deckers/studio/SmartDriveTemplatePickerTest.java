@@ -21,6 +21,18 @@ class SmartDriveTemplatePickerTest {
         row.addProperty("id","11111111-1111-4111-8111-111111111111");row.addProperty("storageStoreId","1");
         JsonArray rows=new JsonArray();rows.add(row);JsonObject catalog=new JsonObject();catalog.add("templates",rows);return catalog;
     }
+    @Test void hidesMergedBadgeArchivesWhileKeepingActiveDesigns()throws Exception {
+        String folder="\\\\DECKERSDRIVE\\DeckersDrive\\1\\Studio Jobs\\BADGE\\";
+        var data=catalog(folder+"School.sstbadge");
+        var rows=data.getAsJsonArray("templates");
+        var archived=catalog(folder+"Old.sstbadge").getAsJsonArray("templates").get(0).getAsJsonObject();
+        archived.addProperty("name","ZZ Archive - School badge - 12345678");
+        rows.add(archived);
+        var entries=SmartDriveTemplatePicker.entries(data,"BADGE");
+        assertEquals(1,entries.size());
+        assertEquals("School badge",entries.get(0).name());
+        assertEquals(2,rows.size());
+    }
     @Test void acceptsOnlyNativeSharePathsForTheRequestedStoreAndFileType()throws Exception {
         String path="\\\\DECKERSDRIVE\\DeckersDrive\\1\\Studio Jobs\\BADGE\\Badge.sstbadge";
         var entries=SmartDriveTemplatePicker.entries(catalog(path),"BADGE");

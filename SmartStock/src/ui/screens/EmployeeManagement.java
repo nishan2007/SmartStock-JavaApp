@@ -102,6 +102,36 @@ public class EmployeeManagement extends JFrame {
     private JTextField firstNameField;
     private JTextField middleNameField;
     private JTextField lastNameField;
+    private void showSocialProfiles() {
+        var employee = selectedUserId == null ? null : employeePhotoMetadata.get(selectedUserId);
+        if (employee == null || employee.socialProfiles() == null || employee.socialProfiles().isEmpty()) {
+            JOptionPane.showMessageDialog(this, employee == null ? "Select an employee first." : "No social profiles added.");
+            return;
+        }
+        JPanel rows = new JPanel(new java.awt.GridLayout(0,1,0,8));
+        for (var profile : employee.socialProfiles()) {
+            JPanel row = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT));
+            row.add(new JLabel(profile.platform()+" · "+(profile.handle().isEmpty()?"Shared link":profile.handle())));
+            JButton view = new JButton("View profile");
+            styleButton(view,false);
+            view.addActionListener(event -> {
+                try { java.awt.Desktop.getDesktop().browse(java.net.URI.create(profile.url())); }
+                catch (Exception ex) { JOptionPane.showMessageDialog(this,profile.url()); }
+            });
+            row.add(view);
+            if (employee.active() && profile.readyForTag()) {
+                boolean mention = java.util.Set.of("Instagram","TikTok").contains(profile.platform());
+                JButton copy = new JButton(mention ? "Copy tag" : "Copy profile link");
+                styleButton(copy,false);
+                copy.addActionListener(event -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
+                        .setContents(new java.awt.datatransfer.StringSelection(mention ? "@"+profile.handle() : profile.url()),null));
+                row.add(copy);
+            } else row.add(new JLabel(employee.active() && profile.allowTag() ? "Username needed for tagging" : "Do not tag"));
+            rows.add(row);
+        }
+        JOptionPane.showMessageDialog(this,rows,employee.fullName()+" · Social profiles",JOptionPane.PLAIN_MESSAGE);
+    }
+
     private JTextField nicknameField;
     private JTextField emailField;
     private JTextField phoneField;
@@ -380,7 +410,14 @@ public class EmployeeManagement extends JFrame {
 
         gbc.gridx = 1;
         gbc.weightx = 1.0;
-        formPanel.add(nicknameField, gbc);
+        JPanel nicknameRow = new JPanel(new java.awt.BorderLayout(8,0));
+        nicknameRow.setOpaque(false);
+        nicknameRow.add(nicknameField);
+        JButton socialButton = new JButton("Social profiles");
+        styleButton(socialButton,false);
+        socialButton.addActionListener(event -> showSocialProfiles());
+        nicknameRow.add(socialButton,java.awt.BorderLayout.EAST);
+        formPanel.add(nicknameRow, gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 6;

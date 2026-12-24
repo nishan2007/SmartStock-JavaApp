@@ -33,9 +33,37 @@ final class OrderCatalogPicker extends JPanel {
     private final Map<Integer,JLabel> counts=new HashMap<>();
     private final Map<Integer,JLabel> amounts=new HashMap<>();
     private final Map<Integer,JTextArea> notes=new HashMap<>();
+    private final Map<Integer,JLabel> previews=new HashMap<>();
     private CardGrid cards;
     private List<Choice> result=List.of();
     private int active;
+    private boolean editing;
+    private boolean confirmed;
+
+    OrderCatalogPicker(OrderSetEdit edit,boolean pending){
+        this(edit.choices,edit,pending);
+        editing=true;
+        confirm.setText("Save changes");
+        select(0);
+    }
+
+    boolean editSets(Component parent){
+        showDialog(parent,List.of());
+        return confirmed;
+    }
+
+    static List<Choice> scannedItem(Component parent,Choice choice,boolean pending){
+        var model=new DefaultTableModel(0,9);
+        var choices=new ArrayList<Choice>();
+        choices.add(choice);
+        var item=choice.item();
+        var variant=choice.variant();
+        model.addRow(new Object[]{item.name(),variant==null?item.color():variant.effectiveColor(),
+                variant==null?item.size():variant.effectiveSize(),choice.price(),1,choice.notes()});
+        var picker=new OrderCatalogPicker(choices,model,pending);
+        picker.select(0);
+        return picker.showDialog(parent,List.of());
+    }
 
     OrderCatalogPicker(List<Choice> choices,DefaultTableModel model,boolean pending){
         super(new BorderLayout(0,16));
@@ -52,7 +80,7 @@ final class OrderCatalogPicker extends JPanel {
         confirm.setPreferredSize(new Dimension(168,44));
         confirm.setEnabled(false);
         confirm.addActionListener(e->{
-            try{result=OrderItemPicker.read(model,choices,false,pending);}
+            try{result=OrderItemPicker.read(model,choices,false,pending,editing);confirmed=true;}
             catch(IllegalArgumentException ex){JOptionPane.showMessageDialog(this,ex.getMessage());return;}
             SwingUtilities.getWindowAncestor(this).dispose();
         });
@@ -66,14 +94,12 @@ final class OrderCatalogPicker extends JPanel {
         var dialog=new JDialog(SwingUtilities.getWindowAncestor(parent),"Custom items",Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         var search=new OrderProductSearch(catalog,CustomOrderDataService::searchCustomItems,(item,variantId,scan)->{
-            if("AREA".equals(item.pricingType()))
-                throw new IllegalArgumentException("Use Item details for dimensions and area pricing: "+item.name());
             boolean loaded=choices.stream().anyMatch(c->c.item().customItemId().equals(item.customItemId()));
             List<VariantOption> variants=loaded?List.of():item.hasVariants()?ResponsiveTask.await(this,"Loading sizes…",
                     ()->CustomOrderDataService.listActiveVariants(item.customItemId())):Collections.singletonList(null);
             select(OrderItemPicker.addProduct(choices,model,item,variants,variantId,scan));
         });
-        add(search,BorderLayout.NORTH);
+        if(!catalog.isEmpty())add(search,BorderLayout.NORTH);
         dialog.setContentPane(this);
         dialog.getRootPane().registerKeyboardAction(e->dialog.dispose(),KeyStroke.getKeyStroke("ESCAPE"),WHEN_IN_FOCUSED_WINDOW);
         var config=parent.getGraphicsConfiguration();
@@ -127,13 +153,14 @@ final class OrderCatalogPicker extends JPanel {
         return name.isBlank()?color:color.isBlank()?name:name+" · "+color;
     }
     private boolean sameVariant(int i,int j){
-        return choices.get(i).item().customItemId().equals(choices.get(j).item().customItemId())
-                &&Objects.equals(choices.get(i).variant(),choices.get(j).variant());
+        return Objects.equals(choices.get(i).item().customItemId(),choices.get(j).item().customItemId())
+                &&Objects.equals(choices.get(i).variant(),choices.get(j).variant())
+                && (choices.get(i).variant()!=null || value(i,2).equals(value(j,2)) && value(i,1).equals(value(j,1)));
     }
 
     void select(int row){
         active=row;
-        counts.clear();amounts.clear();notes.clear();content.removeAll();
+        previews.clear();counts.clear();amounts.clear();notes.clear();content.removeAll();
         var item=choices.get(row).item();
         var head=panel(new BorderLayout(12,10));
         var title=panel(new BorderLayout(12,0));
@@ -145,7 +172,7 @@ final class OrderCatalogPicker extends JPanel {
         for(int i=0;i<choices.size();i++){
             var id=choices.get(i).item().customItemId();
             products.putIfAbsent(id,i);
-            if(!id.equals(item.customItemId()))continue;
+            if(!Objects.equals(id,item.customItemId()))continue;
             if(sameVariant(i,row))members.add(i);
             if(i>0&&sameVariant(i,i-1))continue;
             if(sameVariant(i,row))selected=tiles.getComponentCount();
@@ -183,7 +210,7 @@ final class OrderCatalogPicker extends JPanel {
         });
         bar.add(label(description(row).isBlank()?size(row):description(row),18,true));
         bar.add(another,BorderLayout.EAST);body.add(bar,BorderLayout.NORTH);
-        cards=new CardGrid();
+        cards=new CardGrid("AREA".equals(item.pricingType())?430:310);
         for(int i:members)cards.add(card(i,cards.getComponentCount()+1,members.size()));
         body.add(scroll(cards));content.add(body);
         totals();revalidate();repaint();
@@ -222,7 +249,7 @@ final class OrderCatalogPicker extends JPanel {
         String tooltip=value(row,2)+" "+value(row,1);
         b.setToolTipText(tooltip);b.getAccessibleContext().setAccessibleName(tooltip);
         b.addActionListener(e->{
-            if(value(row,4).equals("0"))model.setValueAt(1,row,4);
+            if(!editing&&value(row,4).equals("0"))model.setValueAt(1,row,4);
             select(row);
         });
         return b;
@@ -272,12 +299,18 @@ final class OrderCatalogPicker extends JPanel {
         var head=panel(new BorderLayout());
         head.setBorder(new EmptyBorder(8,14,8,14));head.setOpaque(true);head.setBackground(tileFill(PURPLE));
         head.add(label("Set "+number,18,true));
-        if(count>1){
+        if(count>1 || editing && choices.get(row).quantity()>0){
             var remove=button("Remove");remove.setBorder(new EmptyBorder(3,10,3,10));
             remove.addActionListener(e->{
                 if(!value(row,5).isEmpty()&&JOptionPane.showConfirmDialog(this,"Remove set "+number+" and its notes?",
                         "Remove set",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
-                choices.remove(row);model.removeRow(row);select(row-number+1);
+                if(count==1){
+                    model.setValueAt(0,row,4);
+                    model.setValueAt("",row,5);
+                    select(row);
+                }else{
+                    choices.remove(row);model.removeRow(row);select(row-number+1);
+                }
             });
             head.add(remove,BorderLayout.EAST);
         }
@@ -303,12 +336,15 @@ final class OrderCatalogPicker extends JPanel {
         stepper.add(minus,BorderLayout.WEST);stepper.add(qty);stepper.add(plus,BorderLayout.EAST);
         var caption=label("Qty",13,false);caption.setLabelFor(qty);quantity.add(caption,BorderLayout.NORTH);
         quantity.add(stepper);controls.add(quantity);bind(qty,row,4);
-        var price=panel(new BorderLayout(0,6));price.add(label("Price each",13,false),BorderLayout.NORTH);
+        var product=choices.get(row).item();
+        boolean byArea="AREA".equals(product.pricingType());
+        var price=panel(new BorderLayout(0,6));
+        price.add(label(byArea?"Per "+product.areaPriceUnit():"Price each",13,false),BorderLayout.NORTH);
         var fixed=choices.get(row).price();
         if(fixed==null){
             var input=new JTextField(value(row,3),6);DeckersSwing.styleField(input);bind(input,row,3);
             input.getAccessibleContext().setAccessibleName("Price each");price.add(input);
-        }else price.add(label(money(fixed),15,true));
+        }else price.add(label(byArea?"G$"+fixed.stripTrailingZeros().toPlainString():money(fixed),15,true));
         price.setPreferredSize(new Dimension(100,60));controls.add(price);
         fields.add(controls,BorderLayout.EAST);center.add(fields,BorderLayout.NORTH);
         var entry=panel(new BorderLayout(0,6));
@@ -321,13 +357,38 @@ final class OrderCatalogPicker extends JPanel {
         area.setMargin(new Insets(7,9,7,9));notes.put(row,area);bind(area,row,5);
         var title=label("Description / notes",14,false);title.setLabelFor(area);
         var pane=new JScrollPane(area);pane.setBorder(BorderFactory.createLineBorder(border(),1,true));
-        entry.add(title,BorderLayout.NORTH);entry.add(pane);center.add(entry);card.add(center);
+        entry.add(title,BorderLayout.NORTH);entry.add(pane);
+        if(byArea){
+            var design=panel(new BorderLayout(0,8));
+            var inputs=panel(new GridLayout(1,3,10,0));
+            for(int col=6;col<=7;col++){
+                var field=new JTextField(value(row,col));DeckersSwing.styleField(field);bind(field,row,col);
+                inputs.add(labeled((col==6?"Width":"Length")+" ("+product.dimensionUnit()+")",field));
+            }
+            var orientation=new JComboBox<>(new String[]{"Select orientation","Portrait","Landscape"});
+            if(!value(row,8).isBlank())orientation.setSelectedItem(value(row,8));
+            orientation.addActionListener(e->{model.setValueAt(orientation.getSelectedItem(),row,8);totals();});
+            inputs.add(labeled("Orientation",orientation));
+            design.add(inputs);
+            var preview=label("",14,false);previews.put(row,preview);
+            design.add(preview,BorderLayout.SOUTH);
+            var stack=panel(new BorderLayout(0,10));stack.add(design,BorderLayout.NORTH);stack.add(entry);
+            center.add(stack);
+        }else center.add(entry);
+        card.add(center);
         var subtotal=panel(new BorderLayout());subtotal.setOpaque(true);subtotal.setBackground(background());
         subtotal.setBorder(new EmptyBorder(10,14,10,14));
         subtotal.add(label("Subtotal",15,false));
         var amount=label("",17,true);amounts.put(row,amount);subtotal.add(amount,BorderLayout.EAST);
         card.add(subtotal,BorderLayout.SOUTH);
         return card;
+    }
+
+    private static JPanel labeled(String caption,JComponent field){
+        var group=panel(new BorderLayout(0,6));
+        var title=label(caption,13,false);title.setLabelFor(field);
+        group.add(title,BorderLayout.NORTH);group.add(field);
+        return group;
     }
 
     private void bind(JTextComponent field,int row,int col){
@@ -349,7 +410,7 @@ final class OrderCatalogPicker extends JPanel {
         int tileQty=0;
         for(int i=0;i<choices.size();i++){
             if(counts.containsKey(i)){tile=counts.get(i);tileQty=0;}
-            if(!choices.get(i).item().customItemId().equals(choices.get(active).item().customItemId()))tile=null;
+            if(!Objects.equals(choices.get(i).item().customItemId(),choices.get(active).item().customItemId()))tile=null;
             var amount=amounts.get(i);
             try{
                 int n=Integer.parseInt(value(i,4));
@@ -357,31 +418,43 @@ final class OrderCatalogPicker extends JPanel {
                 pieces+=n;tileQty+=n;
                 var price=value(i,3).isEmpty()&&(pending||n==0)?BigDecimal.ZERO:new BigDecimal(value(i,3));
                 if(price.signum()<0)throw new NumberFormatException();
-                var subtotal=price.multiply(BigDecimal.valueOf(n));sum=sum.add(subtotal);
-                if(amount!=null)amount.setText(pending?"Pending":money(subtotal));
+                var item=choices.get(i).item();
+                boolean byArea="AREA".equals(item.pricingType());
                 if(tile!=null){
                     var fixed=choices.get(i).price();
-                    tile.setText((fixed==null?"Custom price":money(fixed))+(tileQty>0?"  × "+tileQty:" each"));
+                    String rate=fixed==null?"Custom price":byArea?"G$"+fixed.stripTrailingZeros().toPlainString()+" / "+item.areaPriceUnit():money(fixed);
+                    tile.setText(rate+(tileQty>0?"  × "+tileQty:byArea?"":" each"));
                 }
-            }catch(NumberFormatException e){
+                var preview=previews.get(i);
+                if(preview!=null)preview.setText(" ");
+                if(byArea&&n>0){
+                    var design=OrderItemPicker.Design.read(model,i,item);
+                    price=utils.CurrencyFormatter.normalize(design.base(price));
+                    if(preview!=null)preview.setText("Charged area: "+design.charged(item)+(pending?"":"  ·  "+money(price)+" each"));
+                }
+                var subtotal=price.multiply(BigDecimal.valueOf(n));sum=sum.add(subtotal);
+                if(amount!=null)amount.setText(pending?"Pending":money(subtotal));
+            }catch(IllegalArgumentException e){
                 valid=false;if(amount!=null)amount.setText("Check entry");
+                if(previews.containsKey(i))previews.get(i).setText(e instanceof NumberFormatException?"Check quantity and rate.":e.getMessage());
             }
         }
-        total.setText(valid?pieces+(pieces==1?" piece":" pieces")+"    |    "+(pending?"Price pending":money(sum)):"Check quantities and prices");
-        confirm.setEnabled(valid&&pieces>0);
+        total.setText(valid?pieces+(pieces==1?" piece":" pieces")+"    |    "+(pending?"Price pending":money(sum)):"Check item details");
+        confirm.setEnabled(valid&&(editing||pieces>0));
     }
 
     private static final class CardGrid extends JPanel implements Scrollable{
-        CardGrid(){super(null);setOpaque(false);}
+        private final int height;
+        CardGrid(int height){super(null);this.height=height;setOpaque(false);}
         private int columns(){return getWidth()>=920?2:1;}
         @Override public void doLayout(){
             int cols=columns(),width=(getWidth()-16*(cols-1))/cols;
-            for(int i=0;i<getComponentCount();i++)getComponent(i).setBounds((i%cols)*(width+16),i/cols*326,width,310);
+            for(int i=0;i<getComponentCount();i++)getComponent(i).setBounds((i%cols)*(width+16),i/cols*(height+16),width,height);
         }
-        @Override public Dimension getPreferredSize(){return new Dimension(450,326*((getComponentCount()+columns()-1)/columns())-16);}
+        @Override public Dimension getPreferredSize(){return new Dimension(450,(height+16)*((getComponentCount()+columns()-1)/columns())-16);}
         public Dimension getPreferredScrollableViewportSize(){return getPreferredSize();}
         public int getScrollableUnitIncrement(Rectangle r,int direction,int sign){return 24;}
-        public int getScrollableBlockIncrement(Rectangle r,int direction,int sign){return 326;}
+        public int getScrollableBlockIncrement(Rectangle r,int direction,int sign){return height+16;}
         public boolean getScrollableTracksViewportWidth(){return true;}
         public boolean getScrollableTracksViewportHeight(){return false;}
     }

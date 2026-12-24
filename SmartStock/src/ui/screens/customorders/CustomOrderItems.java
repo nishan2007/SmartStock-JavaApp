@@ -70,6 +70,7 @@ public final class CustomOrderItems extends JFrame {
     private final JComboBox<String>productType=new JComboBox<>(new String[]{"INVENTORY","SERVICE","NON_INVENTORY"}),pricingType=new JComboBox<>(new String[]{"VARIABLE","FIXED","AREA"}),areaUnit=new JComboBox<>(new String[]{"SQ_FT","SQ_IN","SQ_YD","SQ_M","SQ_CM"}),dimensionUnit=new JComboBox<>(new String[]{"IN","FT","YD","M","CM"});
     private final JComboBox<String>templateUnit=new JComboBox<>(new String[]{"IN","FT","YD","CM","M"});
     private final JComboBox<String> shirtType=new JComboBox<>(new String[]{"T-shirt","Polo"}),shirtNeckline=new JComboBox<>(new String[]{"Round neck","V-neck"}),shirtFabric=new JComboBox<>(new String[]{"Normal","Dry-fit"});
+    private final PrintTypePicker printTypes = new PrintTypePicker();
     private final JComboBox<Object> serviceCategory=new JComboBox<>(services.CustomItemCategory.values());
     private final JPanel heatingFields = fields();
     private final JTabbedPane heatingTabs = new JTabbedPane();
@@ -191,6 +192,8 @@ public final class CustomOrderItems extends JFrame {
         serviceCategory.setModel(new DefaultComboBoxModel<>(services.CustomItemCategories.choices(state.customCategories())));
         clearItem();
         if (record != null) loadItem(record);
+        printTypes.setEnabled(state.printTypes() != null);
+        if (!printTypes.isEnabled()) printTypes.setToolTipText("Update the store server to edit print types.");
 
         Editor dialog = new Editor(this, record == null ? "Add Item" : "Edit Item – " + record.name());
         itemDialog = dialog;
@@ -255,7 +258,8 @@ public final class CustomOrderItems extends JFrame {
         row(f,r++,"",new JLabel("<html>Variants inherit this Item Type.</html>"));
         row(f,r++,"Brand",classification.brandComponent());
         row(f,r++,"",sellInPos);
-        row(f,r,"Category",serviceCategory);
+        row(f,r++,"Print types",printTypes);
+        row(f,r,"Website group",serviceCategory);
 
         JPanel details = f;
         JPanel shirt = fields();
@@ -307,7 +311,7 @@ public final class CustomOrderItems extends JFrame {
     private List<?> itemDraft() {
         return java.util.Arrays.asList(name.getText(), size.getText(), color.getText(), barcode.getText(),
                 extraBarcodes.getText(), description.getText(), department.getSelectedDepartmentName(),
-                classification.itemTypeName(), classification.brandName(), serviceCategory.getSelectedItem(),
+                classification.itemTypeName(), classification.brandName(), serviceCategory.getSelectedItem(), printTypes.selection(),
                 productType.getSelectedItem(), pricingType.getSelectedItem(), price.getText(), areaUnit.getSelectedItem(),
                 dimensionUnit.getSelectedItem(), maxWidth.getText(), maxLength.getText(), templateWidth.getText(),
                 templateHeight.getText(), templateUnit.getSelectedItem(), templateUsesOrderArea.isSelected(),
@@ -435,15 +439,35 @@ public final class CustomOrderItems extends JFrame {
                 if(state==null)return false;long id=((Number)entry.getValue(0)).longValue();
                 return state.items().stream().filter(item->item.itemId()==id).anyMatch(item->services.CustomCatalogSearch.matchesItem(item,v));
             }
-        });}));name.getDocument().addDocumentListener(listener(()->sku.setText(CustomOrderSkuGenerator.itemSku(name.getText()))));pricingType.addActionListener(e->fieldState());productType.addActionListener(e->fieldState());variants.addActionListener(e->fieldState());serviceCategory.addActionListener(e->{shirtFieldState();heatingFieldState();});shirtType.addActionListener(e->{if(!loadingShirtFields){shirtNeckline.setSelectedIndex(0);shirtFieldState();}});shirtFieldState();}
+        });}));name.getDocument().addDocumentListener(listener(()->{if(itemId==null)sku.setText(CustomOrderSkuGenerator.itemSku(name.getText()));}));pricingType.addActionListener(e->fieldState());productType.addActionListener(e->fieldState());variants.addActionListener(e->fieldState());serviceCategory.addActionListener(e->{shirtFieldState();heatingFieldState();});shirtType.addActionListener(e->{if(!loadingShirtFields){shirtNeckline.setSelectedIndex(0);shirtFieldState();}});shirtFieldState();}
     private void refresh(){CachedUiLoader.load(this,"custom-catalog:admin",LanCustomOrderCatalogAdminService.State.class,SessionDataCache.SCREEN_TTL,loadingState,catalog::load,this::applyCatalogState);}
     private void applyCatalogState(LanCustomOrderCatalogAdminService.State loaded) { state=loaded;render();inventoryPanel.setState(loaded);quickPicksPanel.setState(loaded); }
     private void render(){Long keepItem=selectedId(itemTable,itemModel),keepMaterial=materialId;itemModel.setRowCount(0);for(var x:state.items())if(!x.archived())itemModel.addRow(new Object[]{x.itemId(),x.name(),x.size(),x.color(),x.sku(),x.categoryName(),x.itemType(),x.brand(),x.pricingType(),money(x.fixedPrice()),x.hasVariants()?"Yes":"No",x.quantity(),x.reorderLevel(),x.active(),x.sellInPos()});materialModel.setRowCount(0);for(var x:state.materials())materialModel.addRow(new Object[]{x.materialId(),x.name(),x.active(),x.description(),services.PrintMaterialColors.format(x.availableColors())});placementModel.setRowCount(0);for(var x:state.placements())placementModel.addRow(new Object[]{x.placementId(),x.name(),x.sortOrder(),x.active()});if(keepMaterial!=null)renderPresets(keepMaterial);selectRow(itemTable,itemModel,keepItem);selectRow(materialTable,materialModel,keepMaterial);}
     private void renderPresets(Long id){presetModel.setRowCount(0);if(id==null)return;for(var x:state.presets())if(x.materialId()==id)presetModel.addRow(new Object[]{x.presetId(),x.name(),x.pricingMode(),money(x.price()),x.active(),x.widthIn(),x.heightIn()});}
 
-    private void loadItem(LanCustomOrderCatalogAdminService.Item x){itemId=x.itemId();sellInPos.setSelected(x.sellInPos());serviceCategory.setSelectedItem(services.CustomItemCategories.choice(GSON.toJsonTree(x).getAsJsonObject(),state.customCategories()));loadHeatingPresets(x.heatingPresets(), x.heatingSettings());name.setText(x.name());size.setText(x.size());color.setText(x.color());sku.setText(x.sku());barcode.setText(x.barcode());description.setText(x.description());department.setSelectedDepartment(x.categoryId(),x.categoryName());classification.setValues(x.categoryId(),x.itemType(),x.brand());image.setFallbackPictures(ui.helpers.CustomItemPictures.variants(x));image.setImageUrl(x.imageUrl());image.setAdditionalImageUrls(x.additionalImageUrls());shirtConfig=x.shirtDesignerConfig().deepCopy();loadShirtFields();productType.setSelectedItem(x.productType());pricingType.setSelectedItem(x.pricingType());price.setText(money(x.fixedPrice()));areaUnit.setSelectedItem(x.areaPriceUnit());dimensionUnit.setSelectedItem(x.dimensionUnit());maxWidth.setText(money(x.maxWidth()));maxLength.setText(money(x.maxLength()));templateWidth.setText(money(x.templateWidth()));templateHeight.setText(money(x.templateHeight()));templateUnit.setSelectedItem(x.templateUnit());templateUsesOrderArea.setSelected(x.templateUsesOrderArea());quantity.setText(money(x.quantity()));reorder.setText(money(x.reorderLevel()));variants.setSelected(x.hasVariants());active.setSelected(x.active());extraBarcodes.setText(String.join("\n",x.extraBarcodes()));fieldState();}
+    private void loadItem(LanCustomOrderCatalogAdminService.Item x){
+        printTypes.setSelection(new PrintTypePicker.Selection(new java.util.HashSet<>(state.methods(x.itemId()))));
+        itemId=x.itemId();sellInPos.setSelected(x.sellInPos());serviceCategory.setSelectedItem(services.CustomItemCategories.choice(GSON.toJsonTree(x).getAsJsonObject(),state.customCategories()));loadHeatingPresets(x.heatingPresets(), x.heatingSettings());name.setText(x.name());size.setText(x.size());color.setText(x.color());sku.setText(x.sku());barcode.setText(x.barcode());description.setText(x.description());department.setSelectedDepartment(x.categoryId(),x.categoryName());classification.setValues(x.categoryId(),x.itemType(),x.brand());image.setFallbackPictures(ui.helpers.CustomItemPictures.variants(x));image.setImageUrl(x.imageUrl());image.setAdditionalImageUrls(x.additionalImageUrls());shirtConfig=x.shirtDesignerConfig().deepCopy();loadShirtFields();productType.setSelectedItem(x.productType());pricingType.setSelectedItem(x.pricingType());price.setText(money(x.fixedPrice()));areaUnit.setSelectedItem(x.areaPriceUnit());dimensionUnit.setSelectedItem(x.dimensionUnit());maxWidth.setText(money(x.maxWidth()));maxLength.setText(money(x.maxLength()));templateWidth.setText(money(x.templateWidth()));templateHeight.setText(money(x.templateHeight()));templateUnit.setSelectedItem(x.templateUnit());templateUsesOrderArea.setSelected(x.templateUsesOrderArea());quantity.setText(money(x.quantity()));reorder.setText(money(x.reorderLevel()));variants.setSelected(x.hasVariants());active.setSelected(x.active());extraBarcodes.setText(String.join("\n",x.extraBarcodes()));fieldState();}
     private void saveItem(Editor dialog, Runnable updateActions){
         try{
+            if (itemId != null && printTypes.isEnabled() && dialog.onlyChanged(PrintTypePicker.Selection.class)) {
+                JsonObject change = new JsonObject();
+                change.addProperty("itemId", itemId);
+                change.add("printTypes", GSON.toJsonTree(printTypes.selection().types()));
+                dialog.setBusy(true);
+                UiTaskRunner.submit(dialog, "custom-catalog.print-types",
+                        () -> mutate("SAVE_PRINT_TYPES", "item", change),
+                        saved -> reloadAfterSaved(dialog, () -> {
+                            dialog.setBusy(false);
+                            dialog.markSaved();
+                            updateActions.run();
+                            JOptionPane.showMessageDialog(dialog, "Print types saved.");
+                        }), failure -> {
+                            dialog.setBusy(false);
+                            catalogError(dialog, "Print types were not saved", failure);
+                        });
+                return;
+            }
             Integer categoryId=department.getSelectedDepartmentId();
             if(categoryId==null)throw new IllegalArgumentException("Select a department.");
             Long targetId=itemId;
@@ -460,6 +484,9 @@ public final class CustomOrderItems extends JFrame {
             boolean isActive=active.isSelected(), allowPos=sellInPos.isSelected(),isShirt=(serviceCategory.getSelectedItem()==services.CustomItemCategory.SHIRT),isSublimation=(serviceCategory.getSelectedItem()==services.CustomItemCategory.SUBLIMATION),isBusinessCards=(serviceCategory.getSelectedItem()==services.CustomItemCategory.BUSINESS_CARDS),isLargeFormatPrinting=(serviceCategory.getSelectedItem()==services.CustomItemCategory.LARGE_FORMAT),isLaser=(serviceCategory.getSelectedItem()==services.CustomItemCategory.LASER),orderArea=templateUsesOrderArea.isSelected();
             String customCategoryId=serviceCategory.getSelectedItem() instanceof services.CustomItemCategories.Choice choice?choice.id():"";
             var heating = isSublimation ? readHeatingPresets() : null;
+            var methods = printTypes.selection().types();
+            boolean saveMethods = printTypes.isEnabled() && (targetId == null ||
+                    !methods.equals(new java.util.HashSet<>(state.methods(targetId))));
             JsonObject shirtSetup=currentShirtConfig();String canvasUnit=(String)templateUnit.getSelectedItem();
             String itemType=classification.itemTypeName(),brand=classification.brandName();
             dialog.setBusy(true);
@@ -469,7 +496,10 @@ public final class CustomOrderItems extends JFrame {
                                 itemName, brand, itemType, itemSize, ""),"CUSTOM_ITEM");
                 List<String> extras=ProductImageHelper.uploadAdditionalImages(sourceExtras,new ProductImageHelper.ProductImageNaming(itemName,brand,itemType,itemSize,""),"CUSTOM_ITEM");
                 var request=new LanCustomOrderCatalogAdminService.ItemSave(targetId,itemName,itemSize,itemColor,primaryBarcode,itemDescription,imageUrl,selectedProductType,selectedPricingType,itemPrice,selectedAreaUnit,selectedDimensionUnit,width,length,hasVariants,itemQuantity,reorderLevel,isActive,categoryId,itemType,brand,allowPos,codes,extras,canvasWidth,canvasHeight,canvasUnit,orderArea,isShirt,shirtSetup,isSublimation,isBusinessCards,isLargeFormatPrinting,isLaser,customCategoryId,null,heating);
-                return new ItemMutationResult(mutate("SAVE_ITEM","item",request),imageUrl,extras);
+                var payload = GSON.toJsonTree(request).getAsJsonObject();
+                if (saveMethods) payload.add("printTypes", GSON.toJsonTree(methods));
+                return new ItemMutationResult(mutate(saveMethods ? "SAVE_ITEM_WITH_PRINT_TYPES" : "SAVE_ITEM",
+                        "item",payload),imageUrl,extras);
             }, result -> reloadAfterSaved(dialog, () -> {
                 itemId = result.id();
                 if (!isSublimation) loadHeatingPresets(null, null);
@@ -524,7 +554,9 @@ public final class CustomOrderItems extends JFrame {
         shirtType.setEnabled(shirt);shirtFabric.setEnabled(shirt);shirtNeckline.setEnabled(shirt&&!polo);
     }
 
-    private void clearItem(){serviceCategory.setSelectedItem(services.CustomItemCategory.NONE);loadHeatingPresets(null, null);image.setFallbackPictures(List.of());shirtConfig=new JsonObject();loadShirtFields();itemId=null;name.setText("");size.setText("");color.setText("");sku.setText("");barcode.setText("");description.setText("");extraBarcodes.setText("");department.setSelectedDepartmentByName("Custom");classification.clearSelection();image.setImageUrl("");image.setAdditionalImageUrls(List.of());productType.setSelectedItem("INVENTORY");pricingType.setSelectedItem("VARIABLE");price.setText("");areaUnit.setSelectedIndex(0);dimensionUnit.setSelectedIndex(0);maxWidth.setText("");maxLength.setText("");templateWidth.setText("");templateHeight.setText("");templateUnit.setSelectedItem("IN");templateUsesOrderArea.setSelected(false);quantity.setText("0");reorder.setText("0");variants.setSelected(false);sellInPos.setSelected(false);active.setSelected(true);fieldState();}
+    private void clearItem(){
+        printTypes.setSelection(new PrintTypePicker.Selection(java.util.Set.of()));
+        serviceCategory.setSelectedItem(services.CustomItemCategory.NONE);loadHeatingPresets(null, null);image.setFallbackPictures(List.of());shirtConfig=new JsonObject();loadShirtFields();itemId=null;name.setText("");size.setText("");color.setText("");sku.setText("");barcode.setText("");description.setText("");extraBarcodes.setText("");department.setSelectedDepartmentByName("Custom");classification.clearSelection();image.setImageUrl("");image.setAdditionalImageUrls(List.of());productType.setSelectedItem("INVENTORY");pricingType.setSelectedItem("VARIABLE");price.setText("");areaUnit.setSelectedIndex(0);dimensionUnit.setSelectedIndex(0);maxWidth.setText("");maxLength.setText("");templateWidth.setText("");templateHeight.setText("");templateUnit.setSelectedItem("IN");templateUsesOrderArea.setSelected(false);quantity.setText("0");reorder.setText("0");variants.setSelected(false);sellInPos.setSelected(false);active.setSelected(true);fieldState();}
     private void fieldState(){boolean inventory="INVENTORY".equals(productType.getSelectedItem()),has=variants.isSelected(),area="AREA".equals(pricingType.getSelectedItem()),priced=!"VARIABLE".equals(pricingType.getSelectedItem())&&!has;price.setEnabled(priced);quantity.setEnabled(inventory&&!has);reorder.setEnabled(inventory&&!has);areaUnit.setEnabled(area);dimensionUnit.setEnabled(area);maxWidth.setEnabled(area);maxLength.setEnabled(area);templateUsesOrderArea.setEnabled(area);if(!area)templateUsesOrderArea.setSelected(false);image.setEnabled(true);}
 
     private void deactivateItem(Editor dialog) {

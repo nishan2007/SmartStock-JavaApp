@@ -1,39 +1,51 @@
+import {sharedCatalog,productAt,productLink,productUrl,type BranchCatalog} from './branchStock';
+import {StockLine,TransferEnquiry} from './StockNotice';
 import {CustomerAccount,type CustomerProfile,type Rewards} from './CustomerAccount';
-import {servicePriceLabel} from './servicePrice.mjs';
-import React,{useEffect,useRef,useState} from 'react';
+import {ServiceCatalog} from './ServiceCatalog';
+import React,{useEffect,useRef,useState,useMemo} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Box,ArrowRight,ArrowUpRight,ShoppingBag,Search,UserRound,MapPin,Plus,Minus,X,Check,ChevronRight,Store,Package,ShieldCheck,Clock,LogOut,Menu,Heart} from 'lucide-react';
+import {ArrowRight,ArrowUpRight,ShoppingBag,MapPin,Plus,X,Check,ChevronRight,Store,Package,ShieldCheck,Clock,LogOut,Heart} from 'lucide-react';
 import {loadCart,changeQuantity} from './cart.mjs';
-import {routeFromLocation,projectFromPath,productFromPath,serviceFromPath,topicFromHash,projectFromHash,createProjectFromHash,brandFromHash,brandShopUrl,type Route} from './routes.mjs';
+import {routeFromLocation,projectFromPath,productFromPath,serviceFromPath,topicFromHash,projectFromHash,createProjectFromHash,type Route} from './routes.mjs';
 import {Home,type Campaign} from './Home';
 import {Made,ProjectPage,type Project} from './Made';
 import {ShirtDesigner,type ShirtSubmission} from './ShirtDesigner';
-import {PlaqueGallery,type PlaqueVariant} from './PlaqueDesigner';
-import {ShirtCatalogPreview} from './ShirtCatalogPreview';
-import {shirtStyle,type Shirt,type ShirtEstimate} from './shirtDesign';
+import {ShirtCatalog,embroideryRange} from './ShirtCatalog';
+import type {Shirt,ShirtEstimate} from './shirtDesign';
 import {CustomQuote,type QuoteTemplate} from './CustomQuote';
-import {ProductPage} from './ProductPage';
+import {ProductPage,type Product} from './ProductPage';
 import {isOutOfStock,ProductAvailability,ProductImage} from './ProductImage';
-import {ServiceProductImage} from './ServiceProductImage';
 import {ServiceItemDetail,type CustomServiceItem} from './ServiceItemDetail';
-import {isPlaqueItem} from './serviceItemGallery.mjs';
-import {groupServiceItems,layoutServiceGroups} from './serviceItemGroups.mjs';
-import {ServicesPage,BusinessPage,AboutPage} from './DiscoverPages';
-import {serviceForTopic,availableServices,serviceAvailable} from './services.mjs';
-import {searchCatalog,serviceTopics} from './search.mjs';
+import {ServicesPage,AboutPage,ServiceHeading} from './DiscoverPages';
+import {ServiceOptions} from './ServiceGuide';
+import {PricingContact} from './PricingContact';
+import {guideFor,type ProjectKind} from './serviceGuides';
+import {BusinessPage} from './BusinessPage';
+import {printLinks} from './business';
+import {serviceForTopic,serviceAvailable} from './services.mjs';
+import {StoreHeader} from './StoreHeader';
+import {StoreLink,serviceUrl,PreviewStore,previewUrl} from './StoreLink';
+import {StoreFooter} from './StoreFooter';
+import {Shop} from './CatalogPage';
+import {BagPage,type Quote} from './BagPage';
+import {shopFromHash,shopUrl,departmentFor,catalogueProducts,storeLabel,shopIdentity,type ShopSelection} from './shop.mjs';
+import {customGroups} from './customGroups';
+import {serviceDirectory} from './serviceDirectory.mjs';
+import {shopPhotos} from './shopPhotos';
+import {serviceLabel} from './imagery';
 import {projectsForProduct} from './projectDiscovery.mjs';
 import {publishedVariants,variantLabel} from './productVariants.mjs';
 import {reorderBag} from './reorder.mjs';
 import {DesignApprovals,type DesignProof,type DesignEvent} from './DesignApprovals';
-import {BrandsMenu,brandKey,catalogueBrands} from './BrandsMenu';
 import './styles.css';
+import './storefront.css';
+import './branchStock.css';
+import './serviceGuide.css';
 
-type Product={brand?:string;searchAliases?:string;tags?:string[];id:number;sku?:string;name:string;size:string;color:string;description:string;price:number;regularPrice?:number|null;image:string;category:string;availability:string;canOrder:boolean;featured:boolean;groupId?:string|null;groupName?:string;optionNames?:string[];variantOptions?:Record<string,string>};
 type StoreInfo={id:number;name:string;address:string;timezone:string;capturedAt?:string};
 type Branding={name?:string;mottoLine1?:string;mottoLine2?:string;logo?:string;phoneLine1?:string;phoneLine2?:string;emailLine1?:string;emailLine2?:string;addressLine1?:string;addressLine2?:string};
 type ServiceProduct=CustomServiceItem&{description:string;size:string;color:string};
-type Catalog={customItemCategories?:{id:string;name:string;items:ServiceProduct[]}[];sublimationProducts?:ServiceProduct[];businessCardsProducts?:ServiceProduct[];largeFormatPrintingProducts?:ServiceProduct[];laserProducts?:ServiceProduct[];shirts?:Shirt[];branding?:Branding;campaign?:Campaign;locationId:number;capturedAt:string;servingBackup?:boolean;browseOnly?:boolean;accountsEnabled?:boolean;uploadsEnabled?:boolean;products:Product[];projects?:Project[];unavailableServices?:string[];store:StoreInfo;settings:{currency:string;welcome:string;pickup_hours:number}};
-type Quote={total:number;subtotal:number;discount:number;vat:number;currency:string;capturedAt:string};
+type Catalog=BranchCatalog&{preview?:{storeStock:boolean;sharedCustom:boolean};customItemCategories?:{id:string;name:string;items:ServiceProduct[]}[];sublimationProducts?:ServiceProduct[];businessCardsProducts?:ServiceProduct[];largeFormatPrintingProducts?:ServiceProduct[];laserProducts?:ServiceProduct[];shirts?:Shirt[];branding?:Branding;campaign?:Campaign;locationId:number;capturedAt:string;servingBackup?:boolean;browseOnly?:boolean;accountsEnabled?:boolean;uploadsEnabled?:boolean;products:Product[];projects?:Project[];unavailableServices?:string[];store:StoreInfo;settings:{currency:string;welcome:string;pickup_hours:number}};
 type Order={order_id:string;status:string;total:number;created_at:string;expires_at?:string;receipt_number?:string;location_id:number;quote:{currency:string;lines:{id:number;name:string;quantity:number;price:number}[]}};
 type AccountStore={locationId:number;name:string;currency:string;capturedAt:string;balance?:number;needsAttention?:boolean;beforeReceipt?:number};
 type Receipt={id:number;number:string;date:string;total:number;status:string;method:string;locationId?:number;storeName?:string;currency?:string;capturedAt?:string;subtotal?:number;discount?:number;vat?:number;paid?:number;returned?:number;saleStatus?:string;lines?:{name:string;quantity:number;price:number;discount:number}[]};
@@ -45,102 +57,223 @@ async function api<T>(route:string,body:object={}):Promise<T>{
   let result;try{result=await response.json();}catch{throw new Error('The store is temporarily unavailable. Your bag is saved.');}
   if(!response.ok){if(response.status===401&&csrf&&!route.startsWith('auth/'))window.dispatchEvent(new Event('deckers:expired'));if(route==='checkout'&&result.checkoutClosed===true)localStorage.removeItem('deckers.checkout');throw new Error(result.message||'Please try again.');}return result;
 }
+function linkedStoreId(){
+  const view=Number(new URLSearchParams(location.search).get('viewStore'));
+  const id=projectFromPath(location.pathname)?.storeId||view||productFromPath(location.pathname)?.storeId||
+    Number(new URLSearchParams(location.search).get('storeId'));
+  return Number.isSafeInteger(id)&&id>0?id:0;
+}
 function App(){
-  const initialStoreId=projectFromPath(location.pathname)?.storeId||productFromPath(location.pathname)?.storeId||Number(new URLSearchParams(location.search).get('storeId')||localStorage.getItem('deckers.store')||0);
-  const [route,setRoute]=useState<Route>(()=>routeFromLocation(location.pathname,location.hash)),[catalog,setCatalog]=useState<Catalog|null>(null),[stores,setStores]=useState<StoreInfo[]>([]);
+  const initialStoreId=linkedStoreId()||Number(localStorage.getItem('deckers.store')||0);
+  const [storeId,setStoreId]=useState(initialStoreId),[bag,setBag]=useState<Record<string,number>>(()=>loadCart({getItem:()=>localStorage.getItem('deckers.bag:'+initialStoreId)}));
+  const [route,setRoute]=useState<Route>(()=>routeFromLocation(location.pathname,location.hash)),[snapshot,setCatalog]=useState<Catalog|null>(null),[stores,setStores]=useState<StoreInfo[]>([]);
+  const [showAll,setShowAll]=useState(()=>new URLSearchParams(location.search).get('viewStore')==='all'||
+    !linkedStoreId()&&(!initialStoreId||localStorage.getItem('deckers.view')==='all'));
+  const allStores=showAll&&stores.length>1&&snapshot?.browseOnly===true;
+  const [otherCatalogs,setOtherCatalogs]=useState<{forStore:number;data:Catalog[]}>();
+  useEffect(()=>{
+    if(!snapshot||snapshot.locationId!==storeId||stores.length<2)return;
+    const controller=new AbortController();
+    // Peer catalogues are public reads. No account session or checkout state crosses stores.
+    const load=async(s:StoreInfo)=>{
+      const response=await fetch('/shop/api/v1/catalog',{method:'POST',credentials:'omit',signal:controller.signal,
+        headers:{'Content-Type':'application/json','X-Storefront-Request':'same-origin'},body:JSON.stringify({storeId:s.id,peerOnly:true})});
+      if(!response.ok)return;
+      const result:Catalog=await response.json();
+      if(result?.locationId===s.id&&result.store?.id===s.id&&Array.isArray(result.products))return result;
+    };
+    let alive=true;
+    const timeout=window.setTimeout(()=>controller.abort(),12000);
+    void Promise.all(stores.filter(s=>s.id!==storeId).map(s=>load(s).catch(()=>undefined))).then(peers=>{
+      window.clearTimeout(timeout);
+      if(alive)setOtherCatalogs(previous=>{
+        const data=peers.filter((c):c is Catalog=>!!c);
+        // Keep recently viewed listings during a brief connection failure.
+        // Disable that store's stock claims immediately, including in open dialogs.
+        if(previous?.forStore===storeId)for(const prior of previous.data){
+          if(!data.some(c=>c.locationId===prior.locationId)&&Date.now()-Date.parse(prior.capturedAt)<15*60*1000)
+            data.push({...prior,servingBackup:true});
+        }
+        return {forStore:storeId,data};
+      });
+    });
+    return()=>{alive=false;window.clearTimeout(timeout);controller.abort();};
+  },[storeId,snapshot,stores]);
+  const catalog=useMemo(()=>{
+    if(snapshot?.locationId!==storeId)return null;
+    const name=storeLabel(snapshot.store.name);
+    const current=name===snapshot.store.name?snapshot:{...snapshot,store:{...snapshot.store,name}};
+    return sharedCatalog(current,otherCatalogs?.forStore===storeId?otherCatalogs.data:[],stores,allStores);
+  },[snapshot,storeId,otherCatalogs,stores,allStores]);
+  const checkingBranches=stores.length>1&&otherCatalogs?.forStore!==storeId;
+  const storeName=allStores?'All stores':catalog?.store.name;
   const browseOnly=catalog?.browseOnly===true||catalog===null;
   const accountPage=route==='login'||route==='account';
   const accounts=!!catalog&&(!browseOnly||catalog.accountsEnabled===true);
   const [uploadAfterLogin,setUploadAfterLogin]=useState(()=>new URLSearchParams(location.search).get('upload')==='1');
   useEffect(()=>{document.body.classList.toggle('browse-only',browseOnly);return()=>document.body.classList.remove('browse-only');},[browseOnly]);
   useEffect(()=>{if(catalog&&((browseOnly&&['bag','checkout','confirmation','help'].includes(route))||(!accounts&&['login','account'].includes(route)))){setRoute('home');history.replaceState(null,'','/shop/');}},[browseOnly,accounts,route,catalog]);
-  const [storeId,setStoreId]=useState(initialStoreId),[bag,setBag]=useState<Record<string,number>>(()=>loadCart({getItem:()=>localStorage.getItem('deckers.bag:'+initialStoreId)}));
   const [bagStoreId,setBagStoreId]=useState(storeId);
-  const [selectedTags,setSelectedTags]=useState<string[]>([]);
-  const [selectedBrand,setSelectedBrand]=useState(()=>brandFromHash(location.hash));
-  const [email,setEmail]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState(''),[category,setCategory]=useState('All'),[sort,setSort]=useState('featured');
-  const [selectedShirtId,setSelectedShirtId]=useState<number>();
-  const [serviceDetail,setServiceDetail]=useState<{item:CustomServiceItem;topic:string;variantId?:number}|null>(null);
+  const [selection,setSelection]=useState<ShopSelection>(()=>shopFromHash(location.hash));
+  const storeReturn=useRef<{service?:string;kind?:ProjectKind;filters?:ShopSelection;business?:boolean;product?:{storeId:number;id:number}}>({});
+  const [email,setEmail]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+  const [selectedShirt,setSelectedShirt]=useState<{id:number;variantId?:number}>();
+  const selectedShirtId=selectedShirt?.id;
+  const [selectedDetail,setServiceDetail]=useState<{item:CustomServiceItem;topic:string;variantId?:number}|null>(null);
   useEffect(()=>setServiceDetail(null),[storeId,route]);
   const [quoteResult,setQuoteResult]=useState<{requestId:string;status:string}|null>(null);
   const [selectedServiceProduct,setSelectedServiceProduct]=useState<ServiceProduct|null>(null);
+  const [projectKind,setProjectKind]=useState<ProjectKind>('store');
   const [repeatTemplate,setRepeatTemplate]=useState<QuoteTemplate|null>(null);
   const [activeProjectId,setActiveProjectId]=useState(()=>projectFromPath(location.pathname)?.id||projectFromHash(location.hash));
   const [activeProductId,setActiveProductId]=useState(()=>productFromPath(location.pathname)?.id||0);
   const [loginReturn,setLoginReturn]=useState('');
-  const [detail,setDetail]=useState<Product|null>(null),[quote,setQuote]=useState<Quote|null>(null),[account,setAccount]=useState<Account|null>(null),[confirmed,setConfirmed]=useState<Order|null>(null);
+  const [detailSelection,setDetail]=useState<Product|null>(null),[quote,setQuote]=useState<Quote|null>(null),[account,setAccount]=useState<Account|null>(null),[confirmed,setConfirmed]=useState<Order|null>(null);
   const [savedFavorites,setSavedFavorites]=useState<{id:number}[]>([]);
-  const heading=useRef<HTMLHeadingElement>(null),dialog=useRef<HTMLDialogElement>(null);const products=catalog?.products||[];
-  const startAtForm=useRef(false);
-  const brand=catalog?.branding||{},companyName=brand.name?.trim()||catalog?.store.name||'Your store';
-  const logo=brand.logo?`/shop/image?storeId=${storeId}&kind=logo&v=${encodeURIComponent(brand.logo)}`:'';
+  const heading=useRef<HTMLHeadingElement>(null),dialog=useRef<HTMLDialogElement>(null);
+  const products=useMemo(()=>catalogueProducts(catalog?.products||[]),[catalog?.products]);
+  // A branch can finish checking stock while the quick view is open.
+  const detail=detailSelection&&products.find(p=>p.id===detailSelection.id);
+  const [showRequest,setShowRequest]=useState(false);
+  const brand=catalog?.branding||{};
+  const {companyName,logo}=shopIdentity(catalog?.store,brand,stores);
   const [failedLogo,setFailedLogo]=useState('');
-  const [searchOpen,setSearchOpen]=useState(false),[globalQuery,setGlobalQuery]=useState(''),[departmentsOpen,setDepartmentsOpen]=useState(false),[creativeTopic,setCreativeTopic]=useState(()=>serviceFromPath(location.pathname)||topicFromHash(location.hash)),[mobileOpen,setMobileOpen]=useState(false);
-  const CreateHeading=creativeTopic==='3D Printing'||serviceForTopic(creativeTopic)?'h2':'h1';
-  const [compactNav,setCompactNav]=useState(()=>window.scrollY>96);
-  useEffect(()=>{const update=()=>setCompactNav(window.scrollY>96);window.addEventListener('scroll',update,{passive:true});return()=>window.removeEventListener('scroll',update);},[]);
+  const [creativeTopic,setCreativeTopic]=useState(()=>serviceFromPath(location.pathname)||topicFromHash(location.hash));
   const brandMark=logo&&failedLogo!==logo?<img className="company-logo" src={logo} alt={companyName} onError={()=>setFailedLogo(logo)}/>:<span className="company-name">{companyName}</span>;
   const activeProject=route==='project'?catalog?.projects?.find(p=>p.id===activeProjectId):undefined;
   const createProject=catalog?.projects?.find(p=>p.id===createProjectFromHash(location.hash));
-  const activeProduct=route==='product'?products.find(p=>p.id===activeProductId):undefined;
+  const linkedProduct=productFromPath(location.pathname);
+  const activeProduct=route==='product'?(linkedProduct?productAt(products,storeId,linkedProduct):products.find(p=>p.id===activeProductId)):undefined;
   useEffect(()=>{
     if(activeProject){document.title=`${activeProject.title} | Made at Deckers`;document.querySelector('meta[name="description"]')?.setAttribute('content',activeProject.summary);}
     else if(activeProduct){document.title=`${activeProduct.name} | Deckers`;document.querySelector('meta[name="description"]')?.setAttribute('content',activeProduct.description||`${activeProduct.name} at Deckers.`);}
+    else if(route==='home'||route==='shop'){
+      const title=route==='shop'?departmentFor(selection.department)?.name||selection.brand||selection.category||'Shop all products':'Stationery, School & Office Supplies and Custom Printing';
+      document.title=title+' | '+companyName;
+      document.querySelector('meta[name="description"]')?.setAttribute('content','Shop stationery, arts and crafts, school and office supplies at '+companyName+' in Guyana. Explore T-shirt printing, embroidery, laser engraving and sublimation.');
+    }
     else if(route==='services'||route==='business'||route==='about'){
-      const page={services:['Explore Services | Deckers','Explore custom printing, 3D printing, apparel, signs, gifts, and more at Deckers in Guyana.'],business:['For Your Business | Deckers','Explore business cards, stationery, signs, apparel, and printing projects for your business at Deckers.'],about:['About Deckers | See It. Imagine It. Make It.','Discover products, printing, personalization, and custom production at Deckers in Guyana.']}[route];
+      const page={services:['Custom services | Deckers','Explore T-shirt printing, embroidery, laser engraving, sublimation, 3D printing, business printing and signs at Deckers in Guyana.'],business:['Business & Branding | Deckers','Explore billbooks, business cards, large format printing, staff uniforms and branded customer gifts at Deckers in Guyana.'],about:['About Deckers','Discover stationery, arts and crafts, school and office supplies and custom printing at Deckers in Guyana.']}[route];
       document.title=page[0];document.querySelector('meta[name="description"]')?.setAttribute('content',page[1]);
     }
-    else if(route==='create'&&serviceForTopic(creativeTopic)){const service=serviceForTopic(creativeTopic)!;document.title=`${service.name} in Guyana | ${companyName}`;document.querySelector('meta[name="description"]')?.setAttribute('content',service.description);}
+    else if(route==='create'&&serviceForTopic(creativeTopic)){const service=serviceForTopic(creativeTopic)!;document.title=`${serviceLabel(service.name)} in Guyana | ${companyName}`;document.querySelector('meta[name="description"]')?.setAttribute('content',service.description);}
     else if(route!=='project'){document.title=companyName+(brand.mottoLine1?' — '+brand.mottoLine1:' — Online store');document.querySelector('meta[name="description"]')?.setAttribute('content',[companyName,brand.mottoLine1,brand.mottoLine2].filter(Boolean).join(' · '));}
     let canonical=document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if(activeProject){if(!canonical){canonical=document.createElement('link');canonical.rel='canonical';document.head.append(canonical);}canonical.href=`${location.origin}/shop/projects/${storeId}/${activeProject.id}`;}
-    else if(activeProduct){if(!canonical){canonical=document.createElement('link');canonical.rel='canonical';document.head.append(canonical);}canonical.href=`${location.origin}/shop/products/${storeId}/${activeProduct.id}`;}
+    else if(activeProduct){if(!canonical){canonical=document.createElement('link');canonical.rel='canonical';document.head.append(canonical);}canonical.href=location.origin+productUrl(activeProduct,storeId).split('?')[0];}
     else if(route==='services'||route==='business'||route==='about'){if(!canonical){canonical=document.createElement('link');canonical.rel='canonical';document.head.append(canonical);}canonical.href=`${location.origin}/shop/${route}`;}
     else if(route==='create'&&serviceForTopic(creativeTopic)){if(!canonical){canonical=document.createElement('link');canonical.rel='canonical';document.head.append(canonical);}canonical.href=`${location.origin}/shop/services/${serviceForTopic(creativeTopic)!.slug}`;}
     else if(route!=='project')canonical?.remove();
-  },[activeProject,activeProduct,route,creativeTopic,companyName,brand.mottoLine1,brand.mottoLine2,storeId]);
-  const money=(amount:number,currency=catalog?.settings.currency||'GYD')=>new Intl.NumberFormat('en-GY',{style:'currency',currency,maximumFractionDigits:2}).format(amount);
-  const count=Object.values(bag).reduce((a,b)=>a+b,0),categories=['All',...new Set(products.map(p=>p.category))];
+  },[activeProject,activeProduct,route,creativeTopic,companyName,brand.mottoLine1,brand.mottoLine2,storeId,selection]);
+  const currency=catalog?.settings.currency||'GYD';
+  const priceFormat=useMemo(()=>new Intl.NumberFormat('en-GY',{style:'currency',currency,maximumFractionDigits:2}),[currency]);
+  const money=(amount:number,unit=currency)=>unit===currency?priceFormat.format(amount)
+    :new Intl.NumberFormat('en-GY',{style:'currency',currency:unit,maximumFractionDigits:2}).format(amount);
+  const count=Object.values(bag).reduce((a,b)=>a+b,0);
   const lines=Object.entries(bag).map(([id,quantity])=>({id:Number(id),quantity}));
   const request=<T,>(path:string,body:object={})=>api<T>(path,{storeId,...body});
+  const uploadArtwork=async(requestId:string,files:{file:File;fileId:string}[])=>{
+    for(const {file,fileId} of files){
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      let binary='';
+      for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+      await request('custom-quote-file',{requestId,fileId,filename:file.name,bytesBase64:btoa(binary)});
+    }
+  };
   const submitShirt=async(payload:ShirtSubmission):Promise<{ok:boolean;estimate?:ShirtEstimate}>=>{
     setError('');
     try{
       const {files,...details}=payload;
       const result=await request<{requestId:string;status:string;estimateChanged?:boolean;estimate?:ShirtEstimate}>('custom-quote',details);
       if(result.estimateChanged)return {ok:false,estimate:result.estimate};
-      if(result.status==='AWAITING_ARTWORK')for(const item of files){const bytes=new Uint8Array(await item.file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));await request('custom-quote-file',{requestId:result.requestId,fileId:item.fileId,filename:item.file.name,bytesBase64:btoa(binary)});}
+      if(result.status==='AWAITING_ARTWORK')await uploadArtwork(result.requestId,files);
       const final=await request<{requestId:string;status:string;estimateChanged?:boolean;estimate?:ShirtEstimate}>('shirt-finalize',{requestId:result.requestId,estimateFingerprint:payload.estimateFingerprint});
       if(final.estimateChanged)return {ok:false,estimate:final.estimate};
-      setQuoteResult(final);return {ok:true};
+      setQuoteResult(final);setShowRequest(true);return {ok:true};
     }catch(e){setError(e instanceof Error?e.message:'Could not send your shirt design. Retry to resume.');return {ok:false};}
   };
-  const navigate=(to:Route,productBrand='')=>{if((browseOnly&&['bag','checkout','confirmation','help'].includes(to))||(!accounts&&['login','account'].includes(to)))to='home';setRoute(to);setSelectedBrand(to==='shop'?productBrand:'');setError('');setNotice('');window.scrollTo({top:0,behavior:'instant'});const target=to==='shop'?brandShopUrl(productBrand):['services','business','about'].includes(to)?`/shop/${to}`:`/shop/#${to}`;if(location.pathname+location.hash!==target)history.pushState(null,'',target);};
-  const explore=(topic:string,shirtId?:number)=>{setSelectedShirtId(shirtId);setSelectedServiceProduct(null);setCreativeTopic(topic);setQuoteResult(null);setRepeatTemplate(null);setMobileOpen(false);navigate('create');const service=serviceForTopic(topic);history.replaceState(null,'',service?`/shop/services/${service.slug}`:`/shop/#create/${encodeURIComponent(topic)}`);};
-  const startCampaign=(topic:string)=>{startAtForm.current=true;explore(topic);};
-  const createLike=(project:Project)=>{setCreativeTopic(project.title);setQuoteResult(null);setRepeatTemplate(null);navigate('create');history.replaceState(null,'',`/shop/#create/project/${project.id}`);};
-  const openProject=(id:string)=>{setActiveProjectId(id);navigate('project');history.replaceState(null,'',`/shop/projects/${storeId}/${id}`);};
-  const openProduct=(product:Product)=>{setActiveProductId(product.id);setDetail(null);navigate('product');history.replaceState(null,'',`/shop/products/${storeId}/${product.id}`);};
-  const departmentTrigger=useRef<HTMLButtonElement>(null);
-  const shopDepartment=(department:string)=>{setDepartmentsOpen(false);setCategory(department);setSearch('');setSort('featured');navigate('shop');};
-  const shopBrand=(name:string)=>{
-    setMobileOpen(false);setCategory('All');setSearch('');setSelectedTags([]);setSort('featured');
-    navigate('shop',name);
+  const navigate=(to:Route,filters:ShopSelection={})=>{
+    if((browseOnly&&['bag','checkout','confirmation','help'].includes(to))||(!accounts&&['login','account'].includes(to)))to='home';
+    if(to==='stores'&&route!=='stores'){
+      storeReturn.current=route==='product'&&linkedProduct?{product:linkedProduct}
+        :route==='business'?{business:true}:route==='shop'?{filters:selection}
+        :route==='create'&&serviceForTopic(creativeTopic)?{service:creativeTopic,kind:projectKind}:{};
+    }
+    if(route==='login'&&to!=='login')setLoginReturn('');
+    setRoute(to);
+    if(to==='shop')setSelection(filters);
+    setError('');setNotice('');
+    window.scrollTo({top:0,behavior:'instant'});
+    const target=to==='home'?'/shop/':to==='shop'?shopUrl(filters):['services','business','about'].includes(to)?'/shop/'+to:'/shop/#'+to;
+    if(location.pathname+location.hash!==target)history.pushState(null,'',target);
   };
+  const shop=(filters?:ShopSelection)=>navigate('shop',filters);
+  const updateFilters=(filters:ShopSelection={})=>{
+    setSelection(filters);
+    history.replaceState(null,'',shopUrl(filters));
+  };
+  const explore=(topic:string,shirtId?:number,variantId?:number)=>{
+    setProjectKind('store');
+    setSelectedShirt(shirtId?{id:shirtId,variantId}:undefined);
+    setSelectedServiceProduct(null);setCreativeTopic(topic);setQuoteResult(null);setRepeatTemplate(null);
+    navigate('create');
+    history.replaceState(route==='business'?{from:'business'}:null,'',serviceUrl(topic));
+  };
+  const selectStore=(id:number,combined=false)=>{
+    setShowAll(combined);
+    localStorage.setItem('deckers.view',combined?'all':'store');
+    const {service,filters,business,product}=storeReturn.current;
+    setStoreId(id);
+    if(product){
+      navigate('product');
+      history.replaceState(null,'',productLink(product,combined?'all':id));
+      setActiveProductId(product.id);
+    }else if(business)navigate('business');
+    else if(service){explore(service);setProjectKind(storeReturn.current.kind||'store');}
+    else shop(filters);
+  };
+  const startCampaign=(topic:string)=>{explore(topic);setShowRequest(true);};
+  const createLike=(project:Project)=>{setSelectedServiceProduct(null);setSelectedShirt(undefined);setCreativeTopic(project.title);setQuoteResult(null);setRepeatTemplate(null);navigate('create');history.replaceState(null,'',`/shop/#create/project/${project.id}`);};
+  const openProject=(id:string)=>{setActiveProjectId(id);navigate('project');history.replaceState(null,'',`/shop/projects/${storeId}/${id}`);};
+  const openProduct=(product:Product)=>{setActiveProductId(product.id);setDetail(null);navigate('product');history.replaceState(null,'',productUrl(product,storeId));};
   const run=async(task:()=>Promise<void>)=>{setBusy(true);setError('');try{await task();}catch(e){setError(e instanceof Error?e.message:'Please try again.');}finally{setBusy(false);}};
   useEffect(()=>{let alive=true;api<{stores:StoreInfo[]}>('stores').then(r=>{if(!alive)return;setStores(r.stores);setStoreId(old=>r.stores.some(s=>s.id===old)?old:r.stores[0]?.id||0);}).catch(e=>setError(e.message));return()=>{alive=false;};},[]);
-  useEffect(()=>{const restore=()=>{if(location.hash==='#main')return;setRoute(routeFromLocation(location.pathname,location.hash));const restoredBrand=brandFromHash(location.hash);setSelectedBrand(restoredBrand);if(restoredBrand){setCategory('All');setSearch('');setSelectedTags([]);setSort('featured');}setMobileOpen(false);setActiveProjectId(projectFromPath(location.pathname)?.id||projectFromHash(location.hash));setActiveProductId(productFromPath(location.pathname)?.id||0);setCreativeTopic(serviceFromPath(location.pathname)||topicFromHash(location.hash));setQuoteResult(null);setError('');setNotice('');};window.addEventListener('popstate',restore);window.addEventListener('hashchange',restore);return()=>{window.removeEventListener('popstate',restore);window.removeEventListener('hashchange',restore);};},[]);
-  useEffect(()=>{if(!storeId)return;let alive=true;setCatalog(null);setCategory('All');setQuote(null);setAccount(null);setDetail(null);setBag(loadCart({getItem:()=>localStorage.getItem('deckers.bag:'+storeId)}));setBagStoreId(storeId);localStorage.setItem('deckers.store',String(storeId));
+  useEffect(()=>{const restore=()=>{if(location.hash==='#main')return;setRoute(routeFromLocation(location.pathname,location.hash));if(routeFromLocation(location.pathname,location.hash)==='shop')setSelection(shopFromHash(location.hash));
+    const linked=linkedStoreId();
+    if(linked||new URLSearchParams(location.search).get('viewStore')==='all'){
+      if(linked)setStoreId(linked);
+      setShowAll(new URLSearchParams(location.search).get('viewStore')==='all');
+    }
+    setSelectedServiceProduct(null);setProjectKind('store');setRepeatTemplate(null);setSelectedShirt(undefined);setDetail(null);setServiceDetail(null);
+    setActiveProjectId(projectFromPath(location.pathname)?.id||projectFromHash(location.hash));setActiveProductId(productFromPath(location.pathname)?.id||0);setCreativeTopic(serviceFromPath(location.pathname)||topicFromHash(location.hash));setQuoteResult(null);setError('');setNotice('');};window.addEventListener('popstate',restore);window.addEventListener('hashchange',restore);return()=>{window.removeEventListener('popstate',restore);window.removeEventListener('hashchange',restore);};},[]);
+  useEffect(()=>{if(!storeId)return;let alive=true;setCatalog(null);setSelectedServiceProduct(null);setSelectedShirt(undefined);setQuote(null);setAccount(null);setDetail(null);setBag(loadCart({getItem:()=>localStorage.getItem('deckers.bag:'+storeId)}));setBagStoreId(storeId);localStorage.setItem('deckers.store',String(storeId));
     csrf='';setEmail('');
     request<Catalog>('catalog').then(r=>{if(!alive)return;setCatalog(r);if(!r.browseOnly||r.accountsEnabled)request<{email:string;csrf:string}>('auth/session').then(session=>{if(alive){csrf=session.csrf;setEmail(session.email);}}).catch(()=>{});}).catch(e=>{if(alive)setError(e.message);});
-    const refreshCatalog=()=>{if(document.visibilityState==='visible')request<Catalog>('catalog').then(result=>{if(alive)setCatalog(result);}).catch(()=>{});};
+    const refreshCatalog=()=>{if(document.visibilityState==='visible')request<Catalog>('catalog')
+      .then(result=>{if(alive)setCatalog(result);})
+      .catch(()=>{if(alive)setCatalog(last=>last&&{...last,servingBackup:true});});};
     const catalogTimer=window.setInterval(refreshCatalog,60000);window.addEventListener('focus',refreshCatalog);
     return()=>{alive=false;window.clearInterval(catalogTimer);window.removeEventListener('focus',refreshCatalog);};},[storeId]);
   useEffect(()=>{if(storeId&&bagStoreId===storeId)localStorage.setItem('deckers.bag:'+storeId,JSON.stringify(bag));setQuote(null);},[bag,bagStoreId,storeId]);
   useEffect(()=>{setSavedFavorites([]);if(browseOnly||catalog?.locationId!==storeId||!email||!storeId)return;let alive=true;request<{favorites:{id:number}[]}>('favorite-state').then(r=>{if(alive)setSavedFavorites(r.favorites);}).catch(()=>{});return()=>{alive=false;};},[browseOnly,catalog?.locationId,email,storeId]);
   useEffect(()=>{if(!accounts||catalog?.locationId!==storeId||route!=='account'||!email||!storeId)return;let alive=true;setAccount(null);request<Account>('account').then(r=>{if(alive){setAccount(r);if(r.favorites)setSavedFavorites(r.favorites);}}).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[accounts,catalog?.locationId,route,email,storeId]);
-  useEffect(()=>{heading.current?.focus();},[route,creativeTopic,selectedBrand]);
-  useEffect(()=>{if(route!=='create'||!startAtForm.current)return;startAtForm.current=false;const frame=requestAnimationFrame(()=>{const form=document.querySelector<HTMLElement>('.custom-quote');if(!form)return;form.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});form.querySelector<HTMLElement>('textarea,button')?.focus({preventScroll:true});});return()=>cancelAnimationFrame(frame);},[route,creativeTopic]);
+  useEffect(()=>{
+    const target=heading.current||document.querySelector<HTMLElement>('#main h1');
+    if(target){target.tabIndex=-1;target.focus({preventScroll:true});}
+  },[route,creativeTopic,activeProductId,activeProjectId]);
+  useEffect(()=>{
+    if(!showRequest||route!=='create')return;
+    const frame=requestAnimationFrame(()=>{
+      const form=document.querySelector<HTMLElement>('.custom-quote,.store-enquiry,.shirt-designer,.quote-success');
+      if(form){
+        form.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
+        const focus=form.classList.contains('pricing-contact')?form:form.querySelector<HTMLElement>('textarea,button');
+        focus?.focus({preventScroll:true});
+      }
+      setShowRequest(false);
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[showRequest,route]);
   useEffect(()=>{if(detail){if(!dialog.current?.open)dialog.current?.showModal();}else if(dialog.current?.open)dialog.current.close();},[detail]);
   const change=(id:number,n:number)=>setBag(old=>changeQuantity(old,id,n));
   const add=(p:Product)=>{if(!p.canOrder)return;change(p.id,(bag[p.id]||0)+1);setNotice(`${p.name} added to your bag.`);};
@@ -149,6 +282,10 @@ function App(){
     window.addEventListener('deckers:expired',expired);
     return ()=>window.removeEventListener('deckers:expired',expired);
   },[]);
+  const signInForProject=()=>{
+    setLoginReturn(serviceFromPath(location.pathname)?location.pathname:location.hash);
+    navigate('login');
+  };
   const openAccount=()=>navigate(email?'account':'login');
   const olderReceipts=(store:AccountStore)=>run(async()=>{
     if(!store.beforeReceipt||!account)return;
@@ -184,59 +321,232 @@ function App(){
   });
   const requestAgain=(previous:QuoteRequest)=>run(async()=>{
     const template=await api<QuoteTemplate>('quote-template',{storeId:previous.locationId,requestId:previous.requestId});
-    setStoreId(previous.locationId);setRepeatTemplate(template);setCreativeTopic(template.topic);setQuoteResult(null);
+    setStoreId(previous.locationId);setSelectedServiceProduct(null);setSelectedShirt(undefined);
+    setRepeatTemplate(template);setCreativeTopic(template.topic);setQuoteResult(null);
     navigate('create');history.replaceState(null,'',`/shop/#create/${encodeURIComponent(template.topic)}`);
   });
   const loadProof=async(proof:DesignProof)=>{const data=await api<{bytesBase64:string;filename:string;contentType:string}>('proof-file',{storeId:proof.locationId,proofId:proof.proofId});const binary=atob(data.bytesBase64),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return {url:URL.createObjectURL(new Blob([bytes],{type:data.contentType})),filename:data.filename};};
   const decideProof=(proof:DesignProof,decision:'APPROVE'|'REQUEST_CHANGES',note:string)=>run(async()=>{await api('proof-decision',{storeId:proof.locationId,proofId:proof.proofId,decision,note});setAccount(await request<Account>('account'));setNotice(decision==='APPROVE'?'Design approved. Your store can continue the job.':'Your changes were sent to the store.');});
-  const activeServices=availableServices(catalog?.unavailableServices||[]);
-  const activeServiceNames=activeServices.map(service=>service.name);
-  const globalResults=searchCatalog(globalQuery,products,serviceTopics.filter(topic=>activeServiceNames.includes(topic.name)),catalog?.projects||[]);
-  const selectSearchProduct=(p:Product)=>{setSearchOpen(false);openProduct(p);};
-  const selectSearchService=(name:string)=>{setSearchOpen(false);explore(name);};
-  const brands=catalogueBrands(products);
-  const shopProducts=selectedBrand?products.filter(p=>brandKey(p.brand)===brandKey(selectedBrand)):products;
-  const shopCategories=selectedBrand?['All',...new Set(shopProducts.map(p=>p.category))]:categories;
-  const visible=shopProducts.filter(p=>(category==='All'||p.category===category)&&(!selectedTags.length||selectedTags.some(tag=>(p.tags||[]).includes(tag)))&&search.toLowerCase().trim().split(/\s+/).every(word=>[p.name,p.sku,p.description,p.size,p.color,p.searchAliases,...(p.tags||[])].join(' ').toLowerCase().includes(word))).sort((a,b)=>sort==='price-low'?a.price-b.price:sort==='price-high'?b.price-a.price:Number(b.featured)-Number(a.featured)||a.name.localeCompare(b.name));
-  const highlights=[...products.filter(p=>p.featured),...products.filter(p=>!p.featured)];
-  const [highlightId,setHighlightId]=useState<number|null>(null);
-  const spotlight=highlights.find(p=>p.id===highlightId)||highlights.find(p=>p.featured&&p.image)||highlights.find(p=>p.featured)||highlights.find(p=>p.image)||highlights[0];
-  useEffect(()=>{setHighlightId(null);},[storeId]);
-  const card=(p:Product)=><article className="product-card" key={p.id}><button className="product-open" onClick={()=>openProduct(p)} aria-label={`View ${p.name}`}><div className="product-photo">{p.regularPrice?<span className="tag sale-tag">Sale</span>:p.featured&&<span className="tag">Store pick</span>}<ProductImage product={p} storeId={storeId} showStockWatermark/></div><div className="product-copy"><span className="eyebrow">{p.category}</span><h3>{p.name}</h3><p>{[p.size,p.color].filter(Boolean).join(' · ')||'An everyday essential.'}</p></div></button><div className="product-bottom"><span className="product-price">{p.regularPrice&&<del>{money(p.regularPrice)}</del>}<strong>{money(p.price)}</strong><small><ProductAvailability product={p}/></small></span>{!browseOnly&&<button className="favorite-button" aria-label={`${favoriteIds.has(p.id)?"Remove":"Save"} ${p.name} ${favoriteIds.has(p.id)?"from":"to"} favorites`} aria-pressed={favoriteIds.has(p.id)} disabled={busy} onClick={()=>toggleFavorite(p)}><Heart size={18} fill={favoriteIds.has(p.id)?"currentColor":"none"}/></button>}<button className="quick-view" onClick={()=>setDetail(p)}>Quick view</button>{!browseOnly&&<button className="add" disabled={!p.canOrder} onClick={()=>add(p)} aria-label={`Add ${p.name} to bag`}><Plus size={19}/></button>}</div></article>;
-  const serviceProductGroups=[
-    {topic:'Sublimation',title:'Sublimation products',items:catalog?.sublimationProducts||[]},
-    {topic:'Business Cards',title:'Business Cards',items:catalog?.businessCardsProducts||[]},
-    {topic:'Large Format Printing',title:'Large Format Printing',items:catalog?.largeFormatPrintingProducts||[]},
-    {topic:'Laser Engraving',title:'Laser',items:catalog?.laserProducts||[]},
-    ...(catalog?.customItemCategories||[]).map(category=>({topic:category.name,title:category.name,items:category.items}))
-  ];
-  const serviceProductSections=(topic?:string)=>serviceProductGroups.filter(group=>group.items.length&&(!topic||group.topic===topic)).map(group=><section key={group.topic} className="shirt-catalog" aria-label={group.title}><h2>{group.title}</h2><div className="service-type-sections">{layoutServiceGroups(groupServiceItems<ServiceProduct>(group.items)).map(type=><section key={type.key} style={{gridColumn:`span ${type.span}`}} data-shared-row={type.span<12} data-columns={type.items.length} className="service-item-type" aria-label={`${group.title}: ${type.name}`}><h3 className="service-item-type-heading">{type.name}</h3><div className="product-grid">{type.items.filter(item=>!isPlaqueItem(item)||!item.variants?.length).map(item=><article key={item.id} className="product-card"><button className="service-card-open" aria-label={`View ${item.name}`} aria-description={item.outOfStock?'Out of stock':undefined} onClick={()=>setServiceDetail({item,topic:group.topic})}><ServiceProductImage item={item} storeId={storeId}/><h4>{item.name}</h4></button><div className="service-product-copy"><p>{[item.size,item.color].filter(Boolean).join(' · ')}</p><p>{item.description}</p><p className="service-product-price"><strong>{servicePriceLabel(item)}</strong></p><button className="campaign-primary" onClick={()=>setServiceDetail({item,topic:group.topic})}>View item</button></div></article>)}</div>{type.items.filter(item=>isPlaqueItem(item)&&item.variants?.length).map(item=><PlaqueGallery key={item.id} item={item} storeId={storeId} onOpen={variantId=>setServiceDetail({item,topic:group.topic,variantId})}/>)}</section>)}</div></section>);
-  return <>
-    {serviceDetail&&<ServiceItemDetail key={`${storeId}:${serviceDetail.item.id}:${serviceDetail.variantId||''}`} item={serviceDetail.item} storeId={storeId} initialVariantId={serviceDetail.variantId} related={serviceProductGroups.flatMap(group=>group.items)} onClose={()=>setServiceDetail(null)} onRelated={(item,variantId)=>setServiceDetail({item,variantId,topic:serviceProductGroups.find(group=>group.items.some(candidate=>candidate.id===item.id))?.topic||serviceDetail.topic})} onRequest={()=>{const selection=serviceDetail;setServiceDetail(null);explore(selection.topic);setSelectedServiceProduct({...selection.item,description:selection.item.description||'',size:selection.item.size||'',color:selection.item.color||''});}}/>}
-    <a className="skip" href="#main">Skip to content</a>
-    {!accountPage&&<div className="announcement">{browseOnly?'Explore Deckers online. Visit or contact a store to place an order.':<>Shop online. Collect in store. <button onClick={()=>navigate('help')}>How pickup works <ArrowRight size={13}/></button></>}</div>}
-    <header className={compactNav?'compact-nav':undefined}><div className="nav-wrap"><a className="wordmark" href="/shop/" onClick={e=>{e.preventDefault();navigate('home');}}>{brandMark}</a><div className="department-menu" onMouseEnter={()=>setDepartmentsOpen(true)} onMouseLeave={()=>setDepartmentsOpen(false)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setDepartmentsOpen(false);}} onKeyDown={e=>{if(e.key==='Escape'){setDepartmentsOpen(false);departmentTrigger.current?.focus();}}}>
-      <button ref={departmentTrigger} className="department-trigger" aria-expanded={departmentsOpen} aria-controls="department-list" onClick={()=>setDepartmentsOpen(open=>!open)}>Departments <ChevronRight size={14}/></button>
-      {departmentsOpen&&<div id="department-list" className="department-list"><p>Shop by department</p><button onClick={()=>shopDepartment('All')}>All departments</button>{categories.filter(c=>c!=='All').sort((a,b)=>a.localeCompare(b)).map(c=><button key={c} aria-pressed={category===c} onClick={()=>shopDepartment(c)}>{c}<ArrowRight size={14}/></button>)}{!catalog&&<span>Loading departments…</span>}</div>}
-    </div><nav aria-label="Main"><button className={route==='shop'?'active':''} onClick={()=>shopDepartment('All')}>Shop</button><BrandsMenu brands={brands} selected={selectedBrand} loading={!catalog&&!error} onSelect={shopBrand}/><button onClick={()=>navigate('services')}>Services</button>{activeServiceNames.includes('3D Printing')&&<button onClick={()=>explore('3D Printing')}>3D Printing</button>}{activeServiceNames.includes('Custom Printing')&&<button onClick={()=>explore('Custom Printing')}>Custom Printing</button>}<button onClick={()=>navigate('made')}>Made at Deckers</button><button onClick={()=>navigate('business')}>Business</button><button onClick={()=>navigate('about')}>About</button></nav><div className="nav-actions"><button className="nav-quote" onClick={()=>explore('Custom Project')}>{browseOnly?'Explore Custom Work':'Get a Quote'}</button><button aria-label="Search products" onClick={()=>{setGlobalQuery('');setSearchOpen(true);}}><Search size={21}/></button>{accounts&&<button aria-label="Your account" title={email?'My account':'Sign in'} onClick={openAccount}><UserRound size={21}/></button>}{!browseOnly&&<><button className="bag-icon" aria-label={`Shopping bag, ${count} items`} onClick={()=>navigate('bag')}><ShoppingBag size={21}/>{count>0&&<span>{count}</span>}</button></>}<button className="mobile-menu" aria-label="Open menu" aria-expanded={mobileOpen} onClick={()=>setMobileOpen(x=>!x)}><Menu size={21}/></button></div></div>{mobileOpen&&<nav className="mobile-nav" aria-label="Mobile"><button className="mobile-quote" onClick={()=>{setMobileOpen(false);explore('Custom Project');}}>{browseOnly?'Explore Custom Work':'Get a Quote'} <ArrowRight size={16}/></button><button onClick={()=>{setMobileOpen(false);shopDepartment('All');}}>Shop <ArrowRight size={16}/></button><BrandsMenu brands={brands} selected={selectedBrand} loading={!catalog&&!error} onSelect={shopBrand} mobile/>{['Services','3D Printing','Custom Printing','Made at Deckers','Business','About'].filter(x=>serviceAvailable(x,catalog?.unavailableServices||[])).map(x=><button key={x} onClick={()=>{setMobileOpen(false);x==='Services'?navigate('services'):x==='Made at Deckers'?navigate('made'):x==='Business'?navigate('business'):x==='About'?navigate('about'):explore(x);}}>{x}<ArrowRight size={16}/></button>)}{accounts&&<button onClick={()=>{setMobileOpen(false);openAccount();}}>{email?'My account':'Sign in'} <UserRound size={16}/></button>}<button onClick={()=>{setMobileOpen(false);navigate('stores');}}>Locations <ArrowRight size={16}/></button></nav>}</header>
-    {searchOpen&&<div className="global-search-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSearchOpen(false);}}><section className="global-search" role="dialog" aria-modal="true" aria-label="Search Deckers" onKeyDown={e=>{if(e.key==='Escape')setSearchOpen(false);}}><div className="global-search-top"><Search size={22}/><input autoFocus value={globalQuery} onChange={e=>setGlobalQuery(e.target.value)} placeholder="Search products, services, ideas…" aria-label="Search Deckers"/><button aria-label="Close search" onClick={()=>setSearchOpen(false)}><X size={21}/></button></div>{globalQuery.trim()?<div className="global-search-results"><h2>Products</h2>{globalResults.products.length?globalResults.products.map(p=><button key={p.id} onClick={()=>selectSearchProduct(p)}><span>{p.name}<small>{p.category} · {money(p.price)}</small></span><ArrowUpRight size={17}/></button>):<p>No matching products at this store.</p>}<h2>Projects</h2>{globalResults.projects.length?globalResults.projects.map(p=><button key={p.id} onClick={()=>{setSearchOpen(false);openProject(p.id);}}><span>{p.title}<small>Made at Deckers · {p.category}</small></span><ArrowUpRight size={17}/></button>):<p>No matching projects at this store.</p>}<h2>Services</h2>{globalResults.services.length?globalResults.services.map(service=><button key={service.name} onClick={()=>selectSearchService(service.name)}><span>{service.name}</span><ArrowUpRight size={17}/></button>):<p>No matching services.</p>}{globalResults.categories.length>0&&<><h2>Categories</h2>{globalResults.categories.map(name=><button key={name} onClick={()=>{setSearchOpen(false);shopDepartment(name);}}><span>{name}</span><ArrowUpRight size={17}/></button>)}</>}</div>:<div className="global-search-results"><p>Try “business cards”, “3D printing”, or a product SKU.</p></div>}</section></div>}
-    {!accountPage&&<div className="store-strip"><button onClick={()=>navigate('stores')}><MapPin size={15}/><span>Browsing <strong>{catalog?.store.name||'your store'}</strong></span><ChevronRight size={14}/></button><span>{browseOnly?accounts?email?'Signed in to your Deckers account.':'Sign in to view purchases and rewards.':'Online ordering and account access are coming soon.':'Order online. Pay when you collect.'}</span></div>}
-    {!accountPage&&catalog&&<aside className={`catalog-freshness${catalog.servingBackup?' backup':''}`} aria-label="Store information freshness"><span><Clock size={14}/><span>Store information last synced <time dateTime={catalog.capturedAt}>{new Date(catalog.capturedAt).toLocaleString()}</time>.{catalog.servingBackup&&(browseOnly?' Your store is temporarily offline; confirm prices and availability with the team.':' Your pickup store is temporarily offline. Orders use its last synced prices and stock; our team will contact you if anything is unavailable.')}</span></span><button disabled={busy} onClick={()=>run(async()=>{setCatalog(await request<Catalog>('catalog'));setQuote(null);setNotice('Store information refreshed. Review your bag again before confirming.');})}>Refresh</button></aside>}
+  const {groups:serviceProductGroups,topics:activeServiceNames,directory}=useMemo(()=>serviceDirectory(catalog),[catalog]);
+  const detailItem=selectedDetail&&serviceProductGroups.find(g=>g.topic===selectedDetail.topic)
+    ?.items.find(i=>i.id===selectedDetail.item.id);
+  const serviceDetail=selectedDetail&&detailItem?{...selectedDetail,item:detailItem}:null;
+  const collections=useMemo(()=>customGroups(serviceProductGroups),[serviceProductGroups]);
+  const collection=collections.find(group=>location.hash==='#custom/'+group.id);
+  const printing=useMemo(()=>printLinks(activeServiceNames,serviceProductGroups),[activeServiceNames,serviceProductGroups]);
+  const serviceEnabled=serviceAvailable(creativeTopic,catalog?.unavailableServices||[])&&
+    !(createProject?.serviceSlug&&catalog?.unavailableServices?.includes(createProject.serviceSlug));
+  const preview=browseOnly&&location.hostname==='127.0.0.1'?catalog?.preview:undefined;
+  useEffect(()=>{
+    if(!preview)return;
+    const current=location.pathname+location.search+location.hash;
+    const pinned=previewUrl(current,allStores?'all':storeId);
+    if(pinned!==current)history.replaceState(history.state,'',pinned);
+  },[preview,storeId,route,selection,creativeTopic,selectedShirtId,allStores]);
+  const sharedCustom=preview?.sharedCustom&&stores.length<2;
+  const previewTime=preview&&catalog?new Date(catalog.capturedAt).toLocaleString('en-GB',{
+    timeZone:'America/Guyana',day:'numeric',month:'short',hour:'numeric',minute:'2-digit',hour12:true
+  }):'';
+  const previewLabel=preview&&catalog?`${storeName} preview · ${preview.storeStock?'Stock synced ':'Browse only · '}${previewTime}`:undefined;
+  const photos=useMemo(()=>shopPhotos(storeId,products,serviceProductGroups,
+    activeServiceNames.includes('Custom T-Shirts')?catalog?.shirts||[]:[]),
+    [storeId,products,serviceProductGroups,activeServiceNames,catalog?.shirts]);
+  const discovery={
+    customGroups:collections,onGroup:(id:string)=>{
+      navigate('custom');
+      history.replaceState(route==='services'?{from:'services'}:null,'','/shop/#custom/'+id);
+    },
+    onService:explore,onProject:openProject,onMade:()=>navigate('made'),onShop:shop,onStores:()=>navigate('stores'),
+    onServices:()=>navigate('services'),storeId,projects:catalog?.projects||[],groups:directory,browseOnly,sharedCustom,photos
+  };
+  const card=(p:Product)=><article className="product-card shop-product" key={p.id}>
+    <div className="product-media">
+      <StoreLink className="product-open" href={productUrl(p,storeId)} follow={()=>openProduct(p)} aria-label={`View ${p.name}`}>
+        <div className="product-photo">{p.regularPrice?<span className="tag sale-tag">Sale</span>:p.featured&&<span className="tag">Store pick</span>}
+          <ProductImage product={p} storeId={storeId} showStockWatermark/>
+        </div>
+      </StoreLink>
+      {!browseOnly&&!p.source&&<button className="favorite-button" aria-label={`${favoriteIds.has(p.id)?"Remove":"Save"} ${p.name} ${favoriteIds.has(p.id)?"from":"to"} favorites`}
+        aria-pressed={favoriteIds.has(p.id)} disabled={busy} onClick={()=>toggleFavorite(p)}><Heart size={18} fill={favoriteIds.has(p.id)?"currentColor":"none"}/></button>}
+    </div>
+    <StoreLink className="product-copy" href={productUrl(p,storeId)} follow={()=>openProduct(p)}>
+      <span>{p.brand||p.category}</span><h3>{p.name}</h3>
+      <p>{[p.size,p.color].filter(Boolean).join(' · ')}</p>
+    </StoreLink>
+    <div className="product-bottom">
+      <span className="product-price">{!!p.regularPrice&&<del>{money(p.regularPrice)}</del>}<strong>{money(p.price)}</strong>{!p.stock&&<small><ProductAvailability product={p}/></small>}</span>
+      <button className="quick-view" onClick={()=>setDetail(p)}>Quick view</button>
+      {!browseOnly&&!p.source&&<button className="add" disabled={!p.canOrder} onClick={()=>add(p)} aria-label={`Add ${p.name} to bag`}><Plus size={19}/></button>}
+    </div>
+    <StockLine stock={p.stock}/>
+  </article>;
+  const serviceGroup=serviceProductGroups.find(group=>group.topic===creativeTopic);
+  const shirtSelection=creativeTopic==='Custom T-Shirts'&&catalog?.shirts?.length?catalog.shirts:null;
+  const guide=route==='create'&&serviceEnabled&&!repeatTemplate&&!createProject&&!quoteResult?guideFor(creativeTopic):undefined;
+  const option=guide?.options.find(choice=>choice.kind===projectKind);
+  const embroideryShirts=creativeTopic==='Embroidery'&&option?.kind==='store'&&activeServiceNames.includes('Custom T-Shirts')
+    ?embroideryRange(catalog?.shirts||[]):undefined;
+  const showItems=!option||(creativeTopic==='Embroidery'?option.kind==='other':option.kind==='store');
+  const pricing=option&&catalog&&<PricingContact key={[storeId,creativeTopic,option.kind].join(':')}
+    topic={creativeTopic} option={option} item={selectedServiceProduct} catalog={catalog} allStores={allStores}
+    peers={otherCatalogs?.forStore===storeId?otherCatalogs.data:[]} onClear={()=>setSelectedServiceProduct(null)} onStores={discovery.onStores}/>;
+  const contact=[...new Set([catalog?.store.address,brand.addressLine1,brand.addressLine2,brand.phoneLine1,brand.phoneLine2,
+    brand.emailLine1,brand.emailLine2].filter(Boolean))];
+  const freshness=!accountPage&&catalog&&<aside className={catalog.servingBackup?'sync-status backup':'sync-status'} aria-label="Store information freshness">
+    <Clock size={14}/><span>{preview?'Preview snapshot':'Last synced'} <time dateTime={catalog.capturedAt}>{preview?previewTime+' (Guyana)':new Date(catalog.capturedAt).toLocaleString()}</time>.
+      {catalog.servingBackup&&(browseOnly?' Your store is temporarily offline. Confirm prices and availability with the team.':' Your pickup store is temporarily offline. Orders use its last synced prices and stock. We’ll contact you if anything is unavailable.')}
+    </span>
+    {!preview&&<button disabled={busy} onClick={()=>run(async()=>{
+      setCatalog(await request<Catalog>('catalog'));setQuote(null);
+      setNotice(browseOnly?'Store information refreshed.':'Store information refreshed. Review your bag again before confirming.');
+    })}>Refresh</button>}
+  </aside>;
+  return <PreviewStore.Provider value={allStores?'all':preview?storeId:undefined}>
+    {serviceDetail&&<ServiceItemDetail key={`${storeId}:${serviceDetail.item.id}:${serviceDetail.variantId||''}`}
+      item={serviceDetail.item} storeId={storeId} initialVariantId={serviceDetail.variantId}
+      related={serviceProductGroups.flatMap(group=>group.items)} sharedAt={sharedCustom?catalog?.store.name:undefined}
+      onClose={()=>setServiceDetail(null)}
+      onRelated={(item,variantId)=>setServiceDetail({item,variantId,
+        topic:serviceProductGroups.find(group=>group.items.some(candidate=>candidate.id===item.id))?.topic||serviceDetail.topic})}
+      onRequest={variant=>{
+        const {item,topic}=serviceDetail;
+        setServiceDetail(null);
+        if(route!=='create'||creativeTopic!==topic)explore(topic);
+        setProjectKind(topic==='Embroidery'?'other':'store');
+        setQuoteResult(null);setRepeatTemplate(null);
+        const name=guideFor(topic)&&variant?.name&&!variant.name.toLowerCase().includes(item.name.toLowerCase())
+          ?item.name+' · '+variant.name:variant?.name||item.name;
+        setSelectedServiceProduct({...item,id:variant?.id??item.id,name,
+          description:item.description||'',size:variant?.size||item.size||'',color:variant?.color||item.color||''});
+        setShowRequest(true);
+      }}/>}
+
+    <a className="skip" href="#main" onClick={event=>{
+      event.preventDefault();
+      const main=document.getElementById('main');
+      main?.focus({preventScroll:true});
+      main?.scrollIntoView({block:'start'});
+    }}>Skip to content</a>
+    <StoreHeader previewLabel={previewLabel} route={route} brandMark={brandMark} store={storeName||'Select a store'} selection={selection}
+      loading={!catalog&&!error} browseOnly={browseOnly} accounts={accounts} signedIn={!!email} count={count}
+      products={products} topics={activeServiceNames} projects={catalog?.projects||[]} shop={shop} explore={explore} onServices={discovery.onServices}
+      groups={serviceProductGroups} shirts={activeServiceNames.includes('Custom T-Shirts')?catalog?.shirts||[]:[]}
+      onCustomItem={hit=>'shirt' in hit?explore(hit.topic,hit.shirt.id,hit.variantId):setServiceDetail(hit)}
+      onProduct={openProduct} onProject={openProject} money={money} navigate={navigate} openAccount={openAccount}/>
+    {catalog?.servingBackup&&freshness}
     <main id="main" tabIndex={-1}>
-      {!accountPage&&browseOnly&&<div className="message" role="status">Browse our products, services, and projects. For purchases and project requests, please contact your Deckers store.</div>}
+      {preview&&catalog&&(preview.storeStock||sharedCustom)&&<aside className="store-preview-note">
+        {preview.storeStock&&sharedCustom?'Shared prices and custom designs.':sharedCustom?'Shared custom designs.':'Catalogue prices shown.'}
+        {' '}Confirm availability with {catalog.store.name}.
+      </aside>}
       {error&&<div className="message error" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}><X size={16}/></button></div>}
       {notice&&<div className="message" role="status"><Check size={16}/>{notice}<button aria-label="Dismiss notification" onClick={()=>setNotice('')}><X size={16}/></button></div>}
-      {route==='home'&&<Home browseOnly={browseOnly} campaign={catalog?.campaign} availableServiceNames={activeServiceNames} onShop={()=>navigate('shop')} onExplore={topic=>topic==='For your business'?navigate('business'):explore(topic)} onStart={startCampaign} onMade={()=>navigate('made')} onStores={()=>navigate('stores')} onProject={openProject} onCreate={createLike} storeId={storeId} projects={catalog?.projects||[]} hasProducts={products.length>0} products={<div className="product-grid">{[...products].sort((a,b)=>Number(b.featured)-Number(a.featured)).slice(0,4).map(card)}</div>}/>}
-      {route==='services'&&<ServicesPage groups={[{topic:'Custom T-Shirts',title:'Shirts',count:catalog?.shirts?.length||0},...serviceProductGroups.map(group=>({topic:group.topic,title:group.topic==='Laser Engraving'?'Laser':group.topic,count:group.items.length}))].filter(group=>group.count>0&&serviceAvailable(group.topic,catalog?.unavailableServices||[]))} onService={explore} onProject={openProject} onQuote={()=>explore('Custom Project')} onMade={()=>navigate('made')} onShop={()=>navigate('shop')} onStores={()=>navigate('stores')} storeId={storeId} projects={catalog?.projects||[]}/>}
-      {route==='business'&&<BusinessPage available={activeServices} onService={explore} onProject={openProject} onQuote={()=>explore('Business Project')} onMade={()=>navigate('made')} onShop={()=>navigate('shop')} onStores={()=>navigate('stores')} storeId={storeId} projects={catalog?.projects||[]}/>}
-      {route==='about'&&<AboutPage available={activeServices} onService={explore} onProject={openProject} onQuote={()=>explore('Custom Project')} onMade={()=>navigate('made')} onShop={()=>navigate('shop')} onStores={()=>navigate('stores')} storeId={storeId} projects={catalog?.projects||[]}/>}
-      {route==='made'&&<Made browseOnly={browseOnly} projects={catalog?.projects||[]} storeId={storeId} onProject={openProject} onCreate={createLike} onCustom={()=>explore('Custom Project')} money={money}/>}
+      {route==='home'&&<Home key={storeId} {...discovery} campaign={catalog?.campaign} availableServiceNames={activeServiceNames}
+        onExplore={explore} onStart={startCampaign} onCreate={createLike} hasProducts={products.length>0}
+        storeName={storeName} products={<div className="product-grid">{photos.picks.map(card)}</div>}/>}
+      {route==='custom'&&catalog&&<section className="create-page site-width">
+        {history.state?.from==='services'
+          ?<StoreLink href="/shop/services" className="home-inline" follow={discovery.onServices}>← Back to custom services</StoreLink>
+          :<StoreLink href="/shop/" className="home-inline" follow={()=>navigate('home')}>← Back to shop</StoreLink>}
+        <h1>{collection?.label||'Custom items'}</h1>
+        {checkingBranches&&!collection?<p role="status">Checking both stores…</p>:collection?<ServiceCatalog key={storeId+':'+collection.id} title={collection.label} items={collection.items}
+          storeId={storeId} shared={sharedCustom}
+          onOpen={(item,variantId)=>setServiceDetail({item,variantId,topic:collection.topics.get(item)!})}/>
+          :<p>No items in this group at this store. <StoreLink href="/shop/services" follow={discovery.onServices}>Explore all services</StoreLink></p>}
+      </section>}
+      {route==='services'&&<ServicesPage {...discovery}/>}
+      {route==='business'&&<BusinessPage key={storeId} {...discovery} items={serviceProductGroups} print={printing}
+        products={products} card={card} shirts={catalog?.shirts||[]} currency={catalog?.settings.currency}
+        onItem={setServiceDetail} onShirt={(id,variantId)=>explore('Custom T-Shirts',id,variantId)}/>}
+      {route==='about'&&<AboutPage {...discovery}/>}
+      {route==='made'&&<Made key={storeId} photos={photos} groups={serviceProductGroups} onItem={setServiceDetail} onShirt={id=>explore('Custom T-Shirts',id)}
+        onServices={discovery.onServices} browseOnly={browseOnly} projects={catalog?.projects||[]} storeId={storeId}
+        onProject={openProject} onCreate={createLike} onCustom={()=>browseOnly?navigate('services'):explore('Custom Project')} money={money}/>}
       {route==='project'&&<ProjectPage browseOnly={browseOnly} project={activeProject} projects={catalog?.projects||[]} products={products} storeId={storeId} onBack={()=>navigate('made')} onProject={openProject} onProduct={id=>{const product=products.find(item=>item.id===id);if(product)openProduct(product);}} onCreate={createLike} money={money}/>}
-      {route==='product'&&activeProduct&&<ProductPage browseOnly={browseOnly} product={activeProduct} products={products} projects={catalog?.projects||[]} storeId={storeId} storeName={catalog?.store.name||'your store'} money={money} onBack={()=>navigate('shop')} onProduct={openProduct} onProject={openProject} onAdd={add}/>}
-      {route==='product'&&catalog&&!activeProduct&&<section className="section"><h1>Product unavailable.</h1><p>This item is not published at the selected store.</p><button className="home-inline" onClick={()=>navigate('shop')}>Explore current products <ArrowRight size={17}/></button></section>}
-      {route==='create'&&<section className="create-page">{serviceProductSections(creativeTopic)}<button className="home-inline" onClick={()=>navigate('home')}>← Back to home</button><p className="home-overline">Explore at Deckers</p><CreateHeading ref={heading} tabIndex={-1}>{catalog?.projects?.find(p=>p.id===createProjectFromHash(location.hash))?.title||creativeTopic}<span className="period">.</span></CreateHeading><p className="create-lede">Bring us your idea. We’ll review the details and follow up with the right next steps.</p>{quoteResult&&!browseOnly?<div className="quote-success" role="status"><h2>Request received.</h2><p>Your request {quoteResult.requestId.slice(0,8).toUpperCase()} is with {catalog?.store.name}. Track its status in your account.</p><button className="campaign-primary" onClick={openAccount}>View your account <ArrowRight size={18}/></button></div>:(!serviceAvailable(creativeTopic,catalog?.unavailableServices||[])||(createProject?.serviceSlug&&catalog?.unavailableServices?.includes(createProject.serviceSlug)))?<div className="quote-sign-in" role="status"><h2>Unavailable at this store.</h2><p>Choose another Deckers location to request this service, or ask your store team for help.</p><button className="campaign-primary" onClick={()=>navigate('stores')}>Choose a store <ArrowRight size={18}/></button></div> :browseOnly&&creativeTopic==='Custom T-Shirts'&&!!catalog?.shirts?.length&&!selectedShirtId?<section className="shirt-catalog"><h2>Available shirts</h2><p>Explore our shirts, then contact your store to discuss your design, sizes, and printing.</p><div className="product-grid">{catalog.shirts.map(shirt=><article key={shirt.id} className="product-card"><button className="product-open" aria-label={`Customize ${shirt.name}`} aria-description={shirt.outOfStock?'Out of stock':undefined} onClick={()=>{explore('Custom T-Shirts',shirt.id);}}><ShirtCatalogPreview shirt={shirt}/></button><h3>{shirt.name}</h3><p>{shirtStyle(shirt)} · {shirt.config.fabric==='DRY_FIT'?'Dry-fit':'Normal fabric'}</p><p>{shirt.description}</p><p>Sizes: {Array.from(new Set(shirt.variants.map(variant=>variant.size).filter(Boolean))).join(', ')||'Ask your store'}</p></article>)}</div><button className="campaign-primary" onClick={()=>navigate('stores')}>Contact your store <ArrowRight size={18}/></button></section>:browseOnly&&!(creativeTopic==='Custom T-Shirts'&&!!catalog?.shirts?.length)?<div className="quote-sign-in" role="status"><h2>Let's make it together.</h2><p>Online requests are coming soon. Contact your Deckers store to discuss your idea.</p><button className="campaign-primary" onClick={()=>navigate('stores')}>Find your store <ArrowRight size={18}/></button></div>:(creativeTopic==='Custom T-Shirts')&&(catalog?.shirts?.length||0)>0?<><button className="home-inline" onClick={()=>explore('Custom T-Shirts')}>← Choose another shirt</button><ShirtDesigner browseOnly={browseOnly} shirts={catalog!.shirts!} initialItem={selectedShirtId} storeId={storeId} currency={catalog?.settings.currency||'GYD'} authenticated={!!email} onLogin={()=>{setLoginReturn(serviceFromPath(location.pathname)?location.pathname:location.hash);navigate('login');}} onEstimate={design=>request<ShirtEstimate>('shirt-estimate',{shirtDesign:design})} onSubmit={submitShirt}/></>:<CustomQuote key={`${storeId}:${creativeTopic}:${location.hash}:${repeatTemplate?.requestId||''}:${selectedServiceProduct?.id||''}`} topic={creativeTopic} initial={repeatTemplate} prefill={selectedServiceProduct} project={catalog?.projects?.find(p=>p.id===createProjectFromHash(location.hash))} store={catalog?.store.name||'your store'} authenticated={!!email} busy={busy} onLogin={()=>{setLoginReturn(serviceFromPath(location.pathname)?location.pathname:location.hash);navigate('login');setNotice('Sign in to send your project request.');}} onSubmit={async payload=>{setBusy(true);setError('');try{const {files,...details}=payload;const result=await request<{requestId:string;status:string}>('custom-quote',details);for(const item of files){const bytes=new Uint8Array(await item.file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));await request('custom-quote-file',{requestId:result.requestId,fileId:item.fileId,filename:item.file.name,bytesBase64:btoa(binary)});}setQuoteResult(result);return true;}catch(e){setError(e instanceof Error?e.message:'Could not send the request. Please retry.');return false;}finally{setBusy(false);}}}/>}<div className="create-next"><h2>Looking for something ready now?</h2><button className="home-inline" onClick={()=>navigate('shop')}>Explore products <ArrowRight size={18}/></button></div></section>}      {route==='shop'&&<section className="section shop"><p className="eyebrow orange">Your everyday, upgraded</p><h1 ref={heading} tabIndex={-1}>{selectedBrand||(category==='All'?'Shop all products.':category)}</h1>{selectedBrand&&<a className="text-link all-products-link" href={brandShopUrl('')} onClick={event=>{if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();shopBrand('');}}>Shop all products <ArrowRight size={15}/></a>}<div className="shop-toolbar"><label className="search"><Search size={20}/><input id="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search your store" aria-label="Search products"/>{search&&<button onClick={()=>setSearch('')} aria-label="Clear search"><X size={18}/></button>}</label><select aria-label="Sort products" value={sort} onChange={e=>setSort(e.target.value)}><option value="featured">Our picks first</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option></select></div><div className="filter-row">{shopCategories.map(c=><button key={c} aria-pressed={c===category} className={c===category?'selected':''} onClick={()=>setCategory(c)}>{c}</button>)}</div><div className="filter-row" role="group" aria-label="Product tags">{[...new Set(shopProducts.flatMap(p=>p.tags||[]))].sort().map(tag=><button key={tag} aria-pressed={selectedTags.includes(tag)} className={selectedTags.includes(tag)?'selected':''} onClick={()=>setSelectedTags(old=>old.includes(tag)?old.filter(t=>t!==tag):[...old,tag])}>{tag}</button>)}{selectedTags.length>0&&<button onClick={()=>setSelectedTags([])}>Clear tags</button>}</div><p className="result-count">{visible.length} good {visible.length===1?'find':'finds'} · {catalog?.store.name}</p><div className="product-grid">{visible.map(card)}</div>{!selectedBrand&&!!catalog?.shirts?.length&&<section className="shirt-catalog"><h2>Custom shirts</h2><div className="product-grid">{catalog.shirts.map(shirt=><article key={shirt.id} className="product-card"><button className="product-open" aria-label={`Customize ${shirt.name}`} aria-description={shirt.outOfStock?'Out of stock':undefined} onClick={()=>{explore('Custom T-Shirts',shirt.id);}}><ShirtCatalogPreview shirt={shirt}/></button><h3>{shirt.name}</h3><p>{shirtStyle(shirt)}</p><p>{shirt.description}</p><button className="campaign-primary" onClick={()=>{explore('Custom T-Shirts',shirt.id);}}>Design a shirt</button></article>)}</div></section>}{!selectedBrand&&serviceProductSections()}{!visible.length&&(selectedBrand?!!catalog:!catalog?.shirts?.length&&!serviceProductGroups.some(group=>group.items.length))&&<div className="empty"><Search size={30}/><h3>No finds just yet.</h3><p>{selectedBrand&&!shopProducts.length?'This brand has no published products at this store.':'Try another search or department.'}</p>{(!selectedBrand||shopProducts.length>0)&&<button className="text-link" onClick={()=>{setSearch('');setCategory('All');setSelectedTags([]);}}>Clear filters</button>}</div>}</section>}
-      {!browseOnly&&(route==='bag'||route==='checkout')&&<section className="section"><p className="eyebrow orange">Good choices</p><h1 ref={heading} tabIndex={-1}>{route==='bag'?'Your bag.':'One last look.'}</h1>{!count?<div className="empty"><ShoppingBag size={34}/><h3>Room for something good.</h3><p>Your bag is empty. Let’s find your next favorite.</p><button className="primary" onClick={()=>navigate('shop')}>Explore the store <ArrowRight size={17}/></button></div>:<div className="checkout-grid"><div><div className="pickup-box"><MapPin/><div><strong>Pickup at {catalog?.store.name}</strong><p>{catalog?.store.address}</p><button className="text-link" onClick={()=>navigate('stores')}>Change store</button></div></div>{lines.map(l=>{const p=products.find(p=>p.id===l.id);return <article className="bag-line" key={l.id}><div className="bag-image">{p&&<ProductImage product={p} storeId={storeId}/>}</div><div><h3>{p?.name||'Product unavailable at this store'}</h3><p>{p?[p.size,p.color].filter(Boolean).join(' · '):'Remove this item or choose your previous store.'}</p><div className="quantity"><button aria-label="Decrease quantity" onClick={()=>change(l.id,l.quantity-1)}><Minus size={14}/></button><span>{l.quantity}</span><button aria-label="Increase quantity" disabled={!p||!p.canOrder||l.quantity>=999} onClick={()=>change(l.id,l.quantity+1)}><Plus size={14}/></button></div><button className="remove" onClick={()=>change(l.id,0)}>Remove</button></div><strong>{p?money(p.price*l.quantity):'Unavailable'}</strong></article>;})}</div><aside className="summary"><h2>{route==='checkout'?'Ready when you are.':'The good part.'}</h2><dl><div><dt>Items</dt><dd>{money(quote?.subtotal??lines.reduce((sum,l)=>sum+(products.find(p=>p.id===l.id)?.price||0)*l.quantity,0))}</dd></div>{quote&&<><div><dt>Customer discount</dt><dd>−{money(quote.discount)}</dd></div><div><dt>Tax</dt><dd>{money(quote.vat)}</dd></div></>}<div><dt>Pickup</dt><dd>Free</dd></div><div className="total"><dt>{quote?'Total':'Item subtotal'}</dt><dd>{money(quote?.total??lines.reduce((sum,l)=>sum+(products.find(p=>p.id===l.id)?.price||0)*l.quantity,0))}</dd></div></dl><p className="fine">{quote?'Your confirmed price is locked. Pay at pickup.':'Taxes, discounts, and rounding are calculated at review.'}</p><button className="primary full" disabled={busy||!catalog||lines.some(l=>!products.some(p=>p.id===l.id))} onClick={route==='checkout'&&quote?submit:review}>{busy?'Just a moment…':route==='checkout'&&quote?'Confirm pickup order':'Review your order'}<ArrowRight size={18}/></button><p className="fine"><Clock size={14}/> Collect within {catalog?.settings.pickup_hours||48} hours after we mark your order ready.</p><p className="fine">Availability can change while a store is offline. If an item cannot be supplied, our team will contact you.</p></aside></div>}</section>}
-      {accounts&&route==='login'&&<Auth busy={busy} setBusy={setBusy} request={request} onError={setError} onSuccess={(e,c)=>{setEmail(e);csrf=c;if(loginReturn.startsWith('#create/')||serviceFromPath(loginReturn)){setRoute('create');history.pushState(null,'',loginReturn.startsWith('/')?loginReturn:'/shop/'+loginReturn);setLoginReturn('');}else if(!uploadAfterLogin||!catalog?.uploadsEnabled)navigate(!browseOnly&&count?'bag':'account');}}/>}
+      {route==='product'&&activeProduct&&<ProductPage key={storeId+':'+activeProduct.id} browseOnly={browseOnly} product={activeProduct} products={products} projects={catalog?.projects||[]} storeId={storeId} storeName={storeName||'your store'} money={money} onBack={()=>shop(selection)} onProduct={openProduct} onProject={openProject} onAdd={add}/>}
+      {route==='product'&&catalog&&!activeProduct&&checkingBranches&&<p className="section" role="status">Checking store availability…</p>}
+      {route==='product'&&catalog&&!activeProduct&&!checkingBranches&&<section className="section"><h1>Product unavailable.</h1><p>We couldn’t find this item in the current catalogue. Please check with a store.</p><button className="home-inline" onClick={()=>navigate('shop')}>Explore current products <ArrowRight size={17}/></button></section>}
+      {route==='create'&&<section className="create-page site-width" data-guide={guide?serviceForTopic(creativeTopic)?.slug:undefined}>
+        <ServiceHeading topic={createProject?.title||creativeTopic} photos={photos} onServices={discovery.onServices} available={serviceEnabled} browseOnly={browseOnly}
+          onBusiness={history.state?.from==='business'?()=>navigate('business'):undefined}
+          print={!createProject?printing.find(link=>link.topic===creativeTopic):undefined}
+          jumpToRequest={!guide&&serviceGroup&&serviceEnabled&&!quoteResult?()=>setShowRequest(true):undefined}>
+          {guide&&option&&catalog&&<ServiceOptions key={storeId+':'+creativeTopic} guide={guide} option={option}
+            hasCatalogue={creativeTopic==='Embroidery'?!!embroideryShirts?.length:!!serviceGroup}
+            onChoose={kind=>{if(projectKind!==kind){setProjectKind(kind);setSelectedServiceProduct(null);}}}
+            onPricing={()=>setShowRequest(true)}/>}
+        </ServiceHeading>
+        {!!embroideryShirts?.length&&<ShirtCatalog key={'embroidery:'+storeId} embroidery shirts={embroideryShirts}
+          storeId={storeId} shared={sharedCustom} onStores={discovery.onStores}
+          onChoose={shirt=>{
+            setSelectedServiceProduct(shirt);
+            setShowRequest(true);
+          }}/>}
+        {serviceEnabled&&showItems&&serviceGroup&&!quoteResult&&<ServiceCatalog key={storeId+':'+creativeTopic} title={serviceGroup.title}
+          items={serviceGroup.items} storeId={storeId} shared={sharedCustom} onOpen={(item,variantId)=>setServiceDetail({item,variantId,topic:creativeTopic})}/>}
+        {quoteResult&&!browseOnly?<div className="quote-success" role="status">
+          <h2>Request received.</h2>
+          <p>Your request {quoteResult.requestId.slice(0,8).toUpperCase()} is with {catalog?.store.name}. Track its status in your account.</p>
+          <button className="campaign-primary" onClick={openAccount}>View your account <ArrowRight size={18}/></button>
+        </div>:!serviceEnabled?<div className="quote-sign-in" role="status">
+          <h2>Unavailable at this store</h2>
+          <p>Choose another Deckers location to request this service, or ask your store team for help.</p>
+          <button className="campaign-primary" onClick={()=>navigate('stores')}>Choose a store <ArrowRight size={18}/></button>
+        </div>:browseOnly&&shirtSelection&&!selectedShirtId?<ShirtCatalog key={storeId} shirts={shirtSelection} storeId={storeId} shared={sharedCustom}
+          onChoose={(shirt,variant)=>explore('Custom T-Shirts',shirt.id,variant?.id)} onStores={()=>navigate('stores')}/>
+        :browseOnly&&guide?(pricing||<p role="status">Loading your store…</p>)
+        :browseOnly&&!shirtSelection?<section className="store-enquiry">
+          <div><h2>Talk to your store</h2>
+            {selectedServiceProduct&&<p>Ask about <strong>{[selectedServiceProduct.name,selectedServiceProduct.size,selectedServiceProduct.color].filter(Boolean).join(' · ')}</strong>.</p>}
+            <p>Bring your artwork or a description, the quantity you need and your preferred date. We’ll help you choose a finish and confirm pricing.</p>
+          </div>
+          <div><h3>{catalog?.store.name||'Your store'}</h3>{contact.map(line=><p key={line}>{line}</p>)}
+            <button className="button-solid" onClick={()=>navigate('stores')}>Find your store <ArrowRight size={18}/></button>
+          </div>
+        </section>:shirtSelection?<>
+          {browseOnly&&<button className="home-inline" onClick={()=>explore('Custom T-Shirts')}>← Choose another shirt</button>}
+          <ShirtDesigner key={[storeId,selectedShirtId,selectedShirt?.variantId].join(':')} browseOnly={browseOnly} shirts={shirtSelection}
+            initialItem={selectedShirtId} initialVariant={selectedShirt?.variantId} storeId={storeId} currency={catalog?.settings.currency||'GYD'} authenticated={!!email}
+            onLogin={signInForProject} onEstimate={design=>request<ShirtEstimate>('shirt-estimate',{shirtDesign:design})} onSubmit={submitShirt}/>
+        </>:<CustomQuote key={[storeId,creativeTopic,location.hash,repeatTemplate?.requestId,option?.kind,
+          selectedServiceProduct?.id,selectedServiceProduct?.size,selectedServiceProduct?.color].join(':')}
+          topic={creativeTopic} initial={repeatTemplate} prefill={selectedServiceProduct} project={createProject} option={option}
+          store={catalog?.store.name||'your store'} authenticated={!!email} busy={busy}
+          onLogin={()=>{signInForProject();setNotice('Sign in to send your project request.');}}
+          onSubmit={async payload=>{
+            setBusy(true);setError('');
+            try{
+              const {files,...details}=payload;
+              const result=await request<{requestId:string;status:string}>('custom-quote',details);
+              await uploadArtwork(result.requestId,files);
+              setQuoteResult(result);setShowRequest(true);
+              return true;
+            }catch(e){
+              setError(e instanceof Error?e.message:'Could not send the request. Please retry.');
+              return false;
+            }finally{setBusy(false);}
+          }}/>}
+        {!browseOnly&&pricing&&<details className="direct-contact">
+          <summary>Prefer to contact the store directly?</summary>{pricing}
+        </details>}
+        <div className="create-next">
+          <h2>Looking for something ready now?</h2>
+          <button className="home-inline" onClick={()=>shop()}>Explore products <ArrowRight size={18}/></button>
+        </div>
+      </section>}
+      {route==='shop'&&<Shop products={products} picks={photos.picks} card={card} selection={selection} onShop={shop} onFilter={updateFilters}
+        loading={!error&&(!catalog||checkingBranches)} store={storeName} onServices={discovery.onServices} onStores={discovery.onStores}/>}
+      {!browseOnly&&catalog&&(route==='bag'||route==='checkout')&&<BagPage lines={lines} products={snapshot?.products||[]}
+        quote={route==='checkout'?quote:null} store={catalog.store} storeId={storeId} pickupHours={catalog.settings.pickup_hours||48}
+        busy={busy} money={money} selection={selection} shop={shop} onStores={()=>navigate('stores')} onProduct={openProduct}
+        onReview={review} onConfirm={submit} onChange={(id,quantity)=>{
+          change(id,quantity);
+          if(route==='checkout'){
+            setRoute('bag');
+            history.replaceState(null,'','/shop/#bag');
+          }
+        }}/>}
+      {accounts&&route==='login'&&<Auth busy={busy} setBusy={setBusy} request={request} onError={setError} onSuccess={(e,c)=>{setEmail(e);csrf=c;if(loginReturn.startsWith('#create/')||serviceFromPath(loginReturn)){setRoute('create');if(selectedServiceProduct||guideFor(creativeTopic))setShowRequest(true);history.pushState(null,'',loginReturn.startsWith('/')?loginReturn:'/shop/'+loginReturn);setLoginReturn('');}else if(!uploadAfterLogin||!catalog?.uploadsEnabled)navigate(!browseOnly&&count?'bag':'account');}}/>}
       {accounts&&route==='account'&&<section className="section customer-page">
         <div className="section-heading"><div><h1 ref={heading} tabIndex={-1}>My account</h1><p>{email}</p></div>
           {email&&<button className="text-link" onClick={()=>run(async()=>{await request('auth/logout');csrf='';setEmail('');setAccount(null);navigate('home');})}><LogOut size={16}/> Sign out</button>}
@@ -251,17 +561,67 @@ function App(){
           purchases={<><h2>Your receipts</h2>{!account.receipts.length&&<p>No synced receipts are available yet.</p>}<div className="receipt-list">{account.receipts.map(r=><details key={`${r.locationId||storeId}:${r.id}`}><summary><span><strong>{r.number||`Receipt ${r.id}`}</strong><small>{r.storeName||catalog?.store.name} · {new Date(r.date).toLocaleDateString()}</small><small>{r.method} · {r.status}</small></span><strong>{money(r.total,r.currency)}</strong></summary><div className="receipt-details">{r.lines?.length?<><ul>{r.lines.map((line,i)=><li key={i}><span>{line.quantity} × {line.name}</span><span>{money(line.price,r.currency)} each{line.discount>0&&` · ${money(line.discount,r.currency)} discount`}</span></li>)}</ul><dl><div><dt>Subtotal</dt><dd>{money(r.subtotal||0,r.currency)}</dd></div><div><dt>Sale discount</dt><dd>{money(r.discount||0,r.currency)}</dd></div><div><dt>Tax</dt><dd>{money(r.vat||0,r.currency)}</dd></div><div><dt>Receipt total</dt><dd>{money(r.total,r.currency)}</dd></div><div><dt>Paid</dt><dd>{money(r.paid||0,r.currency)}</dd></div>{!!r.returned&&<div><dt>Returned</dt><dd>{money(r.returned,r.currency)}</dd></div>}</dl></>:<p>Item details have not synced yet. Your store can provide the full receipt.</p>}<small>{r.saleStatus&&`${r.saleStatus} · `}Last synced {new Date(r.capturedAt||account.capturedAt).toLocaleString()}</small></div></details>)}</div>{account.stores?.filter(s=>s.beforeReceipt).map(s=><button className="text-link" key={s.locationId} disabled={busy} onClick={()=>olderReceipts(s)}>Load older receipts from {s.name} <ChevronRight size={16}/></button>)}</>}
           orders={<>{!browseOnly&&<><h2>Your favorites</h2>{!savedFavorites.length&&<p>Save products you would like to find again.</p>}<div className="order-list">{savedFavorites.map(item=>{const product=products.find(p=>p.id===item.id);return product?<div key={item.id}><h3>{product.name}</h3><p>{money(product.price)} · {product.availability}</p><button className="home-inline" onClick={()=>openProduct(product)}>View product <ArrowRight size={16}/></button><button className="text-link" disabled={busy} onClick={()=>toggleFavorite(product)}>Remove favorite</button></div>:null;})}</div></>}<h2>Your custom requests</h2>{!(account.quoteRequests||[]).length&&<p>No custom requests yet.</p>}<div className="order-list">{(account.quoteRequests||[]).map(q=><div key={q.requestId}><span className="status">{q.status.replaceAll("_"," ")}</span><h3>{q.topic}</h3><p>{new Date(q.createdAt).toLocaleDateString()} · Quantity {q.quantity}</p><p>{stores.find(s=>s.id===q.locationId)?.name||`Store ${q.locationId}`}</p><small>Request {q.requestId.slice(0,8).toUpperCase()}{q.orderNumber&&` · SmartStock order ${q.orderNumber}`}</small>{!browseOnly&&<button className="home-inline" disabled={busy} onClick={()=>requestAgain(q)}>Request again <ArrowRight size={16}/></button>}</div>)}</div>{!browseOnly&&<DesignApprovals proofs={account.designApprovals||[]} history={account.designApprovalHistory||[]} busy={busy} onLoad={loadProof} onDecision={decideProof}/>}<h2>Your online orders</h2>{!account.orders.length&&<p>No orders yet. Your next good find is waiting.</p>}<div className="order-list">{account.orders.map(o=><div key={o.order_id}><span className="status">{o.status.replaceAll('_',' ')}</span><h3>Order {o.order_id.slice(0,8).toUpperCase()}</h3><p>{new Date(o.created_at).toLocaleDateString()} · {money(o.total,o.quote.currency)}</p><p>Pickup: {stores.find(s=>s.id===o.location_id)?.name||`Store ${o.location_id}`}</p><p>{o.quote.lines.map(l=>`${l.quantity} × ${l.name}`).join(', ')}</p>{o.expires_at&&<p>{o.status==='READY'?'Collect by':'Pickup deadline'} {new Date(o.expires_at).toLocaleString()}</p>}{o.receipt_number&&<p>Receipt {o.receipt_number}</p>}{!browseOnly&&o.status==='COLLECTED'&&<button className="text-link" disabled={busy} onClick={()=>reorder(o)}>Order again <ArrowRight size={16}/></button>}</div>)}</div></>}/>}
       </section>}
-      {!browseOnly&&route==='confirmation'&&confirmed&&<section className="section confirmation"><span className="success-icon"><Check size={32}/></span><p className="eyebrow orange">One less thing on your list</p><h1 ref={heading} tabIndex={-1}>Good things are<br/>on their way to your bag.</h1><p>Your order is confirmed at <strong>{catalog?.store.name}</strong>.</p><p>We’ll email you when it’s ready. Please wait for that notification before visiting.</p><div className="confirmation-details"><span>ORDER {confirmed.order_id.slice(0,8).toUpperCase()}</span><strong>{money(confirmed.total,confirmed.quote.currency)}</strong><small>Pay when you collect.</small></div><button className="primary" onClick={openAccount}>View your orders <ArrowRight size={18}/></button></section>}
-      {route==='stores'&&<section className="section"><p className="eyebrow orange">Good things, close by</p><h1 ref={heading} tabIndex={-1}>Make yourself local.</h1><p className="intro">Choose where you’d like to collect. Each store keeps its own bag, prices, and availability.</p><div className="store-grid">{stores.map(s=><article key={s.id}><Store size={28}/><h2>{s.name}</h2><p>{s.address||'Contact your store team.'}</p><button className={s.id===storeId?'secondary':'primary'} onClick={()=>{setStoreId(s.id);setCategory('All');setSearch('');navigate('shop');}}>{s.id===storeId?'Your selected store':'Shop this store'}<ArrowRight size={17}/></button></article>)}</div>{!stores.length&&<p>Store information is temporarily unavailable. Please check back shortly.</p>}</section>}
-      {!browseOnly&&route==='help'&&<section className="section help"><p className="eyebrow orange">A simpler kind of shopping</p><h1 ref={heading} tabIndex={-1}>From your screen<br/>to your neighborhood.</h1><div className="help-grid"><article><Store/><h2>Choose your store.</h2><p>Browse that store’s published products and add your favorites to your bag.</p></article><article><ShieldCheck/><h2>Make it yours.</h2><p>Already a customer? Verify the email on your customer account and set your password. New here? Verify your email to get started.</p></article><article><Package/><h2>Collect. Pay. Enjoy.</h2><p>Confirm your order without online payment. Wait until we tell you it’s ready, then collect by your order’s pickup deadline.</p></article></div><p>Prices are locked when your order is confirmed. If stock changes during a store outage, our team will contact you to resolve any unavailable items.</p><button className="primary" onClick={()=>navigate('shop')}>Let’s find your favorites <ArrowRight size={17}/></button></section>}
+      {!browseOnly&&route==='confirmation'&&confirmed&&<section className="section confirmation">
+        <span className="success-icon"><Check size={32}/></span>
+        <h1 ref={heading} tabIndex={-1}>Pickup order confirmed</h1>
+        <p>We’ll email you when your order is ready to collect at <strong>{catalog?.store.name}</strong>.</p>
+        <p>{catalog?.store.address}</p>
+        <div className="confirmation-details">
+          <span>ORDER {confirmed.order_id.slice(0,8).toUpperCase()}</span>
+          <strong>{money(confirmed.total,confirmed.quote.currency)}</strong><small>Pay when you collect.</small>
+        </div>
+        <button className="primary" onClick={openAccount}>View your orders <ArrowRight size={18}/></button>
+      </section>}
+      {route==='stores'&&<section className="section store-picker">
+        <h1 ref={heading} tabIndex={-1}>Find your store</h1>
+        <p className="intro">{preview?'Choose a store to preview its products and explore Deckers custom services.':'Choose a store to see local prices, availability and custom services.'}{!browseOnly&&' Each store keeps its own shopping bag.'}</p>
+        {browseOnly&&stores.length>1&&<button className="button-outline browse-all-stores" onClick={()=>selectStore(stores[0].id,true)}>Shop all stores <ArrowRight size={16}/></button>}
+        <div className="store-grid">{stores.map(s=><article key={s.id} aria-current={!allStores&&s.id===storeId?'true':undefined}>
+          <div className="store-label"><Store size={28}/>{!allStores&&s.id===storeId&&<span><Check size={16}/> My store</span>}</div>
+          <h2>{storeLabel(s.name)}</h2><p>{s.address||'Contact your store team.'}</p>
+          {!allStores&&s.id===storeId&&<div className="selected-contact">{[...new Set([brand.addressLine1,brand.addressLine2,brand.phoneLine1,brand.phoneLine2,brand.emailLine1,brand.emailLine2].filter(line=>line&&line!==s.address))].map(line=><p key={line}>{line}</p>)}</div>}
+          <button className={!allStores&&s.id===storeId?'secondary':'primary'} onClick={()=>selectStore(s.id)}>{storeReturn.current.product?'View this product':storeReturn.current.business?'View business services':storeReturn.current.service?'View '+serviceLabel(storeReturn.current.service):!allStores&&s.id===storeId?'Your selected store':'Shop this store'}<ArrowRight size={17}/></button>
+        </article>)}</div>
+        {!stores.length&&<p>Store information is temporarily unavailable. Please check back shortly.</p>}
+      </section>}
+      {!browseOnly&&route==='help'&&<section className="section help">
+        <h1 ref={heading} tabIndex={-1}>Shopping &amp; pickup</h1>
+        <div className="help-grid">
+          <article><Store/><h2>Choose a store</h2>
+            <p>Check prices and availability at your preferred location. Each store keeps its own shopping bag.</p>
+            <button className="more-link" onClick={()=>navigate('stores')}>Find your store <ArrowRight size={16}/></button>
+          </article>
+          <article><ShieldCheck/><h2>Review your order</h2>
+            <p>Sign in to review your items, discounts and tax. Confirm to lock in the price. You’ll pay in store.</p>
+            <button className="more-link" onClick={openAccount}>{email?'View your account':'Sign in or activate an account'} <ArrowRight size={16}/></button>
+          </article>
+          <article><Package/><h2>Collect and pay</h2>
+            <p>Wait for your ready email, then collect your items within {catalog?.settings.pickup_hours||48} hours. We’ll contact you if any items become unavailable.</p>
+            <button className="more-link" onClick={()=>navigate('bag')}>View your bag <ArrowRight size={16}/></button>
+          </article>
+        </div>
+        <aside className="home-contact">
+          <div><h2>Need something personalised?</h2>
+            <p>Choose a service, share the design and quantity, and request a quote from the team.</p>
+          </div>
+          <button className="button-solid" onClick={discovery.onServices}>Custom services <ArrowRight size={17}/></button>
+        </aside>
+      </section>}
     </main>
-    <footer><div className="footer-top"><p>{brand.mottoLine1}{brand.mottoLine2&&<><br/>{brand.mottoLine2}</>}</p><div><button onClick={()=>navigate('shop')}>Explore the store</button><button onClick={()=>navigate('services')}>Services</button><button onClick={()=>navigate('business')}>For business</button><button onClick={()=>navigate('about')}>About</button><button onClick={()=>navigate('stores')}>Find your store</button>{accounts&&<button onClick={openAccount}>Your account</button>}{!browseOnly&&<><button onClick={()=>navigate('help')}>Shopping & pickup help</button></>}</div></div><nav className="footer-services" aria-label="Deckers services">{activeServices.map(service=><a key={service.slug} href={`/shop/services/${service.slug}`} onClick={e=>{e.preventDefault();explore(service.name);}}>{service.name}</a>)}</nav><div className="company-contact">{[...new Set([catalog?.store.address,brand.addressLine1,brand.addressLine2].filter(Boolean))].map((line,i)=><p key={'address'+i}>{line}</p>)}{[...new Set([brand.phoneLine1,brand.phoneLine2,brand.emailLine1,brand.emailLine2].filter(Boolean))].map((line,i)=><p key={'contact'+i}>{line}</p>)}</div><div className="footer-bottom"><span>© {new Date().getFullYear()} {companyName}.</span><span>Powered by SmartStock</span></div></footer>
-    <dialog aria-labelledby="product-title" ref={dialog} onCancel={()=>setDetail(null)} onClick={e=>{if(e.target===dialog.current)setDetail(null);}}><button className="dialog-close" aria-label="Close product details" onClick={()=>setDetail(null)}><X/></button>{detail&&<div className="product-detail"><div className="detail-image"><ProductImage product={detail} storeId={storeId} large showStockWatermark/></div><div><p className="eyebrow orange">{detail.category}</p><h2 id="product-title">{detail.name}</h2><p>{[detail.size,detail.color].filter(Boolean).join(' · ')}</p>{publishedVariants(detail,products).length>1&&<div className="product-variants compact"><p>Choose an option</p><div>{publishedVariants(detail,products).map(item=><button key={item.id} aria-pressed={item.id===detail.id} onClick={()=>setDetail(item)}>{variantLabel(item)}<small>{item.availability}</small></button>)}</div></div>}<div className="detail-price">{detail.regularPrice&&<del>{money(detail.regularPrice)}</del>}<strong>{money(detail.price)}</strong></div>{isOutOfStock(detail)&&<p><ProductAvailability product={detail}/></p>}<p className="description">{detail.description||'Contact your store for more product details.'}</p><p><MapPin size={15}/> Pickup at {catalog?.store.name}</p><button className="home-inline" onClick={()=>openProduct(detail)}>View full product page <ArrowUpRight size={17}/></button>{!browseOnly&&<button className="primary full" disabled={!detail.canOrder} onClick={()=>{add(detail);setDetail(null);}}>{detail.canOrder?'Add to your bag':'Currently unavailable'}<Plus size={18}/></button>}<small>{browseOnly?'Contact your store to purchase. Online ordering is coming soon.':'Pay in store. Taxes and discounts calculated at checkout.'}</small>{products.filter(item=>item.id!==detail.id&&item.category===detail.category).length>0&&<section className="detail-projects" aria-label="Related products"><p className="home-overline">More to explore</p><h3>Related products.</h3><div>{products.filter(item=>item.id!==detail.id&&item.category===detail.category).slice(0,3).map(item=><button key={item.id} onClick={()=>setDetail(item)}><span>{item.name}<small>{money(item.price)} / {item.availability}</small></span><ArrowUpRight size={15}/></button>)}</div></section>}{projectsForProduct(detail,catalog?.projects||[]).length>0&&<section className="detail-projects" aria-label="Project inspiration"><p className="home-overline">Made at Deckers</p><h3>See what we’ve made.</h3><div>{projectsForProduct(detail,catalog?.projects||[]).map(project=><button key={project.id} onClick={()=>{setDetail(null);openProject(project.id);}}><img loading="lazy" src={`/shop/image?storeId=${storeId}&kind=project&projectId=${project.id}`} alt=""/><span>{project.title}<ArrowUpRight size={15}/></span></button>)}</div></section>}</div></div>}</dialog>
-  </>;
+    <StoreFooter name={companyName} logo={brandMark} topics={activeServiceNames} accounts={accounts} openAccount={openAccount}
+      browseOnly={browseOnly} shop={shop} navigate={navigate} explore={explore} freshness={!catalog?.servingBackup&&freshness}
+      motto={[brand.mottoLine1,brand.mottoLine2]} contact={contact}/>
+    <dialog aria-labelledby="product-title" ref={dialog} onCancel={()=>setDetail(null)} onClick={e=>{if(e.target===dialog.current)setDetail(null);}}><button className="dialog-close" aria-label="Close product details" onClick={()=>setDetail(null)}><X/></button>{detail&&<div className="product-detail"><div className="detail-image"><ProductImage product={detail} storeId={storeId} large showStockWatermark/></div><div><p className="eyebrow orange">{detail.category}</p><h2 id="product-title">{detail.name}</h2><p>{[detail.size,detail.color].filter(Boolean).join(' · ')}</p>{publishedVariants(detail,products).length>1&&<div className="product-variants compact"><p>Choose an option</p><div>{publishedVariants(detail,products).map(item=><button key={item.id} aria-pressed={item.id===detail.id} onClick={()=>setDetail(item)}>{variantLabel(item)}<small><ProductAvailability product={item}/></small></button>)}</div></div>}<div className="detail-price">{detail.regularPrice&&<del>{money(detail.regularPrice)}</del>}<strong>{money(detail.price)}</strong></div>{(detail.stock||isOutOfStock(detail))&&<p><ProductAvailability product={detail}/></p>}<TransferEnquiry key={detail.id} item={detail}/><p className="description">{detail.description||'Contact your store for more product details.'}</p>{!allStores&&!detail.stock&&<p><MapPin size={15}/> Pickup at {catalog?.store.name}</p>}<button className="home-inline" onClick={()=>openProduct(detail)}>View full product page <ArrowUpRight size={17}/></button>{!browseOnly&&!detail.source&&<button className="primary full" disabled={!detail.canOrder} onClick={()=>{add(detail);setDetail(null);}}>{detail.canOrder?'Add to your bag':'Currently unavailable'}<Plus size={18}/></button>}{!detail.stock&&<small>{browseOnly?'Contact your store to purchase.':'Pay in store. Taxes and discounts calculated at checkout.'}</small>}{products.filter(item=>item.id!==detail.id&&item.category===detail.category).length>0&&<section className="detail-projects" aria-label="Related products"><p className="home-overline">More to explore</p><h3>Related products.</h3><div>{products.filter(item=>item.id!==detail.id&&item.category===detail.category).slice(0,3).map(item=><button key={item.id} onClick={()=>setDetail(item)}><span>{item.name}<small>{money(item.price)} <ProductAvailability product={item}/></small></span><ArrowUpRight size={15}/></button>)}</div></section>}{projectsForProduct(detail,catalog?.projects||[]).length>0&&<section className="detail-projects" aria-label="Project inspiration"><p className="home-overline">Made at Deckers</p><h3>See what we’ve made.</h3><div>{projectsForProduct(detail,catalog?.projects||[]).map(project=><button key={project.id} onClick={()=>{setDetail(null);openProject(project.id);}}><img loading="lazy" src={`/shop/image?storeId=${storeId}&kind=project&projectId=${project.id}`} alt=""/><span>{project.title}<ArrowUpRight size={15}/></span></button>)}</div></section>}</div></div>}</dialog>
+  </PreviewStore.Provider>;
 }
 function Auth({busy,setBusy,request,onError,onSuccess}:{busy:boolean;setBusy:(b:boolean)=>void;request:<T>(path:string,body?:object)=>Promise<T>;onError:(s:string)=>void;onSuccess:(e:string,c:string)=>void}){
   const [mode,setMode]=useState('login'),[name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[phone,setPhone]=useState(''),[code,setCode]=useState(''),[message,setMessage]=useState('');
   const submit=async(e:React.FormEvent)=>{e.preventDefault();setBusy(true);onError('');try{const r=await request<{message?:string;email:string;csrf:string}>('auth/'+mode,{email,password,code,name,phone});if(mode==='activate'||mode==='recover'){setMessage(r.message||'Check your email.');setMode(mode==='activate'?'verify':'reset');}else onSuccess(r.email,r.csrf);}catch(e){onError(e instanceof Error?e.message:'Please try again.');}finally{setBusy(false);}};
-  return <section className="auth-section"><div className="auth-intro"><p className="eyebrow orange">Your everyday, connected</p><h1>{mode==='login'?'Welcome back.':mode==='recover'||mode==='reset'?'A fresh start.':'Make yourself at home.'}</h1><p>One account for your local store<br/>and your next online find.</p><div className="auth-perks"><p><ShoppingBag size={19}/> Your purchases, all together.</p><p><ShieldCheck size={19}/> Your existing store account, connected.</p><p><Clock size={19}/> Your points and rewards.</p></div></div><form className="auth-card" onSubmit={submit}><h2>{mode==='login'?'Sign in':mode==='activate'?'Activate your account':mode==='verify'?'Verify and set your password':mode==='recover'?'Reset your password':'Verify and reset'}</h2>{message&&<p role="status">{message}</p>}{['activate','verify'].includes(mode)&&<label>Your name<input autoComplete="name" required maxLength={150} value={name} onChange={e=>setName(e.target.value)}/><small>Existing customer details stay with your store account.</small></label>}{['activate','verify'].includes(mode)&&<label>Customer phone number<input type="tel" autoComplete="tel" required maxLength={32} value={phone} onChange={e=>setPhone(e.target.value)}/><small>Use the phone on your existing store account. Each customer account can be linked only once.</small></label>}<label>Email address<input type="email" autoComplete="email" required value={email} onChange={e=>setEmail(e.target.value)}/></label>{['verify','reset'].includes(mode)&&<label>Email verification code<input required autoComplete="one-time-code" inputMode="numeric" value={code} onChange={e=>setCode(e.target.value)}/></label>}{!['activate','recover'].includes(mode)&&<label>{mode==='login'?'Password':'Choose a password'}<input type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={mode==='login'?1:12} maxLength={128} required value={password} onChange={e=>setPassword(e.target.value)}/>{mode!=='login'&&<small>At least 12 characters.</small>}</label>}<button className="primary full" disabled={busy}>{busy?'Just a moment…':mode==='login'?'Sign in':mode==='activate'||mode==='recover'?'Send verification email':'Save password & continue'}<ArrowRight size={17}/></button><div className="auth-links"><button type="button" onClick={()=>{setMode(mode==='login'?'activate':'login');setMessage('');}}>{mode==='login'?'New online? Activate your account':'Already online? Sign in'}</button>{mode==='login'&&<button type="button" onClick={()=>setMode('recover')}>Forgot password?</button>}</div><p className="fine">Existing customer? Use your store phone number and recorded email. During launch, if your account has no email and has never been linked online, you can verify a new email and start using it while an employee reviews the link. The store can reject the link and remove online access. If your recorded email is incorrect, contact the store. New customers can create an account with a new phone and verified email.</p></form></section>;
+  return <section className="auth-section"><div className="auth-intro"><h1>{mode==='login'?'Welcome back':mode==='recover'||mode==='reset'?'Recover your account':'Get started online'}</h1><p>Use your Deckers account for in-store purchases and online services.</p><div className="auth-perks"><p><ShoppingBag size={19}/> Find receipts from your stores.</p><p><ShieldCheck size={19}/> Manage your contact details.</p><p><Clock size={19}/> Check your points and rewards.</p></div></div><form className="auth-card" onSubmit={submit}><h2>{mode==='login'?'Sign in':mode==='activate'?'Activate your account':mode==='verify'?'Verify and set your password':mode==='recover'?'Reset your password':'Verify and reset'}</h2>{message&&<p role="status">{message}</p>}{['activate','verify'].includes(mode)&&<label>Your name<input autoComplete="name" required maxLength={150} value={name} onChange={e=>setName(e.target.value)}/><small>Existing customer details stay with your store account.</small></label>}{['activate','verify'].includes(mode)&&<label>Customer phone number<input type="tel" autoComplete="tel" required maxLength={32} value={phone} onChange={e=>setPhone(e.target.value)}/><small>Use the phone on your existing store account. Each customer account can be linked only once.</small></label>}<label>Email address<input type="email" autoComplete="email" required value={email} onChange={e=>setEmail(e.target.value)}/></label>{['verify','reset'].includes(mode)&&<label>Email verification code<input required autoComplete="one-time-code" inputMode="numeric" value={code} onChange={e=>setCode(e.target.value)}/></label>}{!['activate','recover'].includes(mode)&&<label>{mode==='login'?'Password':'Choose a password'}<input type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={mode==='login'?1:12} maxLength={128} required value={password} onChange={e=>setPassword(e.target.value)}/>{mode!=='login'&&<small>At least 12 characters.</small>}</label>}<button className="primary full" disabled={busy}>{busy?'Just a moment…':mode==='login'?'Sign in':mode==='activate'||mode==='recover'?'Send verification email':'Save password & continue'}<ArrowRight size={17}/></button><div className="auth-links"><button type="button" onClick={()=>{setMode(mode==='login'?'activate':'login');setMessage('');}}>{mode==='login'?'New online? Activate your account':'Already online? Sign in'}</button>{mode==='login'&&<button type="button" onClick={()=>setMode('recover')}>Forgot password?</button>}</div><details className="account-guidance" open={mode==='activate'||mode==='verify'}>
+    <summary>Connecting a store account</summary>
+    <p>Use the phone number and email recorded at your store. If the email is incorrect, contact the store.</p>
+    <p>If your store account has no email and has never been linked online, verify a new email to get started. Store staff review the link and may reject it and remove online access.</p>
+    <p>New customers can create an account with a new phone number and verified email.</p>
+  </details></form></section>;
 }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

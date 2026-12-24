@@ -1,6 +1,16 @@
 const question=(key,label,hint)=>({key,label,hint});
 export function questionsFor(topic,project){
   const source=[topic,project?.category,project?.productionMethod,...(project?.tags||[])].filter(Boolean).join(' ').toLowerCase();
+  if(/laser|engrav/.test(source))return [
+    question('item','Item to engrave','For example, a plaque or key ring'),
+    question('engraving','Text or artwork to engrave','Include exact spelling, names and dates'),
+    question('placement','Engraving placement','For example, centred on the front')
+  ];
+  if(/sublimation/.test(source))return [
+    question('item','Item to print','For example, a mug or tumbler'),
+    question('design','Photo or design','Describe the artwork and any text to add'),
+    question('placement','Print placement','For example, one side or a wraparound print')
+  ];
   if(/embroider|stitched/.test(source))return [
     question('garment','Garment or item','For example: polo, cap, or jacket'),
     question('sizes','Sizes and quantities','For example: 5 medium and 5 large'),

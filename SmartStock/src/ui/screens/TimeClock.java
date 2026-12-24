@@ -10,6 +10,7 @@ import managers.TimeClockManager.TimeClockDashboard;
 import managers.TimeClockManager.TimeClockException;
 import managers.TimeClockManager.TimeClockRow;
 import services.ManagerApprovalService;
+import services.ShiftGreetings;
 import services.EmployeeScheduleService;
 import services.EmployeeScheduleService.Holiday;
 import services.TimeClockAutoCloseService;
@@ -47,6 +48,7 @@ import java.util.List;
 
 public class TimeClock extends JFrame {
     private final LoadingStatePanel loadingState = new LoadingStatePanel();
+    private SwingWorker<ShiftGreeting, Void> greetingRequest;
 
     private JLabel statusLabel;
     private JButton clockInButton;
@@ -160,6 +162,16 @@ public class TimeClock extends JFrame {
         titlePanel.add(employeeLabel);
         titlePanel.add(Box.createVerticalStrut(2));
         titlePanel.add(locationLabel);
+        if (PermissionManager.hasPermission("TIME_CLOCK_MANAGEMENT")) {
+            JButton greetings = new JButton("Greeting Cards");
+            DeckersSwing.styleUtilityButton(greetings, DeckersPalette.PURPLE);
+            greetings.addActionListener(e -> {
+                clearGreeting();
+                GreetingEditor.open(this);
+            });
+            titlePanel.add(Box.createVerticalStrut(5));
+            titlePanel.add(greetings);
+        }
 
         // Current Session Panel with rounded corners
         currentSessionPanel = new RoundedPanel(12);
@@ -393,6 +405,7 @@ public class TimeClock extends JFrame {
 
             @Override public void windowClosed(java.awt.event.WindowEvent event) {
                 dashboardRefreshTimer.stop();
+                clearGreeting();
                 stopSessionTimer();
                 stopPulseAnimation();
             }
@@ -482,12 +495,20 @@ public class TimeClock extends JFrame {
     }
 
     private void wireActions() {
-        clockInButton.addActionListener(e -> runPunch(this::clockInWithRequiredOverride, "Failed to clock in."));
+        clockInButton.addActionListener(e -> {
+            if (runPunch(this::clockInWithRequiredOverride, "Failed to clock in.")) {
+                showGreeting(ShiftGreetings.Punch.CLOCK_IN);
+            }
+        });
         lunchStartButton.addActionListener(e -> runPunch(TimeClockManager::lunchStart, "Failed to punch lunch start."));
         lunchEndButton.addActionListener(e -> runPunch(TimeClockManager::lunchEnd, "Failed to punch lunch end."));
         breakStartButton.addActionListener(e -> runPunch(TimeClockManager::breakStart, "Failed to start break."));
         breakEndButton.addActionListener(e -> runPunch(TimeClockManager::breakEnd, "Failed to end break."));
-        clockOutButton.addActionListener(e -> runPunch(TimeClockManager::clockOut, "Failed to clock out."));
+        clockOutButton.addActionListener(e -> {
+            if (runPunch(TimeClockManager::clockOut, "Failed to clock out.")) {
+                showGreeting(ShiftGreetings.Punch.CLOCK_OUT);
+            }
+        });
         halfDayButton.addActionListener(e -> {
             TimeClockRow row=halfDayRow;if(row==null)return;
             halfDayButton.setEnabled(false);
@@ -572,10 +593,48 @@ public class TimeClock extends JFrame {
                 JOptionPane.WARNING_MESSAGE);
     }
 
-    private void runPunch(PunchAction action, String databaseErrorMessage) {
+    private void showGreeting(ShiftGreetings.Punch punch) {
+        Integer user = SessionManager.getCurrentUserId(), location = SessionManager.getCurrentLocationId();
+        if (user == null || location == null) return;
+        String name = ShiftGreeting.firstName(SessionManager.getCurrentUserDisplayName(), SessionManager.getCurrentUsername());
+        long start = System.nanoTime();
+        greetingRequest = new SwingWorker<>() {
+            @Override protected ShiftGreeting doInBackground() throws Exception {
+                var card = services.LanApiClient.shiftGreeting(location, punch);
+                return card == null ? null : new ShiftGreeting(card, name);
+            }
+            @Override protected void done() {
+                if (this != greetingRequest || isCancelled()) return;
+                greetingRequest = null;
+                if (!isShowing() || !isActive() || !user.equals(SessionManager.getCurrentUserId())
+                        || !location.equals(SessionManager.getCurrentLocationId())
+                        || System.nanoTime() - start > 5_000_000_000L) return;
+                try {
+                    ShiftGreeting card = get();
+                    if (card != null) new GreetingView(getRootPane()).showCard(card);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    // Greetings are optional. Never report a successful time entry as a failed punch.
+                    System.getLogger(TimeClock.class.getName()).log(System.Logger.Level.DEBUG, "Greeting unavailable", ex);
+                }
+            }
+        };
+        greetingRequest.execute();
+    }
+
+    private void clearGreeting() {
+        if (greetingRequest != null) greetingRequest.cancel(true);
+        greetingRequest = null;
+        if (getGlassPane() instanceof GreetingView greeting) greeting.dismiss();
+    }
+
+    private boolean runPunch(PunchAction action, String databaseErrorMessage) {
+        clearGreeting();
         try {
             action.run();
             loadTimeClock();
+            return true;
         } catch (TimeClockException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage());
             loadTimeClock();
@@ -584,6 +643,7 @@ public class TimeClock extends JFrame {
         } catch (IllegalStateException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage());
         }
+        return false;
     }
 
     private void loadTimeClock() {

@@ -181,7 +181,7 @@ class ResponsiveLoadingArchitectureTest {
 
         assertTrue(navigation.contains("case COMPANY_CUSTOMIZATION -> new DeferredScreenFrame"));
         assertTrue(navigation.contains("UiTaskRunner.submit(this, taskKey, screenFactory::get"));
-        assertTrue(mainMenu.contains("new Timer(75"));
+        assertTrue(mainMenu.contains("Timer menuBuildTimer = new Timer(0,"));
         assertTrue(mainMenu.contains("Preparing menu..."));
         assertFalse(mainMenu.contains("createMenuButton(\"Make a Sale\""));
         assertTrue(sale.contains("Preparing point of sale..."));

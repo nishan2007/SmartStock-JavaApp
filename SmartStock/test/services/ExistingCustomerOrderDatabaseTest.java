@@ -66,7 +66,17 @@ class ExistingCustomerOrderDatabaseTest {
                 var stockCorrection = c.setSavepoint();
                 var stockLines = stockOrder.getAsJsonArray("lines");
                 while (stockLines.size() > 3) stockLines.remove(stockLines.size() - 1);
-                stockOrder.addProperty("amountPaid", 2250);
+                s.execute("""
+                        INSERT INTO products(product_id,name,sku,price,is_active,product_type) VALUES
+                        (992,'Setup','ORDER-SETUP',250,true,'SERVICE'),
+                        (993,'Extras','ORDER-EXTRAS',250,true,'NON_INVENTORY')
+                        """);
+                for (int id : new int[]{992,993}) {
+                    var extra = cap.deepCopy();
+                    extra.addProperty("inventoryProductId",id);
+                    stockLines.add(extra);
+                }
+                stockOrder.addProperty("amountPaid", 2750);
                 var corrected = JSON.fromJson(stockOrder, ServerCustomOrderDataService.OrderSaveRequest.class);
                 ServerCustomOrderDataService.saveCustomOrder(c, trusted(c, corrected, true), true);
                 try (var rows = s.executeQuery("""
@@ -79,6 +89,25 @@ class ExistingCustomerOrderDatabaseTest {
                     assertTrue(rows.next());
                     assertEquals(991, rows.getInt(1));
                     assertEquals(6, rows.getInt(2));
+                }
+                try (var rows = s.executeQuery("""
+                        SELECT custom_order_id, custom_order_line_id, item_name FROM custom_order_lines
+                        WHERE inventory_product_id IN (992,993) ORDER BY inventory_product_id
+                        """)) {
+                    for (String name : java.util.List.of("Setup","Extras")) {
+                        assertTrue(rows.next());
+                        assertEquals(name,rows.getString(3));
+                        assertTrue(CustomOrderInventoryService.restock(c,rows.getLong(1),rows.getLong(2),
+                                991,991,"Order Tester",DEVICE,"Order test register","Refund"));
+                    }
+                }
+                try (var rows = s.executeQuery("""
+                        SELECT (SELECT count(*) FROM inventory WHERE product_id IN (992,993)),
+                               (SELECT count(*) FROM inventory_movements WHERE product_id IN (992,993))
+                        """)) {
+                    assertTrue(rows.next());
+                    assertEquals(0,rows.getInt(1));
+                    assertEquals(0,rows.getInt(2));
                 }
                 c.rollback(stockCorrection);
                 var submitted=JSON.fromJson("""

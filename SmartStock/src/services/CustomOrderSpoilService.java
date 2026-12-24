@@ -14,7 +14,10 @@ public final class CustomOrderSpoilService {
         @Override public byte[] bytes(){return bytes.clone();}
     }
     static String reason(String value){if(value==null||value.isBlank()||value.trim().length()>2000)throw new IllegalArgumentException("Enter a reason of up to 2000 characters.");return value.trim();}
-    static boolean eligible(String order,String delivery,String returned){return !List.of("DELIVERED","CANCELLED").contains(order)&&!"DELIVERED".equals(delivery)&&!"FULL".equals(returned);}
+    // A replacement after delivery consumes stock without reopening the sale.
+    static boolean eligible(String order,String returned){
+        return !"CANCELLED".equals(order) && !"FULL".equals(returned);
+    }
     public static List<Map<String,Object>> search(Connection c,int location,String query)throws SQLException{
         String q=query==null?"":query.trim();if(q.length()>120)throw new IllegalArgumentException("Search is too long.");
         return rows(c,"SELECT custom_order_id AS \"orderId\",order_number AS \"number\",customer_name AS customer,status FROM custom_orders WHERE location_id=? AND (?='' OR order_number ILIKE ? OR customer_name ILIKE ?) ORDER BY created_at DESC LIMIT 50",location,q,"%"+q+"%","%"+q+"%");
@@ -37,7 +40,7 @@ public final class CustomOrderSpoilService {
           """).replace("__CUSTOM_STORE__",Integer.toString(location)),order,location);
         var addons=rows(c,"SELECT a.custom_order_line_id AS \"lineId\",a.print_material_name AS material,a.print_size_name AS size,a.print_description AS description FROM custom_order_line_print_addons a JOIN custom_order_lines l ON l.custom_order_line_id=a.custom_order_line_id WHERE l.custom_order_id=? ORDER BY a.sort_order,a.custom_order_line_print_addon_id",order);
         for(var line:lines){
-            line.put("eligible",eligible(String.valueOf(orders.get(0).get("status")),String.valueOf(line.get("delivery")),String.valueOf(line.get("returned"))));
+            line.put("eligible",eligible(String.valueOf(orders.get(0).get("status")),String.valueOf(line.get("returned"))));
             line.put("addons",addons.stream().filter(a->Objects.equals(a.get("lineId"),line.get("lineId"))).toList());
         }
         var reports=rows(c,"""
@@ -64,9 +67,10 @@ public final class CustomOrderSpoilService {
         // Lock the order first, then line, then parent item and variant for consistent stock updates.
         var locked=rows(c,"SELECT status FROM custom_orders WHERE custom_order_id=? AND location_id=? FOR UPDATE",order,location);
         if(locked.isEmpty())throw new IllegalArgumentException("Order unavailable at this store.");
-        var data=rows(c,"SELECT custom_item_id,custom_variant_id,COALESCE(variant_name,'') AS variant,delivery_status,return_status FROM custom_order_lines WHERE custom_order_id=? AND custom_order_line_id=? FOR UPDATE",order,line);
+        var data=rows(c,"SELECT custom_item_id,custom_variant_id,return_status FROM custom_order_lines WHERE custom_order_id=? AND custom_order_line_id=? FOR UPDATE",order,line);
         if(data.isEmpty())throw new IllegalArgumentException("Order line unavailable.");var l=data.get(0);
-        if(!eligible(locked.get(0).get("status").toString(),String.valueOf(l.get("delivery_status")),String.valueOf(l.get("return_status"))))throw new IllegalArgumentException("Only active, undelivered lines can have new spoils.");
+        if(!eligible(locked.get(0).get("status").toString(),String.valueOf(l.get("return_status"))))
+            throw new IllegalArgumentException("Cannot record a spoil for a cancelled order or a fully returned line.");
         Long item=l.get("custom_item_id")==null?null:((Number)l.get("custom_item_id")).longValue(),variant=l.get("custom_variant_id")==null?null:((Number)l.get("custom_variant_id")).longValue();
         boolean deduct=false;
         if(item!=null){var items=rows(c,"SELECT COALESCE(product_type,'INVENTORY') AS product_type FROM custom_order_items WHERE custom_item_id=? FOR UPDATE",item);if(items.isEmpty())throw new IllegalArgumentException("The original item is unavailable.");deduct="INVENTORY".equals(items.get(0).get("product_type"));}

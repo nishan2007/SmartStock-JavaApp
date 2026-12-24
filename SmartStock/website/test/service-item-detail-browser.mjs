@@ -32,4 +32,13 @@ await page.setViewportSize({width:1400,height:1000});await page.goto('http://127
 await plaqueCard.click();dialog=page.getByRole('dialog',{name:'Regular plaque details'});assert.equal(await dialog.locator('.service-related-plaques button').count(),3);await dialog.getByRole('button',{name:'View Sublimation plaque (Hearts)',exact:true}).click();dialog=page.getByRole('dialog',{name:'Sublimation plaque details'});await dialog.getByRole('button',{name:'Design this plaque',exact:true}).click();await dialog.getByRole('region',{name:'Sublimation plaque designer',exact:true}).waitFor();await dialog.getByRole('button',{name:'Item photo',exact:true}).click();
 await dialog.locator('.plaque-photo-edit .out-of-stock-watermark').waitFor();
 await dialog.getByRole('button',{name:'Back to item photos',exact:false}).click();assert.deepEqual(errors,[]);console.log('Out-of-stock overlays, main/additional photos, colour/size combinations, missing photos, related plaques, designer access and mobile dialog passed.');
+await dialog.getByRole('button',{name:'Close item details'}).click();
+await plaqueCard.click();
+dialog=page.getByRole('dialog',{name:'Regular plaque details'});
+await dialog.getByRole('button',{name:'Ask about this plaque'}).click();
+const enquiry=page.getByRole('region',{name:'Contact us for pricing'});
+await enquiry.getByText('Regular plaque (Diamond) · 8.5x7.5',{exact:true}).waitFor();
+assert.match(await enquiry.innerText(),/laser engraving on an item supplied by Deckers/);
+assert.deepEqual(errors,[]);
+console.log('Plaque pricing enquiry kept the selected shape and size.');
 }finally{await browser?.close();server.kill();}

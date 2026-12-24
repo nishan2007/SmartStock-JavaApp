@@ -159,6 +159,11 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261115120000_product_ad_drafts.sql"
             ,"database/migrations/v1_after/20261115130000_product_ad_rejection_reason.sql"
             ,"database/migrations/v1_after/20261215120000_product_ad_review_claims.sql"
+            ,"database/migrations/v1_after/20261222120000_custom_store_transfers.sql"
+            ,"database/migrations/v1_after/20261222130000_permanent_custom_skus.sql"
+            ,"database/migrations/v1_after/20261223120000_deckers_tv.sql"
+            ,"database/migrations/v1_after/20261223130000_deckers_tv_playlists.sql"
+            ,"database/migrations/v1_after/20261223150000_deckers_tv_presentation.sql"
             ,"database/migrations/v1_after/20261119120000_shared_mobile_management.sql"
             ,"database/migrations/v1_after/20261119130000_mobile_home_screen_links.sql"
             ,"database/migrations/v1_after/20261121120000_employee_photo_framing.sql"
@@ -178,6 +183,7 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261202120000_display_power_schedule.sql"
             ,"database/migrations/v1_after/20261202130000_device_auto_launch.sql"
             ,"database/migrations/v1_after/20261202140000_lan_support.sql"
+            ,"database/migrations/v1_after/20261223140000_employee_social_profiles.sql"
     );
     private static final List<String> CLOUD_POST_V1 = List.of(
             "database/migrations/v1_after/20260809190000_revoke_anon_security_definer_execute.sql",
@@ -229,6 +235,7 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261202120000_display_power_schedule.sql"
             ,"database/migrations/v1_after/20261202130000_device_auto_launch.sql"
             ,"database/migrations/v1_after/20261209140100_studio_image_gen_permission_cloud.sql"
+            ,"database/migrations/v1_after/20261223140000_employee_social_profiles.sql"
     );
     private static final Set<String> VALIDATED_LOCAL_DATABASES =
             ConcurrentHashMap.newKeySet();
@@ -987,6 +994,19 @@ public final class SchemaContractService {
         ensureProductMergesUpgrade(connection);
         ensureProductAdDraftsUpgrade(connection);
         ensureLocalColumnUpgrade(connection, "product_ad_drafts", "review_until", "database/migrations/v1_after/20261215120000_product_ad_review_claims.sql");
+        ensureLocalColumnUpgrade(connection, "store_transfer_items", "custom_variant_id", "database/migrations/v1_after/20261222120000_custom_store_transfers.sql");
+        ensureLocalUpgrade(connection, "permanent custom SKUs", () -> {
+            try (var ps = connection.prepareStatement("SELECT to_regprocedure('public.assign_permanent_custom_sku()') IS NOT NULL");
+                 var rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }, "database/migrations/v1_after/20261222130000_permanent_custom_skus.sql");
+        ensureLocalColumnUpgrade(connection, "deckers_tv_screens", "revision",
+                "database/migrations/v1_after/20261223120000_deckers_tv.sql");
+        ensureLocalColumnUpgrade(connection, "deckers_tv_screens", "catalog_ads",
+                "database/migrations/v1_after/20261223130000_deckers_tv_playlists.sql");
+        ensureLocalColumnUpgrade(connection, "deckers_tv_screens", "presentation",
+                "database/migrations/v1_after/20261223150000_deckers_tv_presentation.sql");
         ensureSharedMobileManagementUpgrade(connection);
         ensureMobileHomeScreenLinksUpgrade(connection);
         ensureLocalUpgrade(connection, "employee web", () ->
@@ -1005,6 +1025,7 @@ public final class SchemaContractService {
         ensureMobileDeviceRememberLoginUpgrade(connection);
         ensureMobileDeviceInfoUpgrade(connection);
         ensureEmployeePhotoFramingUpgrade(connection);
+        ensureLocalColumnUpgrade(connection, "users", "social_profiles", "database/migrations/v1_after/20261223140000_employee_social_profiles.sql");
         ensurePayrollWebUpgrade(connection);
         ensureStoreKeysUpgrade(connection);
         ensureCustomerAccountWebUpgrade(connection);

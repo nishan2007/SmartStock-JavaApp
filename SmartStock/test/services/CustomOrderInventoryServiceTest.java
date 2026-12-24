@@ -27,7 +27,7 @@ class CustomOrderInventoryServiceTest {
                 if(op.getName().equals("executeQuery"))return Proxy.newProxyInstance(ResultSet.class.getClassLoader(),new Class[]{ResultSet.class},(r,read,values)->switch(read.getName()){
                     case "next"->true;
                     case "getBigDecimal"->new BigDecimal("100");
-                    case "getString"->"Pen";
+                    case "getString"->query.startsWith("SELECT COALESCE(product_type")?"INVENTORY":"Pen";
                     case "getObject"->7;
                     case "getBoolean"->restocked;
                     default->fallback(read.getReturnType());
@@ -46,7 +46,8 @@ class CustomOrderInventoryServiceTest {
     @Test void rejectsOutOfStockWithoutRecordingMovement() {
         List<String> sql=new ArrayList<>();
         assertThrows(SQLException.class,()->CustomOrderInventoryService.consume(database(0,false,sql),1,2,7,1,1,"Staff","device","Register"));
-        assertEquals(1,sql.size());assertTrue(sql.get(0).contains("quantity_on_hand>=?"));
+        assertTrue(sql.stream().anyMatch(q->q.contains("quantity_on_hand>=?")));
+        assertFalse(sql.stream().anyMatch(q->q.contains("inventory_movements")));
     }
     @Test void earlierPartialRefundCannotRestockSameItemTwice() throws Exception {
         List<String> sql=new ArrayList<>();

@@ -37,6 +37,8 @@ class ReturnReceiptFormatterTest {
         assertTrue(text.contains("Wrong size"));
 
         String reprint = ReturnReceiptFormatter.formatText(receipt, settings, true);
+        ReceiptPaperTest.assertRollLayout(ReturnReceiptPrinter.formatEscPos(receipt, settings, false), text);
+        ReceiptPaperTest.assertRollLayout(ReturnReceiptPrinter.formatEscPos(receipt, settings, true), reprint);
         assertTrue(reprint.contains("DUPLICATE / REPRINT"));
     }
 }

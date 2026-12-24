@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 class CustomOrdersNewOrderTabPanel extends JPanel {
-    private final JPanel entryCards=new JPanel(new CardLayout());
     private final JLabel cartCount=new JLabel(),cartAmount=new JLabel();
     private final JLabel cartBase=new JLabel(),cartPrint=new JLabel(),paymentBase=new JLabel(),paymentPrint=new JLabel();
     private final JLabel paymentItemCount=new JLabel("Items"),adjustment=new JLabel();
@@ -28,7 +27,6 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     private OrderPieceTable pieces;
     private OrderPrintPanel printing;
     private OrderCartScan cartScan;
-    private boolean advanced;
     final DefaultListModel<String> quantitySummaryModel=new DefaultListModel<>();
     final JList<String> quantitySummaryList=new JList<>(quantitySummaryModel);
     final JToggleButton cartExpansionButton=new JToggleButton("Show individual cart lines ▸");
@@ -231,13 +229,9 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         balanceDueLabel = new JLabel("Balance Due: $0");
         styleFormControls();
 
-        JPanel details=buildLinesStep(handler,itemLookupButton);
-        entryCards.add(buildCart(handler),"Cart");
-        JPanel editor=new JPanel(new BorderLayout());
-        editor.add(shortcut("Back to order items",handler::closeEditor),BorderLayout.NORTH);
-        editor.add(details);
-        entryCards.add(editor,"Details");
-        stepCards.add(entryCards,"Lines");
+        // Initialize shared controls without mounting the retired editor.
+        buildLinesStep(handler,itemLookupButton);
+        stepCards.add(buildCart(handler),"Lines");
         stepCards.add(buildReviewStep(), "Review");
         stepCards.add(buildConfirmation(handler), "Confirm");
 
@@ -316,7 +310,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         pricePendingBox.setOpaque(false);pricePendingBox.setForeground(TEXT);
         pricePendingBox.setToolTipText("Requires permission or a manager override when saving. Optional deposits are accepted.");
         pricePendingBox.addActionListener(e -> handler.pendingPricingChanged());
-        addField(topFields, topGbc, 3, "Pricing:", pricePendingBox);
+        pricePendingBox.setText("Price pending");
         addField(topFields, topGbc, 4, "Sizes:", sizeSetEditor);
 
         addField(leftColumn, leftGbc, 0, "Price / Rate:", buildPriceRatePanel());
@@ -470,12 +464,6 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         return panel;
     }
 
-    void showDetails(boolean show) {
-        advanced=show;
-        ((CardLayout)entryCards.getLayout()).show(entryCards,show?"Details":"Cart");
-    }
-
-    boolean inDetails(){return advanced;}
     boolean hasUnappliedPrint(){return printing.unfinished();}
 
     void cartCatalog(List<PrintMaterialOption> materials,List<String> placements) {
@@ -507,7 +495,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     }
 
     private JComponent buildCart(Handler handler) {
-        pieces=new OrderPieceTable(selection->printing.selected(selection),handler::resize);
+        pieces=new OrderPieceTable(selection->printing.selected(selection),handler::resize,handler::editPiece);
         printing=new OrderPrintPanel(handler::replaceCart,pieces::choose);
         JPanel tools=new JPanel(new GridLayout(1,0,6,0));tools.setOpaque(false);
         for(String text:List.of("Custom","Inventory","Manual","Customer","Quick Picks")){
@@ -528,9 +516,8 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
             tools.add(b);
         }
         JPanel actions=new JPanel(new GridLayout(1,0,6,0));actions.setOpaque(false);
-        actions.add(shortcut("Item details",()->showDetails(true)));
-        actions.add(shortcut("Edit notes",()->pieces.editNotes(handler::replaceCart)));
-        actions.add(shortcut("Edit piece",()->handler.editPiece(pieces.highlighted())));
+        actions.add(shortcut("Edit",()->handler.editPiece(pieces.highlighted())));
+        actions.add(shortcut("Pricing",()->handler.piecePricing(pieces.highlighted())));
         actions.add(shortcut("Files",()->handler.pieceFiles(pieces.highlighted())));
         actions.add(shortcut("Remove checked",()->handler.deletePieces(pieces.checked())));
         for(Component c:actions.getComponents())((JButton)c).setBorder(new EmptyBorder(7,2,7,2));
@@ -539,7 +526,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         cartAmount.setForeground(DeckersPalette.dark()?TEXT:DeckersPalette.PURPLE);
         JPanel left=OrderWorkspaceLayout.section("Order items",tools,OrderWorkspaceLayout.grow(pieces),actions);
         var header=(JLabel)((BorderLayout)left.getLayout()).getLayoutComponent(BorderLayout.NORTH);
-        cartScan=new OrderCartScan(handler::lookupScan,handler::addScan);
+        cartScan=new OrderCartScan(handler::lookupScan,handler::addScan,handler::scanCatalog);
         JPanel title=new JPanel(new BorderLayout(14,0));
         title.setOpaque(false);
         title.add(header,BorderLayout.WEST);
@@ -754,6 +741,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         panel.setBackground(PANEL);
+        cartTools.add(pricePendingBox);
         cartTools.add(clearOrderButton);
         cartTools.add(holdCartButton);
         cartTools.add(resumeCartButton);
@@ -832,9 +820,6 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     void configureAmendment(String title, JLabel balance, Runnable details, Runnable save, Runnable close) {
         amending = true;
-        showDetails(true);
-        var editor=(JPanel)entryCards.getComponent(1);
-        ((BorderLayout)editor.getLayout()).getLayoutComponent(BorderLayout.NORTH).setVisible(false);
         BorderLayout layout = (BorderLayout)getLayout();
         remove(layout.getLayoutComponent(BorderLayout.NORTH));
         remove(layout.getLayoutComponent(BorderLayout.SOUTH));
@@ -862,7 +847,6 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         editDetails.addActionListener(e -> details.run());
         commit.addActionListener(e -> save.run());
         add(actions,BorderLayout.SOUTH);
-        showCartLines();
     }
 
     void showCustomerConflict() {
@@ -874,7 +858,6 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     void showLinesStep() {
         cartScan.reset();
-        showDetails(false);
         currentStep = 0;
         stepLayout.show(stepCards, "Lines");
         updateStepButtons();
@@ -1318,11 +1301,12 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         addLineButton.setText("Update Set");
     }
     interface Handler {
-        default void closeEditor(){}
         default void chooseItems(String source){}
+        default java.util.List<services.CustomOrderDataService.CustomItemOption> scanCatalog(){return java.util.List.of();}
         default OrderCartScan.Result lookupScan(String code)throws Exception{throw new UnsupportedOperationException();}
         default void addScan(OrderCartScan.Match match){throw new UnsupportedOperationException();}
         default void editPiece(List<CustomOrders.CartLine> lines){}
+        default void piecePricing(List<CustomOrders.CartLine> lines){}
         default void pieceFiles(List<CustomOrders.CartLine> lines){}
         default void deletePieces(List<CustomOrders.CartLine> lines){}
         default void replaceCart(List<CustomOrders.CartLine> lines){}

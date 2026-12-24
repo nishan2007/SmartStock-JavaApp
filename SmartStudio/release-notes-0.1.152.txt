@@ -1,0 +1,1 @@
+SmartStudio 0.1.152 lets you print oversized sublimation transfers on 11 x 17 paper or divide them across sheets at actual size. Paper selection is now available in Print Setup as well as Layout.

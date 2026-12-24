@@ -8,6 +8,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LinkedRisoTest {
     @TempDir Path folder;
+    @Test void latePreviewPreservesLinkedFramesAndMasterInkWithoutRenderingOtherArtwork(){
+        var p=document();
+        var story=p.pages.get(0).objects.get(0);
+        story.type="TEXT";
+        story.story="linked";
+        p.stories.put("linked","Text across pages");
+        p.pages.add(new Publication.Page());
+        p.pages.get(1).reference=true;
+        p.pages.add(document().pages.get(0));
+        var master=document().pages.get(0);
+        master.name="Shared";
+        p.masters.add(master);
+        p.pages.get(2).master=master.name;
+        var sub=LinkedRiso.add(p,2);
+        LinkedRiso.assign(p,2,List.of(master.objects.get(0).id),sub.id);
+        var preview=LinkedRiso.previewDocument(p,2,sub.id);
+        assertEquals(List.of(story),preview.pages.get(0).objects);
+        assertTrue(preview.pages.get(1).reference);
+        assertTrue(preview.pages.get(2).objects.isEmpty());
+        assertEquals(1,preview.masters.get(0).objects.size());
+        var image=LinkedRiso.preview(p,2,sub.id,600);
+        assertEquals(java.awt.Color.BLACK.getRGB(),image.getRGB(100,100));
+        assertEquals(java.awt.Color.WHITE.getRGB(),image.getRGB(350,100));
+        assertEquals(2,master.objects.size());
+        assertEquals(2,p.pages.get(2).objects.size());
+    }
     Publication document(){var p=new Publication();p.width=60;p.height=40;p.print.width=p.print.height=100;p.print.left=p.print.right=p.print.top=p.print.bottom=10;p.print.quantity=1;p.print.cropMarks=false;p.print.alignment="TOP_LEFT";for(int i=0;i<2;i++){var e=new Publication.Element();e.type="RECT";e.x=5+i*25;e.y=5;e.width=10;e.height=10;e.fill="#000000";e.stroke="none";p.pages.get(0).objects.add(e);}return p;}
     @Test void linksFollowSourceEditsReorderingAndNewObjectsStayUnassigned()throws Exception{
         var p=document();var first=p.pages.get(0).objects.get(0);var sub=LinkedRiso.add(p,0);LinkedRiso.assign(p,0,List.of(first.id),sub.id);first.x=17;first.width=12;first.fill="#ff0000";Collections.reverse(p.pages.get(0).objects);var linked=LinkedRiso.visible(p,0,sub.id).get(0);assertSame(first,linked);assertEquals(17,linked.x);assertEquals(12,linked.width);assertEquals("#ff0000",linked.fill);

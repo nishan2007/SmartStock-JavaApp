@@ -88,6 +88,10 @@ final class OrderPieceTable extends JPanel {
     };
     final JTable table=new JTable(model);
     OrderPieceTable(Consumer<List<CartLine>> changed,BiConsumer<List<CartLine>,Integer> resize){
+        this(changed,resize,ignored->{});
+    }
+    OrderPieceTable(Consumer<List<CartLine>> changed,BiConsumer<List<CartLine>,Integer> resize,
+                    Consumer<List<CartLine>> edit){
         super(new BorderLayout(0,8));
         this.changed=changed;this.resize=resize;
         setOpaque(false);
@@ -117,9 +121,14 @@ final class OrderPieceTable extends JPanel {
         table.addMouseListener(new MouseAdapter(){
             @Override public void mouseClicked(MouseEvent e){
                 int i=table.rowAtPoint(e.getPoint()),j=table.columnAtPoint(e.getPoint());
-                if(i<0||j<0||e.getClickCount()!=1||!SwingUtilities.isLeftMouseButton(e))return;
+                if(i<0||j<0||!SwingUtilities.isLeftMouseButton(e))return;
                 Row row=rows.get(i);
                 int x=e.getX()-table.getCellRect(i,j,true).x;
+                if(e.getClickCount()==2 && (j>=3 || j==1 && !(row.depth==0 && x>=24 && x<66))){
+                    edit.accept(row.members);
+                    return;
+                }
+                if(e.getClickCount()!=1)return;
                 if(j==0) toggle(row);
                 else if(j==1 && row.depth==0 && x>=24 && x<66)photo(row);
                 else if(j==1)expand(row);
@@ -169,30 +178,6 @@ final class OrderPieceTable extends JPanel {
     }
     List<CartLine> checked(){return pieces.stream().filter(l->selected.contains(l.identity().id())).toList();}
     List<CartLine> highlighted(){int i=table.getSelectedRow();return i<0?List.of():rows.get(i).members;}
-    void editNotes(Consumer<List<CartLine>> replace){
-        var members=highlighted();
-        if(members.isEmpty()||members.stream().anyMatch(l->!editable(l))){
-            JOptionPane.showMessageDialog(this,"Highlight an editable item, set or piece first.");
-            return;
-        }
-        var first=variation(members.get(0));
-        if(members.stream().anyMatch(l->!first.equals(variation(l)))){
-            JOptionPane.showMessageDialog(this,"Expand the item and highlight one set to edit its notes.");
-            return;
-        }
-        var notes=new JTextArea(first.notes(),6,36);
-        notes.setLineWrap(true);
-        notes.setWrapStyleWord(true);
-        notes.setBackground(DeckersPalette.fieldBackground());
-        notes.setForeground(DeckersPalette.text());
-        if(JOptionPane.showConfirmDialog(this,new Object[]{members.size()+" × "+first.product().label(),new JScrollPane(notes)},
-                "Description / notes",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)!=JOptionPane.OK_OPTION)return;
-        if(first.notes().equals(notes.getText().strip()))return;
-        var ids=new HashSet<String>();
-        for(var member:members)ids.add(member.identity().id());
-        try{replace.accept(OrderPieces.withNotes(pieces,ids,notes.getText()));}
-        catch(IllegalArgumentException e){JOptionPane.showMessageDialog(this,e.getMessage());}
-    }
     void choose(Collection<CartLine> lines){
         selected.clear();
         for(var l:lines)if(editable(l))selected.add(l.identity().id());

@@ -340,36 +340,86 @@ final class LanCustomerAccountService {
     }
 
     static List<Map<String,Object>> openBalances(Connection c,int customerId,int userId)throws Exception{
+        return openBalances(c,customerId,userId,false);
+    }
+
+    static List<Map<String,Object>> openBalances(Connection c,int customerId,int userId,boolean includeItems)throws Exception{
         require(c,userId,"CUSTOMER_ACCOUNTS");CustomerAccountLedgerService.repairCustomerBalance(c,customerId);
         // Cross-store ledger entries are not manual charges at this store.
         BigDecimal localCredit=BigDecimal.ZERO;
         try(PreparedStatement ps=c.prepareStatement("SELECT GREATEST(COALESCE(SUM("+CustomerAccountLedgerService.balanceDeltaSql("t")+"),0),0) FROM customer_account_transactions t WHERE customer_id=?")){
             ps.setInt(1,customerId);try(ResultSet rs=ps.executeQuery()){if(rs.next())localCredit=money(rs.getBigDecimal(1));}
         }
-        return readOpenBalances(c,customerId,localCredit);
+        return readOpenBalances(c,customerId,localCredit,includeItems);
     }
 
     static List<Map<String,Object>> readOpenBalances(Connection c,int customerId,BigDecimal localCredit)throws SQLException{
+        return readOpenBalances(c,customerId,localCredit,false);
+    }
+
+    // Keep lines and balances in one database snapshot. Payment allocation only needs the summary.
+    private static final String STATEMENT_ITEMS = """
+            CASE x.document_type
+              WHEN 'SALE' THEN (
+                SELECT json_agg(json_build_object(
+                    'name',coalesce(nullif(trim(i.item_name),''),p.name,'Item'),
+                    'quantity',i.quantity,'amount',coalesce(i.loyalty_net_amount,i.quantity*i.unit_price),
+                    'returnedQty',(SELECT coalesce(sum(r.quantity),0) FROM sale_return_items r WHERE r.sale_item_id=i.sale_item_id)
+                ) ORDER BY i.sale_item_id)
+                FROM sale_items i LEFT JOIN products p ON p.product_id=i.product_id WHERE i.sale_id=x.document_id)
+              WHEN 'INVOICE' THEN (
+                SELECT json_agg(json_build_object('name',i.item_name,'quantity',i.quantity_invoiced,'amount',i.line_total)
+                                ORDER BY i.sort_order,i.invoice_line_id)
+                FROM invoice_lines i WHERE i.invoice_id=x.document_id)
+              WHEN 'CUSTOM_ORDER' THEN (
+                SELECT json_agg(json_build_object(
+                    'name',concat_ws(' ',i.item_name,nullif(i.variant_name,'')),
+                    'quantity',greatest(1,(i.quick_pick_snapshot->>'quantity')::int),
+                    'amount',i.line_total,'refunded',i.returned_amount
+                ) ORDER BY i.sort_order,i.custom_order_line_id)
+                FROM custom_order_lines i WHERE i.custom_order_id=x.document_id)
+            END
+            """;
+
+    static List<Map<String,Object>> readOpenBalances(Connection c,int customerId,BigDecimal localCredit,boolean includeItems)throws SQLException{
         List<Map<String,Object>>out=new ArrayList<>();
         String sql="""
-          SELECT document_type,document_id,document_number,created_at,total,paid,balance FROM (
+          SELECT document_type,document_id,document_number,created_at,total,paid,balance,delivered,%s AS items FROM (
             SELECT 'SALE' document_type,sale_id::bigint document_id,COALESCE(receipt_number,'Sale #'||sale_id) document_number,created_at,
               GREATEST(COALESCE(total_amount,0)-COALESCE(returned_amount,0),0) total,COALESCE(amount_paid,0) paid,
-              GREATEST(GREATEST(COALESCE(total_amount,0)-COALESCE(returned_amount,0),0)-COALESCE(amount_paid,0),0) balance
+              GREATEST(GREATEST(COALESCE(total_amount,0)-COALESCE(returned_amount,0),0)-COALESCE(amount_paid,0),0) balance,
+              false AS delivered
             FROM sales WHERE customer_id=? AND payment_method='ACCOUNT' AND COALESCE(payment_status,'PAID')<>'PAID'
-            UNION ALL SELECT 'INVOICE',invoice_id,COALESCE(NULLIF(invoice_number,''),'Invoice '||invoice_id),created_at,COALESCE(total_amount,0),COALESCE(amount_paid,0),COALESCE(balance_due,0)
+            UNION ALL SELECT 'INVOICE',invoice_id,COALESCE(NULLIF(invoice_number,''),'Invoice '||invoice_id),created_at,COALESCE(total_amount,0),COALESCE(amount_paid,0),COALESCE(balance_due,0),false
             FROM invoices i WHERE customer_id=? AND COALESCE(payment_status,'UNPAID')<>'PAID' AND COALESCE(balance_due,0)>0
               AND COALESCE(status,'OPEN')<>'CANCELLED'
               AND EXISTS(SELECT 1 FROM customer_account_transactions t WHERE t.customer_id=i.customer_id
                 AND t.invoice_id=i.invoice_id AND t.transaction_type='INVOICE_CREDIT')
-            UNION ALL SELECT 'CUSTOM_ORDER',custom_order_id,COALESCE(NULLIF(order_number,''),'Custom Order '||custom_order_id),created_at,COALESCE(total_amount,0),COALESCE(amount_paid,0),COALESCE(balance_due,0)
-            FROM custom_orders WHERE customer_id=? AND order_type='CUSTOM' AND COALESCE(payment_status,'UNPAID')<>'PAID' AND COALESCE(balance_due,0)>0
+            UNION ALL SELECT 'CUSTOM_ORDER',custom_order_id,COALESCE(NULLIF(order_number,''),'Custom Order '||custom_order_id),
+              created_at,COALESCE(total_amount,0),COALESCE(amount_paid,0),COALESCE(balance_due,0),display_status='DELIVERED'
+            FROM %s orders WHERE customer_id=? AND order_type='CUSTOM' AND COALESCE(payment_status,'UNPAID')<>'PAID' AND COALESCE(balance_due,0)>0
               AND NOT COALESCE(invoice_billed,FALSE) AND COALESCE(status,'')<>'CANCELLED'
-            UNION ALL SELECT 'MINUTES',minutes_id,'MIN-'||minutes_id||COALESCE(' / '||NULLIF(destination_phone, ''), ''),created_at,amount,amount_paid,amount-amount_paid
+            UNION ALL SELECT 'MINUTES',minutes_id,'MIN-'||minutes_id||COALESCE(' / '||NULLIF(destination_phone, ''), ''),created_at,amount,amount_paid,amount-amount_paid,false
             FROM phone_minutes_sales WHERE customer_id=? AND payment_method='CREDIT' AND reversed_at IS NULL
           ) x WHERE balance>0 ORDER BY created_at,document_type,document_id
-          """;
-        BigDecimal documentedCredit=BigDecimal.ZERO;try(PreparedStatement ps=c.prepareStatement(sql)){for(int i=1;i<=4;i++)ps.setInt(i,customerId);try(ResultSet rs=ps.executeQuery()){while(rs.next()){String type=rs.getString(1);BigDecimal due=money(rs.getBigDecimal(7));out.add(map("documentType",type,"documentId",rs.getLong(2),"documentNumber",rs.getString(3),"createdAtEpochMillis",epoch(rs.getTimestamp(4)),"total",money(rs.getBigDecimal(5)),"paid",money(rs.getBigDecimal(6)),"balanceDue",due));if(!"CUSTOM_ORDER".equals(type))documentedCredit=documentedCredit.add(due);}}}
+          """.formatted(includeItems?STATEMENT_ITEMS:"NULL",LanCustomOrderWorkflowService.ORDERS_WITH_DELIVERY_STATUS);
+        BigDecimal documentedCredit=BigDecimal.ZERO;
+        try(PreparedStatement ps=c.prepareStatement(sql)){
+            for(int i=1;i<=4;i++)ps.setInt(i,customerId);
+            try(ResultSet rs=ps.executeQuery()){
+                while(rs.next()){
+                    String type=rs.getString(1);
+                    BigDecimal due=money(rs.getBigDecimal(7));
+                    var entry=map("documentType",type,"documentId",rs.getLong(2),"documentNumber",rs.getString(3),
+                            "createdAtEpochMillis",epoch(rs.getTimestamp(4)),"total",money(rs.getBigDecimal(5)),
+                            "paid",money(rs.getBigDecimal(6)),"balanceDue",due,"delivered",rs.getBoolean(8));
+                    String items=rs.getString(9);
+                    if(items!=null)entry.put("items",com.google.gson.JsonParser.parseString(items));
+                    out.add(entry);
+                    if(!"CUSTOM_ORDER".equals(type))documentedCredit=documentedCredit.add(due);
+                }
+            }
+        }
         BigDecimal unattributed=localCredit.subtract(documentedCredit).max(BigDecimal.ZERO);if(unattributed.signum()>0)out.add(0,map("documentType","ACCOUNT","documentId",0L,"documentNumber","Manual / Unattributed Account Credit","createdAtEpochMillis",0L,"total",unattributed,"paid",BigDecimal.ZERO,"balanceDue",unattributed));
         return out;
     }
@@ -497,10 +547,10 @@ final class LanCustomerAccountService {
                     COALESCE(t.minutes_id,t.invoice_id,t.custom_order_id,t.sales_order_id,t.sale_id::bigint),
                     COALESCE('MIN-'||m.minutes_id||COALESCE(' / '||NULLIF(m.destination_phone, ''), ''),i.invoice_number,co.order_number,s.receipt_number,t.payment_id,''),COALESCE(t.payment_method,''),COALESCE(t.payment_reference,''),
                     t.sale_id,t.custom_order_id,t.invoice_id,NULL::bigint,COALESCE(t.amount,0),COALESCE(t.note,''),
-                    COALESCE(s.payment_status,co.payment_status,i.payment_status,CASE WHEN m.reversed_at IS NOT NULL THEN 'REVERSED' WHEN m.amount_paid>=m.amount THEN 'PAID' WHEN m.amount_paid>0 THEN 'PARTIAL' ELSE 'UNPAID' END,''),COALESCE(i.status,co.status,s.status,CASE WHEN m.reversed_at IS NOT NULL THEN 'REVERSED' ELSE 'ACTIVE' END,''),
+                    COALESCE(s.payment_status,co.payment_status,i.payment_status,CASE WHEN m.reversed_at IS NOT NULL THEN 'REVERSED' WHEN m.amount_paid>=m.amount THEN 'PAID' WHEN m.amount_paid>0 THEN 'PARTIAL' ELSE 'UNPAID' END,''),COALESCE(i.status,co.display_status,s.status,CASE WHEN m.reversed_at IS NOT NULL THEN 'REVERSED' ELSE 'ACTIVE' END,''),
                     COALESCE(s.total_amount,co.total_amount,i.total_amount,ABS(t.amount)),%s AS balance_delta
                   FROM customer_account_transactions t LEFT JOIN locations l ON l.location_id=t.location_id
-                  LEFT JOIN sales s ON s.sale_id=t.sale_id LEFT JOIN custom_orders co ON co.custom_order_id=t.custom_order_id
+                  LEFT JOIN sales s ON s.sale_id=t.sale_id LEFT JOIN %2$s co ON co.custom_order_id=t.custom_order_id
                   LEFT JOIN invoices i ON i.invoice_id=t.invoice_id LEFT JOIN phone_minutes_sales m ON m.minutes_id=t.minutes_id WHERE t.customer_id=?
                   UNION ALL
                   SELECT 'SALE:'||s.sale_id,NULL::bigint,'',s.created_at,s.location_id,COALESCE(l.name,''),COALESCE(s.user_name,''),
@@ -512,8 +562,8 @@ final class LanCustomerAccountService {
                   SELECT 'CUSTOM_ORDER:'||o.custom_order_id,NULL::bigint,'',o.created_at,o.location_id,COALESCE(o.location_name,l.name,''),COALESCE(o.taken_by_name,''),
                     COALESCE(o.device_name,o.device_id,''),COALESCE(o.cash_drawer_name,''),'CUSTOM_ORDER','CUSTOM_ORDER',o.custom_order_id,COALESCE(o.order_number,''),
                     COALESCE(o.payment_method,''),COALESCE(o.payment_reference,''),NULL::integer,o.custom_order_id,NULL::bigint,NULL::bigint,
-                    COALESCE(o.total_amount,0),COALESCE(o.order_notes,''),COALESCE(o.payment_status,''),COALESCE(o.status,''),COALESCE(o.total_amount,0),COALESCE(o.total_amount,0)
-                  FROM custom_orders o LEFT JOIN locations l ON l.location_id=o.location_id WHERE o.customer_id=?
+                    COALESCE(o.total_amount,0),COALESCE(o.order_notes,''),COALESCE(o.payment_status,''),COALESCE(o.display_status,''),COALESCE(o.total_amount,0),COALESCE(o.total_amount,0)
+                  FROM %2$s o LEFT JOIN locations l ON l.location_id=o.location_id WHERE o.customer_id=?
                   UNION ALL
                   SELECT 'QUOTATION:'||q.quotation_id,NULL::bigint,'',q.created_at,q.location_id,COALESCE(q.location_name,l.name,''),COALESCE(q.created_by_name,''),
                     COALESCE(q.device_name,q.device_id,''),'','QUOTATION','QUOTATION',q.quotation_id,COALESCE(q.quotation_number,''),'','',NULL::integer,NULL::bigint,NULL::bigint,q.quotation_id,
@@ -526,7 +576,7 @@ final class LanCustomerAccountService {
                     COALESCE(i.total_amount,0),COALESCE(i.invoice_notes,''),COALESCE(i.payment_status,''),COALESCE(i.status,''),COALESCE(i.total_amount,0),COALESCE(i.balance_due,0)
                   FROM invoices i LEFT JOIN locations l ON l.location_id=i.location_id WHERE i.customer_id=?
                 ) history ORDER BY created_at DESC,event_id DESC
-                """.formatted(CustomerAccountLedgerService.balanceDeltaSql("t"));
+                """.formatted(CustomerAccountLedgerService.balanceDeltaSql("t"),LanCustomOrderWorkflowService.ORDERS_WITH_DELIVERY_STATUS);
         try(PreparedStatement ps=c.prepareStatement(sql)){for(int n=1;n<=5;n++)ps.setInt(n,customerId);try(ResultSet rs=ps.executeQuery()){while(rs.next()){
             Map<String,Object> row=historyMap(rs,false);Long transactionId=(Long)row.get("transactionId");if(includeSignatures&&transactionId!=null)row.put("authorization",authorization(c,transactionId));rows.add(row);}}}
         rows.addAll(CrossStoreCustomerHistoryService.rows(c,customerId,currentLocationId));

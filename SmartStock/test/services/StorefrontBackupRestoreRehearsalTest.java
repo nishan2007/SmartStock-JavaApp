@@ -83,7 +83,7 @@ class StorefrontBackupRestoreRehearsalTest {
                             ResultSet result = statement.executeQuery(
                                     "SELECT MAX(version) FROM storefront.schema_version")) {
                         assertTrue(result.next());
-                        assertEquals(15, result.getInt(1));
+                        assertEquals(19, result.getInt(1));
                     }
                     var localSnapshot = StorefrontService.snapshot(isolated, 1);
                     var syncSnapshot = StorefrontService.publicSyncSnapshot(localSnapshot);

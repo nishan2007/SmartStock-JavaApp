@@ -11,17 +11,59 @@ import javax.print.attribute.standard.MediaPrintableArea;
 /** Sheet layout margins position artwork; they must not clip its external cut marks. */
 final class PublicationPrinting {
     static final double POINTS_PER_MM=72/25.4;
-    private static final double MARK_REACH_MM=2.55; // 2 mm mark + .5 mm offset + half stroke
+    static final double MARK_REACH_MM=2.55; // 2 mm mark + .5 mm offset + half stroke
     private PublicationPrinting(){}
+    static boolean needsLargerSheet(Publication job) {
+        return job.sublimationBleed != null && SheetLayout.pack(job.width, job.height, job.print).capacity() == 0;
+    }
+
+    // Try the larger stock only on an output copy. Preserve rotation and custom margins.
+    static boolean tryTabloid(Publication job) {
+        var sheet = job.print;
+        double width = sheet.width, height = sheet.height;
+        double[] stock = BusinessCardPaper.size("11 × 17", 0, 0);
+        sheet.width = stock[0];
+        sheet.height = stock[1];
+        if (!needsLargerSheet(job)) return true;
+        sheet.width = width;
+        sheet.height = height;
+        return false;
+    }
     // Shift only the print copy. The packer centers the whole grid, even when
     // just its first slot is occupied. Use that slot's final (possibly rotated) size.
-    static void centerSingleTransfer(Publication job) {
+    static void prepareTransferLayout(Publication job) {
         var sheet = job.print;
-        if (job.sublimationBleed == null || job.pages.size() != 1 || sheet.quantity != 1
+        if (job.sublimationBleed == null || sheet.cutAndStack || sheet.booklet
                 || !job.mergeRows.isEmpty() || sheet.skip != 0 || sheet.duplex
                 || Math.abs(sheet.width - 215.9) > .01 || Math.abs(sheet.height - 279.4) > .01) return;
         var layout = SheetLayout.pack(job.width, job.height, sheet);
-        if (layout.capacity() == 0) return;
+        // A full wrap needs the same clearance on every sheet. Relax only
+        // default margins on the output copy. Hardware limits are checked later.
+        if (layout.capacity() == 0) {
+            boolean horizontal = sheet.left == 5 && sheet.right == 5;
+            boolean vertical = sheet.top == 5 && sheet.bottom == 5;
+            for (double margin : new double[]{25.4 / 8, 0}) {
+                if (horizontal) {
+                    sheet.left = sheet.right = margin;
+                    layout = SheetLayout.pack(job.width, job.height, sheet);
+                    if (layout.capacity() > 0) break;
+                    sheet.left = sheet.right = 5;
+                }
+                if (vertical) {
+                    sheet.top = sheet.bottom = margin;
+                    layout = SheetLayout.pack(job.width, job.height, sheet);
+                    if (layout.capacity() > 0) break;
+                    if (horizontal) {
+                        sheet.left = sheet.right = margin;
+                        layout = SheetLayout.pack(job.width, job.height, sheet);
+                        if (layout.capacity() > 0) break;
+                        sheet.left = sheet.right = 5;
+                    }
+                    sheet.top = sheet.bottom = 5;
+                }
+            }
+        }
+        if (layout.capacity() == 0 || job.pages.size() != 1 || sheet.quantity != 1) return;
         var slot = layout.placements().get(0);
         sheet.offsetX = (sheet.width - slot.width()) / 2 - slot.x();
         sheet.offsetY = (sheet.height - slot.height()) / 2 - slot.y();
@@ -46,7 +88,7 @@ final class PublicationPrinting {
         last.sublimationResumePage = 0;
         last.print.quantity = 1;
         last.print.mixPages = false;
-        centerSingleTransfer(last);
+        prepareTransferLayout(last);
         return new LastTransfer(total / capacity, last);
     }
 
@@ -116,35 +158,63 @@ final class PublicationPrinting {
                 if(result==null)result=bounds;else result.add(bounds);
             }
         }
+        if(result==null && p.sublimationBleed!=null)
+            throw new IllegalArgumentException("Transfer including bleed: "+PrintCheck.size(p.width+2*p.print.bleed,p.height+2*p.print.bleed)
+                    +". Available inside sheet margins: "+PrintCheck.size(p.print.width-p.print.left-p.print.right,p.print.height-p.print.top-p.print.bottom)
+                    +". Check rotation and margins or choose larger paper in Print setup.");
         if(result==null)throw new IllegalArgumentException("The item does not fit this sheet.");
         return result;
     }
     static MediaPrintableArea requestedArea(Publication p,PrintService service,PrintRequestAttributeSet settings){
-        return PrintMargins.requestedArea(p.print.width,p.print.height,service,settings);
+        return PrintMargins.requestedArea(p.print.width,p.print.height,service,settings,p.sublimationBleed!=null);
     }
     static void requireFits(Publication p,PageFormat page)throws PrinterException{
+        requireFits(p,page,false);
+    }
+    static boolean needsBleedTrim(Publication p, PageFormat page) {
+        if (p.sublimationBleed == null || p.pages.size() != 1 || p.print.quantity != 1
+                || p.print.duplex || p.print.cutAndStack || !p.mergeRows.isEmpty()) return false;
+        var area = requiredArea(p,false);
+        return area.getWidth() > page.getImageableWidth()/POINTS_PER_MM + .001
+                || area.getHeight() > page.getImageableHeight()/POINTS_PER_MM + .001;
+    }
+    private static void requireFits(Publication p,PageFormat page,boolean allowTrim)throws PrinterException{
         double scale=POINTS_PER_MM;
         if(Math.abs(page.getWidth()-p.print.width*scale)>2||Math.abs(page.getHeight()-p.print.height*scale)>2)
             throw new PrinterException("Printer paper differs from sheet setup. Choose the matching paper and preview again.");
         if (p.sublimationBleed != null) {
             Rectangle2D required = requiredArea(p, false);
-            if (required.getWidth() > page.getImageableWidth() / scale + .001
-                    || required.getHeight() > page.getImageableHeight() / scale + .001)
-                throw new PrinterException("The transfers exceed this printer's imageable area. Choose larger paper or update the sheet setup.");
+            double trim = allowTrim && needsBleedTrim(p,page) ? 2*p.sublimationBleed : 0;
+            double w = required.getWidth()-trim, h = required.getHeight()-trim;
+            double availableW = page.getImageableWidth()/scale, availableH = page.getImageableHeight()/scale;
+            if (w > availableW + .001 || h > availableH + .001)
+                throw new PrinterException("The transfer needs "+PrintCheck.size(w,h)
+                        +". This printer can print "+PrintCheck.size(availableW,availableH)
+                        +". Choose smaller printer margins if supported, or use larger paper.");
         }
         // Preserve actual size. The printable can reposition a layout that fits
         // within the hardware area, without changing card dimensions or capacity.
     }
     static PrintCheck.Report mediaCheck(Publication p,PageFormat actual) throws PrinterException {
-        requireFits(p,actual);
+        requireFits(p,actual,true);
         double width=actual.getImageableWidth()/POINTS_PER_MM;
         double height=actual.getImageableHeight()/POINTS_PER_MM;
         Rectangle2D artwork=requiredArea(p,false), withMarks=requiredArea(p,true);
         java.util.List<String> warnings=java.util.List.of();
-        if(artwork.getWidth()>width+.001||artwork.getHeight()>height+.001)
+        if(needsBleedTrim(p,actual))
+            warnings=java.util.List.of("The finished design fits at 100%. The printer will trim some or all of the bleed outside the red outline. Choose larger paper to keep the full bleed.");
+        else if(artwork.getWidth()>width+.001||artwork.getHeight()>height+.001)
             warnings=java.util.List.of("Artwork may clip at actual size on this printer. Choose larger media or increase the sheet margins.");
         else if(withMarks.getWidth()>width+.001||withMarks.getHeight()>height+.001)
             warnings=java.util.List.of("Trim marks may clip on this printer. Choose larger media or increase the sheet margins.");
+        else if (TransferPlacement.enabled(p)) {
+            double x = pageOffsetX(withMarks, actual);
+            double y = pageOffsetY(withMarks, actual);
+            if (Math.abs(x) > .01 || Math.abs(y) > .01)
+                warnings = java.util.List.of(String.format(java.util.Locale.ROOT,
+                        "Printer margins will move the layout %.2f mm %s and %.2f mm %s. Cancel to reposition it in Preview.",
+                        Math.abs(x), x < 0 ? "left" : "right", Math.abs(y), y < 0 ? "up" : "down"));
+        }
         return new PrintCheck.Report(java.util.List.of("Selected stock "+PrintCheck.size(p.print.width,p.print.height),
                 "Printable area "+PrintCheck.size(width,height)),warnings);
     }
@@ -159,13 +229,19 @@ final class PublicationPrinting {
         return report;
     }
 
+    static Printable reviewedPrintable(Publication p, LastTransfer last, PageFormat reviewed) {
+        return needsBleedTrim(p,reviewed) ? printable(p,true) : printable(p,last);
+    }
     static Printable printable(Publication p){
+        return printable(p,false);
+    }
+    private static Printable printable(Publication p,boolean allowTrim){
         // Keep a bounded cache of full-resolution assets across native raster bands.
         PublicationRenderer renderer=new PublicationRenderer(p,Integer.MAX_VALUE);int count=renderer.sheets();
         return new Printable(){
           public synchronized int print(Graphics graphics,PageFormat page,int index)throws PrinterException{
             if(index<0||index>=count)return Printable.NO_SUCH_PAGE;
-            requireFits(p,page);
+            requireFits(p,page,allowTrim);
             Graphics2D draw=(Graphics2D)graphics.create();
             try{
                 draw.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BICUBIC);
@@ -175,8 +251,12 @@ final class PublicationPrinting {
                 // Prefer preserving cut marks, but prioritize full-size card artwork
                 // when the external marks cannot fit inside the hardware margins.
                 if(bounds.getWidth()>width||bounds.getHeight()>height)bounds=requiredArea(p,false);
-                draw.translate(fitOffset(bounds.getMinX(),bounds.getMaxX(),page.getImageableX()/POINTS_PER_MM,width),
-                        fitOffset(bounds.getMinY(),bounds.getMaxY(),page.getImageableY()/POINTS_PER_MM,height));
+                if(allowTrim && needsBleedTrim(p,page)){
+                    // Center the excess bleed on each constrained axis, even for asymmetric hardware margins.
+                    double w=Math.min(width,bounds.getWidth()), h=Math.min(height,bounds.getHeight());
+                    bounds=new Rectangle2D.Double(bounds.getCenterX()-w/2,bounds.getCenterY()-h/2,w,h);
+                }
+                draw.translate(pageOffsetX(bounds,page), pageOffsetY(bounds,page));
                 // Draw original assets/text into the driver's raster bands. A
                 // separate 300-DPI sheet would discard detail before spooling.
                 renderer.sheet(draw,index);
@@ -184,6 +264,12 @@ final class PublicationPrinting {
             return Printable.PAGE_EXISTS;
           }
         };
+    }
+    private static double pageOffsetX(Rectangle2D bounds, PageFormat page) {
+        return fitOffset(bounds.getMinX(),bounds.getMaxX(),page.getImageableX()/POINTS_PER_MM,page.getImageableWidth()/POINTS_PER_MM);
+    }
+    private static double pageOffsetY(Rectangle2D bounds, PageFormat page) {
+        return fitOffset(bounds.getMinY(),bounds.getMaxY(),page.getImageableY()/POINTS_PER_MM,page.getImageableHeight()/POINTS_PER_MM);
     }
     private static double fitOffset(double start,double end,double printableStart,double length){
         if(end-start>length+0.001)return 0;

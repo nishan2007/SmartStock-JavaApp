@@ -25,10 +25,20 @@ public record CustomOrderSlipData(
         BigDecimal balanceDue,
         String orderNotes,
         List<Line> lines,
-        String loyaltySummary
+        String loyaltySummary,
+        BigDecimal balanceDiscount
 ) {
+    public CustomOrderSlipData(String orderNumber,String customerName,String customerPhone,String customerAccountNumber,
+            LocalDate dueDate,Timestamp createdAt,String takenByName,String locationName,String deviceName,
+            String paymentMethod,String paymentReference,String paymentStatus,BigDecimal totalAmount,
+            BigDecimal amountPaid,BigDecimal balanceDue,String orderNotes,List<Line> lines,String loyaltySummary) {
+        this(orderNumber,customerName,customerPhone,customerAccountNumber,dueDate,createdAt,takenByName,locationName,
+                deviceName,paymentMethod,paymentReference,paymentStatus,totalAmount,amountPaid,balanceDue,orderNotes,
+                lines,loyaltySummary,BigDecimal.ZERO);
+    }
+    public boolean hasBalanceDiscount() { return balanceDiscount != null && balanceDiscount.signum()>0; }
     public CustomOrderSlipData(String orderNumber,String customerName,String customerPhone,String customerAccountNumber,LocalDate dueDate,Timestamp createdAt,String takenByName,String locationName,String deviceName,String paymentMethod,String paymentReference,String paymentStatus,BigDecimal totalAmount,BigDecimal amountPaid,BigDecimal balanceDue,String orderNotes,List<Line> lines){this(orderNumber,customerName,customerPhone,customerAccountNumber,dueDate,createdAt,takenByName,locationName,deviceName,paymentMethod,paymentReference,paymentStatus,totalAmount,amountPaid,balanceDue,orderNotes,lines,"");}
-    public CustomOrderSlipData withLoyaltySummary(String summary){return new CustomOrderSlipData(orderNumber,customerName,customerPhone,customerAccountNumber,dueDate,createdAt,takenByName,locationName,deviceName,paymentMethod,paymentReference,paymentStatus,totalAmount,amountPaid,balanceDue,orderNotes,lines,summary);}
+    public CustomOrderSlipData withLoyaltySummary(String summary){return new CustomOrderSlipData(orderNumber,customerName,customerPhone,customerAccountNumber,dueDate,createdAt,takenByName,locationName,deviceName,paymentMethod,paymentReference,paymentStatus,totalAmount,amountPaid,balanceDue,orderNotes,lines,summary,balanceDiscount);}
 
     public boolean pricePending(){return "PRICE_PENDING".equals(paymentStatus);}
     public boolean storeExpense(){return "STORE_EXPENSE".equals(paymentMethod);}

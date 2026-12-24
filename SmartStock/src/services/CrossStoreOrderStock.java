@@ -43,7 +43,9 @@ final class CrossStoreOrderStock {
                     List<Part> parts=new ArrayList<>();
                     Integer product=r.getObject(4,Integer.class);
                     String kit=r.getString(5);
-                    if(product!=null)parts.add(regular(c,product,1));
+                    if(product!=null){
+                        if(CustomOrderInventoryService.tracksStock(c,product))parts.add(regular(c,product,1));
+                    }
                     else if(kit!=null&&!"null".equals(kit)){
                         var quote=LanJson.create().fromJson(kit,CustomOrderQuickPicks.Quote.class);
                         for(var part:quote.parts())parts.add(regular(c,part.productId(),

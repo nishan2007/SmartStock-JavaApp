@@ -14,9 +14,23 @@ import java.util.List;
 public final class PublicationRenderer {
   private final Publication publication;
   private final int maximumImageSide;
-  private final Map<String, BufferedImage> images = new LinkedHashMap<>(4,.75f,true){
-    protected boolean removeEldestEntry(Map.Entry<String,BufferedImage> eldest){return maximumImageSide==0?size()>0:size()>2;}
-  };
+  private final java.util.function.Function<String, BufferedImage> canvasImages;
+  private final Map<String, BufferedImage> images = new LinkedHashMap<>(4,.75f,true);
+  private long previewPixels;
+
+  private void rememberPreview(String asset, BufferedImage image) {
+    if (maximumImageSide == 0) return; // Full-resolution print and export.
+    // Keep several small pictures hot without retaining a whole large document.
+    // A two-entry cache repeatedly decoded every image on a three-photo page.
+    images.put(asset, image);
+    previewPixels += (long) image.getWidth() * image.getHeight();
+    var oldest = images.values().iterator();
+    while (images.size() > 64 || previewPixels > 16L * 1024 * 1024) {
+      var evicted = oldest.next();
+      previewPixels -= (long) evicted.getWidth() * evicted.getHeight();
+      oldest.remove();
+    }
+  }
   private final Set<String> warnings = new LinkedHashSet<>();
   private java.util.function.BiFunction<Publication.Element,BufferedImage,BufferedImage> rasterFilter;
 
@@ -24,8 +38,15 @@ public final class PublicationRenderer {
     this(p,0);
   }
   public PublicationRenderer(Publication p,int maximumImageSide) {
+    this(p,maximumImageSide,null);
+  }
+
+  /** Interactive canvas only. Output renderers always read original assets. */
+  public PublicationRenderer(Publication p,int maximumImageSide,java.util.function.Function<String,BufferedImage> canvasImages) {
+    if(canvasImages!=null&&maximumImageSide<=0)throw new IllegalArgumentException("Canvas previews must be bounded.");
     publication = p;
     this.maximumImageSide=maximumImageSide;
+    this.canvasImages=canvasImages;
   }
 
   public List<String> warnings() {
@@ -78,13 +99,24 @@ public final class PublicationRenderer {
       }
       Publication.Page page = publication.pages.get(index);
       Map<String, Integer> offsets = new HashMap<>();
-      for (int i = 0; i < index; i++)
-        if (!publication.pages.get(i).reference)
-          flowPage(publication.pages.get(i), offsets, null, pageNumber(i), row);
+      // Only linked frames consume text needed by this page. Never decode an
+      // earlier picture or lay out unrelated text just to paint the canvas.
+      Set<String> stories = new HashSet<>();
+      for (var e : page.objects)
+        if (!e.hidden && !e.story.isBlank()) stories.add(e.story);
+      int number = 0;
+      for (int i = 0; i < index; i++) {
+        var previous = publication.pages.get(i);
+        if (previous.reference) continue;
+        if (!stories.isEmpty())
+          flowPage(previous, offsets, null, number, row, stories);
+        number++;
+      }
+      if (page.reference) number = Math.max(0, number - 1);
       for (Publication.Page master : publication.masters)
         if (master.name.equals(page.master))
-          flowPage(master, new HashMap<>(), g, pageNumber(index), row);
-      flowPage(page, offsets, g, pageNumber(index), row);
+          flowPage(master, new HashMap<>(), g, number, row, stories);
+      flowPage(page, offsets, g, number, row, stories);
       for (var story : offsets.entrySet()) {
         boolean later = false;
         for (int i = index + 1; i < publication.pages.size(); i++)
@@ -105,13 +137,13 @@ public final class PublicationRenderer {
       Map<String, Integer> offsets,
       Graphics2D target,
       int number,
-      Map<String, String> row) {
+      Map<String, String> row, Set<String> stories) {
     BufferedImage scratch =
         target == null ? new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB) : null;
     Graphics2D base = target == null ? scratch.createGraphics() : target;
     try {
       for (Publication.Element e : page.objects) {
-        if(e.hidden)continue;
+        if(e.hidden || (target == null && !stories.contains(e.story)))continue;
         // Optional job-only raster effects operate on an isolated object, preserving
         // its alpha and the renderer's normal crop, rotation, flow and stacking.
         Rectangle deviceBounds=null;
@@ -202,12 +234,6 @@ public final class PublicationRenderer {
     } finally {
       if (target == null) base.dispose();
     }
-  }
-
-  private int pageNumber(int index) {
-    int number = 0;
-    for (int i = 0; i <= index; i++) if (!publication.pages.get(i).reference) number++;
-    return Math.max(0, number - 1);
   }
 
   private int text(Graphics2D g, Publication.Element e, String value, int start) {
@@ -340,15 +366,20 @@ public final class PublicationRenderer {
 
   private void image(Graphics2D g, Publication.Element e) {
     if (e.photoPlaceholder && e.asset.isBlank()) return;
-    BufferedImage image = images.get(e.asset);
+    BufferedImage image = canvasImages==null?images.get(e.asset):canvasImages.apply(e.asset);
+    if(canvasImages!=null&&image==null){
+      g.setColor(new Color(0,0,0,16));
+      g.fill(new Rectangle2D.Double(0,0,e.width,e.height));
+      return;
+    }
     if (image == null && maximumImageSide == 0 && publication.decodedAssets.containsKey(e.asset))
       image = publication.decodedAssets.get(e.asset).get();
-    if (image == null && publication.assetIds().contains(e.asset))
+    if (image == null && (publication.assets.containsKey(e.asset) || publication.assetFiles.containsKey(e.asset)))
       try (var source=publication.openAsset(e.asset)) {
         image =
             PublicationImport.decodeImage(
                 source,maximumImageSide);
-        images.put(e.asset, image);
+        rememberPreview(e.asset, image);
       } catch (Exception ex) {
         warnings.add("Unreadable image: " + e.asset);
       }

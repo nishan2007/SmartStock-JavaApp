@@ -1,0 +1,7 @@
+SmartStock 1.1.214
+
+Update store servers first, then registers.
+
+Custom items and variants keep their SKUs after edits and renames. Registers now recognize additional barcodes when scanning custom items. Scanning a main item with variants prompts you to choose the size or style. The server restores old SKU labels when sales, quotes or invoices identify one owner and the code is still available.
+
+Store transfers now support custom inventory items and variants. This update also improves publication rendering and font handling.

@@ -213,7 +213,7 @@ public final class EmployeeWebServer implements AutoCloseable {
                 else {
                     UUID browser=requireBrowser(c,x,company);
                     switch(route) {
-                        case "auth/session","account/profile","account/nickname","account/password","account/device-info","auth/drive-session","auth/drive-authorize","bootstrap","employees","history","history/correct","auth/logout","overseas","orders/dashboard","orders/details","orders/assign","orders/lookup","orders/cross-store","balance-sheet","inventory/search","customers/list","customers/details","customers/history","customers/transaction","customers/files","customers/order-file","customers/payment-options","customers/record-adjustment","customers/save","minutes/bootstrap","minutes/history","minutes/create","minutes/reverse" -> {
+                        case "auth/session","account/profile","account/nickname","account/social","account/password","account/device-info","auth/drive-session","auth/drive-authorize","bootstrap","employees","history","history/correct","auth/logout","overseas","orders/dashboard","orders/details","orders/assign","orders/lookup","orders/cross-store","balance-sheet","inventory/search","customers/list","customers/details","customers/history","customers/transaction","customers/files","customers/order-file","customers/payment-options","customers/record-adjustment","customers/save","minutes/bootstrap","minutes/history","minutes/create","minutes/reverse" -> {
                             boolean drive=route.startsWith("auth/drive-") ||
                                     (Set.of("auth/session","auth/logout").contains(route)&&"smartdrive".equals(str(b,"application")));
                             Session s;
@@ -299,6 +299,12 @@ public final class EmployeeWebServer implements AutoCloseable {
                 yield Map.of("saved",true);
             }
             case "account/profile" -> EmployeeAccountService.profile(c,s.userId);
+            case "account/social" -> {
+                try { EmployeeSocialProfiles.save(c,s.userId,b); }
+                catch (IllegalArgumentException ex) { throw err(400,"INVALID_PROFILE","Enter your username or paste the link from Share profile. Post and video links cannot be used for tagging."); }
+                audit(c,"EMPLOYEE_SOCIAL_CHANGED",s.userId,"Employee updated own social profile");
+                yield EmployeeAccountService.profile(c,s.userId);
+            }
             case "account/nickname" -> {
                 if(!b.keySet().equals(Set.of("nickname"))||!b.get("nickname").isJsonPrimitive()||!b.getAsJsonPrimitive("nickname").isString())throw err(400,"INVALID_PROFILE","Only your nickname can be edited here.");
                 EmployeeAccountService.saveNickname(c,s.userId,b.get("nickname").getAsString());
@@ -785,7 +791,7 @@ public final class EmployeeWebServer implements AutoCloseable {
     }
     /** Browser approval and login are shared; each app keeps its own authorization. */
     static void requireRouteAccess(String route,Set<String> permissions) {
-        if(Set.of("auth/session","auth/drive-session","auth/drive-authorize","auth/logout","account/profile","account/nickname","account/password").contains(route))return;
+        if(Set.of("auth/session","auth/drive-session","auth/drive-authorize","auth/logout","account/profile","account/nickname","account/social","account/password").contains(route))return;
         String permission=route.startsWith("payroll/")?"PAYROLL_DASHBOARD":(route.startsWith("customers/")||route.startsWith("minutes/"))?"CUSTOMER_ACCOUNTS":route.equals("inventory/search")?"VIEW_INVENTORY":route.equals("balance-sheet")?"BALANCE_SHEET":"ACCESS_EMPLOYEE_WEB";
         if(!permissions.contains(permission))throw new SecurityException("Your role does not have "+(permission.equals("PAYROLL_DASHBOARD")?"Payroll Dashboard":permission.equals("CUSTOMER_ACCOUNTS")?"Customer Accounts":permission.equals("VIEW_INVENTORY")?"View Inventory":permission.equals("BALANCE_SHEET")?"Balance Sheet":"Access Employee Web App")+" permission.");
     }

@@ -20,10 +20,30 @@
 <dialog id="storeSignIn" class="account-form" aria-labelledby="storeSignInTitle"><h2 id="storeSignInTitle"></h2><p id="storeSignInStatus" role="status"></p><form id="storeLoginForm"><label>Username or email<input id="storeIdentifier" autocomplete="username" required></label><label>Password<input id="storePassword" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form><form id="storeMfaForm" hidden><p>Enter the code from your authenticator.</p><img id="storeMfaQr" alt="Authenticator setup QR code" hidden><p id="storeMfaSecret" class="setup-secret"></p><label>Authenticator code<input id="storeMfaCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary" type="submit">Verify and sign in</button></form><button id="cancelStoreSignIn" class="secondary" type="button">Cancel</button></dialog>
 <section id="account" hidden aria-labelledby="accountTitle"><h1 id="accountTitle">Your account</h1>
 <div class="profile-hero"><div id="accountPhoto" class="profile-photo" role="img" aria-label="Employee photo"></div><h2 id="employeeName"></h2><p class="muted">Photo managed by your manager</p></div>
-<p id="accountAvailability" class="muted" hidden>Profile editing is available in the unified Deckers app at deckersapps.deckers.gy.</p><h3 class="account-section">Profile</h3><dl class="profile-details"><div><dt>Nickname</dt><dd id="nicknameValue">Not set</dd><button id="editNickname" class="text-button" type="button">Edit</button></div><div><dt>Email</dt><dd id="emailValue">Not available</dd></div><div><dt>Phone</dt><dd id="phoneValue">Not available</dd></div></dl><p class="profile-help muted">Only your nickname can be edited here.</p>
+<p id="accountAvailability" class="muted" hidden>Profile editing is available in the unified Deckers app at deckersapps.deckers.gy.</p><h3 class="account-section">Profile</h3><dl class="profile-details"><div><dt>Nickname</dt><dd id="nicknameValue">Not set</dd><button id="editNickname" class="text-button" type="button">Edit</button></div><div><dt>Email</dt><dd id="emailValue">Not available</dd></div><div><dt>Phone</dt><dd id="phoneValue">Not available</dd></div></dl>
+<section id="socialSection" hidden>
+<h3 class="account-section">Social profiles</h3>
+<dl class="profile-details">
+<div><dt>Instagram</dt><dd id="valueInstagram"></dd><button type="button" class="text-button" id="editInstagram">Add</button></div>
+<div><dt>Facebook</dt><dd id="valueFacebook"></dd><button type="button" class="text-button" id="editFacebook">Add</button></div>
+<div><dt>TikTok</dt><dd id="valueTikTok"></dd><button type="button" class="text-button" id="editTikTok">Add</button></div>
+<div><dt>LinkedIn</dt><dd id="valueLinkedIn"></dd><button type="button" class="text-button" id="editLinkedIn">Add</button></div>
+</dl>
+<p class="profile-help muted">Management can view saved profiles. You choose where Deckers can tag you in public posts.</p>
+</section>
 <h3 class="account-section">Security</h3><button id="changePassword" class="security-row" type="button"><i class="glyph glyph-lock" aria-hidden="true"></i><span><strong>Change password</strong><small>Update your sign-in password</small></span><i class="glyph glyph-chevron" aria-hidden="true"></i></button>
 <button id="editNicknamePrimary" class="primary" type="button">Edit nickname</button><button id="logout" class="sign-out" type="button">Sign out</button>
 <details class="device-options"><summary>Device and app access</summary><p id="deviceName" class="muted"></p><p>Your manager controls device approval and app access. Your employee permissions also apply.</p><button id="refresh" class="secondary" type="button">Refresh available apps</button><button id="repairDevice" class="secondary" type="button">Repair device approval</button></details></section>
+<dialog id="socialDialog" aria-labelledby="socialTitle">
+<form id="socialForm" class="account-form">
+<h2 id="socialTitle"></h2>
+<label>Username or profile link<input id="socialInput" maxlength="512" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<label class="tag-choice"><input type="checkbox" id="socialTag">Allow Deckers to tag me in public posts</label>
+<p class="muted">Leave the profile blank and save to remove it.</p>
+<p id="socialStatus" role="status"></p>
+<button type="submit" class="primary">Save profile</button>
+<button type="button" id="cancelSocial" class="secondary">Cancel</button>
+</form></dialog>
 <dialog id="nicknameDialog" aria-labelledby="nicknameTitle"><form id="nicknameForm" class="account-form"><h2 id="nicknameTitle">Edit nickname</h2><label>Nickname<input id="nicknameInput" maxlength="100" autocomplete="nickname"></label><p class="muted">Leave blank to remove your nickname.</p><p id="nicknameStatus" role="status"></p><button class="primary" type="submit">Save nickname</button><button id="cancelNickname" class="secondary" type="button">Cancel</button></form></dialog>
 <dialog id="passwordDialog" aria-labelledby="passwordTitle"><form id="passwordForm" class="account-form"><h2 id="passwordTitle">Change password</h2><label>Current password<input id="currentPassword" type="password" autocomplete="current-password" maxlength="1024" required></label><label>New password<input id="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required></label><label>Confirm new password<input id="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required></label><p class="muted">Use at least 8 characters. Your other Deckers workspace sessions will be signed out.</p><label>Authenticator code (if enabled)<input id="passwordCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label><p id="passwordStatus" role="status"></p><button class="primary" type="submit">Update password</button><button id="cancelPassword" class="secondary" type="button">Cancel</button></form></dialog>
 <section id="confirmation" class="auth" hidden></section>

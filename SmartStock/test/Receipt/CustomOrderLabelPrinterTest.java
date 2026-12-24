@@ -98,6 +98,7 @@ class CustomOrderLabelPrinterTest {
         byte[] bytes = CustomOrderLabelPrinter.formatEscPosReceiptLabels(
                 sample("CO-12", "Customer", LocalDate.of(2026, 8, 21)), 3);
 
+        assertEquals(3, occurrences(bytes, new byte[]{0x1D, 0x4C, 60, 0, 0x1D, 0x57, (byte) 224, 1}));
         assertEquals(3, occurrences(bytes, new byte[]{0x1D, 0x76, 0x30, 0x00}));
         assertEquals(3, occurrences(bytes, new byte[]{0x1D, 0x56, 0x42, 0x00}));
     }

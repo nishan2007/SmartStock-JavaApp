@@ -1,0 +1,7 @@
+SmartStock 1.1.206
+
+Update the Windows store server first, then the registers.
+
+- Store Keys now replaces the previous screen and displays your company logo and name.
+- Checked-out keys show the holder's name when your role allows it. Double-click a key's name or status to view details and history for that key.
+- Includes the 1.1.205 custom order update. Record a spoil for a damaged delivered item, even on a partially delivered order. The replacement uses stock without creating a return or refund.

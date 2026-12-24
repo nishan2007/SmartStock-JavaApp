@@ -87,7 +87,7 @@ public class CustomOrderSlipRenderer {
             List<String> footerLines = wrap(g, slipSettings.footerNote(), right - left);
             List<String> loyaltyLines=new ArrayList<>();if(data.loyaltySummary()!=null)for(String line:data.loyaltySummary().split("\n"))if(!line.isBlank())loyaltyLines.addAll(wrap(g,line,right-left));
             int footerRows = loyaltyLines.size() + (slipSettings.showTakenBy() ? 1 : 0)
-                    + (slipSettings.showPaymentSummary() ? 2 : 0)
+                    + (slipSettings.showPaymentSummary() ? (data.hasBalanceDiscount() ? 3 : 2) : 0)
                     + (slipSettings.showPaymentReference() && data.paymentReference() != null && !data.paymentReference().isBlank() ? 1 : 0)
                     + (slipSettings.showTeamMemberSignature() ? 1 : 0)
                     + (slipSettings.showCustomerSignature() ? 1 : 0);
@@ -100,6 +100,8 @@ public class CustomOrderSlipRenderer {
                 currentY = drawLabelLine(g, left, right, currentY, "DELIVERED BY:", data.takenByName(), "RECEIVED BY:", "");
             }
             if (slipSettings.showPaymentSummary()) {
+                if (data.hasBalanceDiscount())
+                    currentY = drawLabelLine(g,left,right,currentY,"DISCOUNT:","-"+money(data.balanceDiscount()),"","");
                 String payment = data.storeExpense() ? "Store Expense" : clean(data.paymentMethod()) + " / " + clean(data.paymentStatus());
                 currentY = drawLabelLine(g, left, right, currentY, "PAYMENT METHOD:", payment, "BAL:", data.pricePending()?"Pending":money(data.balanceDue()));
                 currentY = drawLabelLine(g, left, right, currentY, data.pricePending()?"DEPOSIT:":"AMT:", money(data.amountPaid()), "TOTAL:", data.pricePending()?"Price pending":money(data.totalAmount()));

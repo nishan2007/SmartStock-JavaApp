@@ -3,6 +3,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker,{readBoundedBody,originHealth,selectedStoreId} from '../src/index.js';
 
+test('account codes use the designated sender even when a different store is selected',async t=>{
+  const env={ORIGINS_JSON:JSON.stringify([1,2].map(storeId=>({storeId,instanceId:instanceId(storeId),url:'https://store'+storeId+'.test'}))),
+    STORES:{idFromName:name=>name,get:()=>({})},ORIGIN_KEYS_JSON:originSecrets,
+    ACCOUNT_EMAIL_STORE_ID:'1',CUSTOMER_ACCOUNTS:'true',BROWSE_ONLY:'true'};
+  const calls=[];
+  let online=true;
+  t.mock.method(globalThis,'fetch',async url=>{
+    const id=Number(new URL(url).hostname[5]);
+    if(url.endsWith('/health'))return Response.json({ok:id===2||online,version:1,customerAuthVersion:2,customerDashboard:true,
+      locationId:id,instanceId:instanceId(id),snapshots:{1:Date.now(),2:Date.now()}});
+    calls.push(id);
+    return Response.json({});
+  });
+  const run=action=>worker.fetch(new Request('https://shop.test/shop/api/v1/auth/'+action,{method:'POST',
+    headers:{Origin:'https://shop.test','X-Storefront-Request':'same-origin'},body:'{"storeId":2}'}),env);
+  for(const action of ['activate','recover','profile'])assert.equal((await run(action)).status,200);
+  online=false;
+  assert.equal((await run('activate')).status,503);
+  assert.deepEqual(calls,[1,1,1]);
+});
+
 test('clean project paths select their own store at the gateway',()=>{
   const url=new URL('https://shop.test/shop/projects/2/00000000-0000-0000-0000-000000000001');
   assert.equal(selectedStoreId({},url,[{storeId:1},{storeId:2}]),2);
@@ -113,4 +134,26 @@ test('oversized custom artwork is rejected before contacting a store',async()=>{
  const env={BROWSE_ONLY:'false',ORIGINS_JSON:JSON.stringify([{storeId:1,instanceId:instanceId(1),url:'https://one.test'}])};
  const response=await worker.fetch(new Request('https://shop.test/shop/api/v1/custom-quote-file',{method:'POST',headers:{Origin:'https://shop.test','X-Storefront-Request':'same-origin','Content-Length':'6100001'},body:'{}'}),env);
  assert.equal(response.status,413);
+});
+
+test('empty branch receives only matched public listings without forwarding account headers',async t=>{
+  const env={ORIGINS_JSON:JSON.stringify([1,2].map(storeId=>({storeId,instanceId:instanceId(storeId),url:'https://store'+storeId+'.test'}))),
+    ORIGIN_KEYS_JSON:originSecrets,BROWSE_ONLY:'true'};
+  let peerHeaders,peerId=1;
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    const id=Number(new URL(url).hostname[5]);
+    if(url.endsWith('/health'))return Response.json({ok:true,version:1,locationId:id,instanceId:instanceId(id),snapshots:{1:Date.now(),2:Date.now()}});
+    if(id===1)peerHeaders=new Headers(options.headers);
+    const locationId=id===1?peerId:id;
+    return Response.json({locationId,store:{id:locationId},settings:{currency:'GYD'},products:id===1?[{id:8,canOrder:true},{id:9}]:[],
+      stockForListings:{1:{products:{8:'Out of Stock'}}}});
+  });
+  const run=async()=>await (await worker.fetch(new Request('https://shop.test/shop/api/v1/catalog',{method:'POST',
+    headers:{Origin:'https://shop.test','X-Storefront-Request':'same-origin',Cookie:'private=1','X-CSRF-Token':'private'},body:'{"storeId":2}'}),env)).json();
+  const result=await run();
+  assert.deepEqual(result.products,[]);
+  assert.deepEqual(result.sharedListings.products,[{id:8,canOrder:false}]);
+  assert.equal(peerHeaders.has('cookie')||peerHeaders.has('x-csrf-token'),false);
+  peerId=3;
+  assert.equal((await run()).sharedListings,undefined);
 });

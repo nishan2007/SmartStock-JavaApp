@@ -10,7 +10,12 @@ import java.util.*;
 
 /** Shared order-list headings and values prevent column offsets drifting between screens. */
 final class CustomOrderListColumns {
-    static String displayStatus(String status,String production){return "IN_PROGRESS".equals(status)&&"WAITING_FOR_APPROVAL".equals(production)?"WAITING_FOR_APPROVAL":status;}
+    // All active lines can be delivered while the order stays open for payment.
+    static String displayStatus(String status, String production, String delivery) {
+        if ("DELIVERED".equals(delivery) && !"CANCELLED".equals(status)) return "DELIVERED";
+        return "IN_PROGRESS".equals(status) && "WAITING_FOR_APPROVAL".equals(production)
+                ? "WAITING_FOR_APPROVAL" : status;
+    }
     static final String STORE_EXPENSE_LABEL = "Store Expense";
     static String[] headings() {
         return new String[]{"ID","Order #","Status","Customer","Phone","Due","Total","Paid","Balance","Payment","Reference","Created"};

@@ -138,6 +138,6 @@ public final class StudioPreviewPreparation {
                 output.closeEntry();
             }
         }
-        if (Files.size(staged) > PublicationLargeFiles.MAX_BYTES) throw new IOException("Prepared design exceeds 5 GiB.");
+        if (Files.size(staged) > PublicationLargeFiles.MAX_BYTES) throw new IOException("Prepared design exceeds 10 GiB.");
     }
 }

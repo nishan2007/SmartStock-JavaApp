@@ -1,0 +1,6 @@
+SmartStudio 0.1.144
+
+- Open template now checks SmartStock for the latest sublimation size. Existing artwork, design pages and bleed stay in place. Review the layout and save to share the updated size. Linked mockups keep their print surface dimensions.
+- Returning to the Sublimation catalog refreshes the listed sizes.
+- Badge template lists hide archived templates and respect store visibility.
+- The image toolbar shows the aspect ratio lock more clearly.

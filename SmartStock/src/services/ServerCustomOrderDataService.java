@@ -553,6 +553,12 @@ public final class ServerCustomOrderDataService {
             }
         }
         if (quantities.isEmpty() || conn.getAutoCommit()) return;
+        for (int product : inventoryItems.keySet()) {
+            if (!quickPickParts.containsKey(product) && !CustomOrderInventoryService.tracksStock(conn, product))
+                quantities.remove(product);
+        }
+        inventoryItems.keySet().retainAll(quantities.keySet());
+        if (quantities.isEmpty()) return;
         var available = new java.util.HashMap<Integer,Long>();
         try (var p = conn.prepareStatement("""
                 SELECT product_id,quantity_on_hand FROM inventory WHERE location_id=? AND product_id=ANY(?)
@@ -840,7 +846,10 @@ public final class ServerCustomOrderDataService {
 
     public static LookupResult lookupCustomItem(Connection conn, String search) throws SQLException {
         List<ItemSearchOption> matches = searchCustomItems(conn, search);
-        return matches.isEmpty() ? null : new LookupResult(matches.get(0).customItemId(), matches.get(0).customVariantId());
+        var exact = matches.stream().filter(ItemSearchOption::exactCode).toList();
+        if (!exact.isEmpty()) matches = exact;
+        if (matches.size() != 1 || BarcodeNormalizer.reusedLabel(search)) return null;
+        return new LookupResult(matches.get(0).customItemId(), matches.get(0).customVariantId());
     }
 
     public record ItemSearchOption(Long customItemId, Long customVariantId, String label, String imageUrl, boolean exactCode) {
@@ -910,6 +919,8 @@ public final class ServerCustomOrderDataService {
                            60 AS rank
                     FROM custom_order_items coi
                     WHERE coi.is_active = TRUE AND coi.is_archived=FALSE
+                      AND NOT EXISTS (SELECT 1 FROM custom_order_item_variants v
+                                      WHERE v.custom_item_id=coi.custom_item_id AND v.is_active)
                       AND %s
                     UNION ALL
                     SELECT coiv.custom_item_id,
@@ -923,6 +934,7 @@ public final class ServerCustomOrderDataService {
                 )
                 SELECT m.custom_item_id, m.custom_variant_id, m.rank < 50 AS exact_code, coi.item_name,
                        coiv.variant_name,
+                       (SELECT ib.name FROM item_brands ib WHERE ib.brand_id=COALESCE(coiv.brand_id,coi.brand_id)) AS brand,
                        COALESCE(NULLIF(coiv.size,''),coi.size,'') AS size,
                        COALESCE(NULLIF(coiv.color,''),coi.color,'') AS color,
                        COALESCE(NULLIF(coiv.sku,''),coi.sku,'') AS sku,
@@ -934,15 +946,15 @@ public final class ServerCustomOrderDataService {
                 ORDER BY m.rank, coi.item_name, coiv.variant_name, m.custom_item_id, m.custom_variant_id
                 LIMIT 20
                 """.formatted(
-                        ProductSearchHelper.customItemPredicate("coi", value),
-                        ProductSearchHelper.customVariantPredicate("coi", "coiv", value));
+                        CustomCatalogSearch.predicate(ProductSearchHelper.customItemSearchableTextExpression("coi"), value),
+                        CustomCatalogSearch.predicate(ProductSearchHelper.customVariantText("coi", "coiv"), value));
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(10);
             for (int i = 1; i <= 6; i++) {
                 ps.setArray(i, conn.createArrayOf("text", (i<=2&&!BarcodeNormalizer.normalize(value).isEmpty()?List.of(BarcodeNormalizer.normalize(value)):BarcodeNormalizer.lookupCandidates(value)).toArray(String[]::new)));
             }
-            int parameterIndex = ProductSearchHelper.bindTokens(ps, 7, value);
-            ProductSearchHelper.bindTokens(ps, parameterIndex, value);
+            int parameterIndex = CustomCatalogSearch.bind(ps, 7, value);
+            CustomCatalogSearch.bind(ps, parameterIndex, value);
             try (ResultSet rs = ps.executeQuery()) {
                 List<ItemSearchOption> options = new ArrayList<>();
                 while (rs.next()) {
@@ -953,6 +965,8 @@ public final class ServerCustomOrderDataService {
                     String variantName = rs.getString("variant_name");
                     if (variant != null && variantName != null && !variantName.isBlank()) name += " / " + variantName;
                     String label = attributeLabel(name, rs.getString("size"), rs.getString("color"));
+                    String brand = rs.getString("brand");
+                    if (brand != null && !brand.isBlank()) label += " · " + brand;
                     String sku = rs.getString("sku");
                     if (sku != null && !sku.isBlank()) label += " [" + sku + "]";
                     options.add(new ItemSearchOption(itemId, variant, label, rs.getString("image_url"),rs.getBoolean("exact_code")));

@@ -1,0 +1,3 @@
+SmartStudio 0.1.157
+
+Update SmartStock servers to 1.1.228 first. The sublimation picker groups colours by item size and print area. Equivalent sizes share a template, and the picker refreshes when you return from editing.

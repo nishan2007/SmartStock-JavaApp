@@ -145,6 +145,16 @@ cross-store sign-in, assigned-store access, LAN-only workflows, and central
 revocation before broad use. If the approval authority is unreachable, the shared
 workspace cannot verify approval at another store.
 
+The production Deckers gateway has company approval enabled. When a selected store
+returns HTTP 503 with `DEVICE_APPROVAL_UNAVAILABLE` during session lookup, workspace
+loading or screen opening, the gateway repeats that read at the same store after
+1, 3 and 7 seconds. It stops scheduling retries after 14 seconds to leave room for
+the store's approval lookup. Each attempt checks current approval. Login, MFA,
+logout and screen API operations are never replayed. If the error persists, check
+the selected server log for `Company device approval unavailable` and compare it
+with requests to `/employees/mobile-management/company-device` on the shared gateway.
+This error alone does not mean the browser needs to be paired again.
+
 ## Store network check
 
 On the shared Deckers address and managed store workspaces, the browser checks the

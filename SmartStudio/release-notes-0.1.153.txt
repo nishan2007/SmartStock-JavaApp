@@ -1,0 +1,1 @@
+SmartStudio 0.1.153 adds single-sheet Letter printing for sublimation transfers. Fit the finished design to the printable area, keep actual size with compatible printer margins, or confirm centered edge cropping. Larger transfers can also use 11 x 17 or tiled sheets.

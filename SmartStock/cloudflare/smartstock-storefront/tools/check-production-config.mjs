@@ -38,7 +38,16 @@ try {
   if (!Array.isArray(configured) || configured.length === 0) {
     throw new Error('ORIGINS_JSON has no verified production store origin; deployment is blocked.');
   }
-  const origins = configuredOrigins(config.vars);
+  const managed=JSON.parse(config.vars.MANAGED_ORIGINS_JSON??'[]');
+  if(managed.length && (config.vars.MANAGED_STOREFRONT_ENROLLMENT!=='true'||
+      !config.services?.some(s=>s.binding==='STOREFRONT_DIRECTORY'&&s.service==='smartstock-network-provisioner'&&s.entrypoint==='StorefrontDirectory')||
+      !managed.every(o=>Object.keys(o).sort().join(',')==='instanceId,storeId')))
+    throw new Error('Managed stores require a private directory binding and verified instance IDs only.');
+  const origins = configuredOrigins({...config.vars,ORIGINS_JSON:JSON.stringify([...configured,...managed.map(o=>({
+    ...o,url:'https://store-'+o.storeId+'-shop.deckers.gy'
+  }))])});
+  if(config.vars.ACCOUNT_EMAIL_STORE_ID&&!origins.some(o=>o.storeId===Number(config.vars.ACCOUNT_EMAIL_STORE_ID)))
+    throw new Error('The account email sender must be a registered store.');
   if(config.vars.DOCUMENT_UPLOADS==='true')destinations(config.vars,origins);
   console.log(`Production storefront preflight passed: ${origins.length} registered origin(s), browse-only enabled.`);
 } catch (error) {

@@ -72,10 +72,15 @@ class StoreTransferWorkspaceTest {
         Path directory=Files.createTempDirectory("transfer-draft-workflow");
         SwingUtilities.invokeAndWait(()->{
             var f=fixture();var v=f.view;var store=new TransferDraftStore(directory);f.controller.drafts(store);f.controller.newTransfer();
-            v.products(List.of(new LanApiClient.TransferProduct(104,"PEN-BL","Blue pen",45)));v.addProduct();v.note.setText("Tomorrow");
+            v.products(List.of(new LanApiClient.TransferProduct(104,"PEN-BL","Blue pen",45)));v.addProduct();
+            var custom=new LanApiClient.TransferCustom(104,7L);
+            var shirt=new LanApiClient.TransferProduct(0,"SHIRT","Shirt",4,"Blue","","M","",custom);
+            v.products(List.of(shirt));v.addProduct();
+            v.products(List.of(shirt));v.addProduct();
+            v.note.setText("Tomorrow");
             f.controller.saveDraft();assertEquals(0,f.backend.mutations);assertFalse(v.dirty());assertEquals(1,v.savedDrafts.getItemCount());
             f.controller.newTransfer();assertEquals(0,v.items.getRowCount());f.controller.openDraft();
-            assertEquals("Tomorrow",v.note.getText());assertEquals(1,v.items.getRowCount());assertEquals(0,f.backend.mutations);
+            assertEquals("Tomorrow",v.note.getText());assertEquals(2,v.items.getRowCount());assertEquals(new LanApiClient.TransferLine(0,2,custom),v.transferLine(1));assertEquals(0,f.backend.mutations);
             v.note.setText("Updated");f.controller.saveDraft();assertEquals(1,v.savedDrafts.getItemCount());
             f.backend.fail=true;f.controller.submit();assertEquals(1,v.savedDrafts.getItemCount());
             f.backend.fail=false;f.controller.submit();assertEquals(0,v.savedDrafts.getItemCount());
@@ -109,6 +114,46 @@ class StoreTransferWorkspaceTest {
             // Returning to an earlier query must not accept an earlier in-flight response.
             v.productSearch.setText("same");c.search("same");v.productSearch.setText("other");v.productSearch.setText("same");tasks.run(0);assertTrue(v.productModel.isEmpty());
         });
+    }
+
+    @Test void hoverShowsPhotoUntilResultsChange(@org.junit.jupiter.api.io.TempDir Path temp)throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+        Path photo=temp.resolve("shirt.png");
+        ImageIO.write(new BufferedImage(40,30,BufferedImage.TYPE_INT_RGB),"png",photo.toFile());
+        JFrame[] frame=new JFrame[1];
+        var shown=new java.util.concurrent.CountDownLatch(1);
+        try {
+            SwingUtilities.invokeAndWait(()->{
+                var v=workspace();
+                frame[0]=new JFrame("Transfer hover test");
+                frame[0].setContentPane(v);
+                frame[0].setSize(1280,900);
+                v.newDraft();
+                v.products(List.of(new LanApiClient.TransferProduct(0,"XL","Green shirt",3,"Green","","XL","",
+                        new LanApiClient.TransferCustom(1,2L),photo.toString())));
+                frame[0].setVisible(true);
+            });
+            // Let initial layout events finish before simulating a stationary pointer.
+            new Robot().waitForIdle();
+            SwingUtilities.invokeAndWait(()->{
+                var v=(StoreTransferWorkspace)frame[0].getContentPane();
+                assertTrue(v.products.isShowing());
+                assertTrue(v.products.getCellBounds(0,0).contains(12,15));
+                v.products.dispatchEvent(new java.awt.event.MouseEvent(v.products,java.awt.event.MouseEvent.MOUSE_MOVED,
+                        System.currentTimeMillis(),0,12,15,0,false));
+                new Timer(50,e->{
+                    for(Window w:frame[0].getOwnedWindows())if(w instanceof JWindow && w.isShowing())shown.countDown();
+                    if(shown.getCount()==0||!frame[0].isShowing())((Timer)e.getSource()).stop();
+                }).start();
+            });
+            assertTrue(shown.await(5,java.util.concurrent.TimeUnit.SECONDS),"Expected a photo preview");
+            SwingUtilities.invokeAndWait(()->{
+                var v=(StoreTransferWorkspace)frame[0].getContentPane();
+                v.products(List.of());
+                for(Window w:frame[0].getOwnedWindows())assertFalse(w.isShowing());
+                assertEquals(0,v.items.getRowCount());
+            });
+        } finally {SwingUtilities.invokeAndWait(()->{if(frame[0]!=null)frame[0].dispose();});}
     }
 
     @Test void realWindowSearchDoesNotBlockOtherWindowAndRecoversFromNetworkFailure()throws Exception {

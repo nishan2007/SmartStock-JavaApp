@@ -8,7 +8,7 @@ final class EmployeeAccountService {
     private EmployeeAccountService() {}
 
     static Map<String,Object> profile(Connection c,int userId)throws Exception {
-        try(var p=c.prepareStatement("SELECT COALESCE(NULLIF(full_name,''),username),nickname,email,phone,employee_photo_url,employee_photo_frame FROM users WHERE user_id=? AND is_active=TRUE")) {
+        try(var p=c.prepareStatement("SELECT COALESCE(NULLIF(full_name,''),username),nickname,email,phone,employee_photo_url,employee_photo_frame,social_profiles FROM users WHERE user_id=? AND is_active=TRUE")) {
             p.setInt(1,userId);
             try(var r=p.executeQuery()) {
                 if(!r.next())throw new SecurityException("Your employee account is unavailable.");
@@ -18,6 +18,7 @@ final class EmployeeAccountService {
                 out.put("email",Objects.toString(r.getString(3),""));
                 out.put("phone",Objects.toString(r.getString(4),""));
                 out.put("photo",thumbnail(r.getString(5),r.getString(6)!=null&&!r.getString(6).isBlank()));
+                out.put("socialProfiles",EmployeeSocialProfiles.read(r.getString(7)));
                 return out;
             }
         }

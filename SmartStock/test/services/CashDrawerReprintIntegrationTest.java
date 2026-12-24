@@ -34,14 +34,21 @@ class CashDrawerReprintIntegrationTest {
                 assertEquals(false,LanCashDrawerService.reprint(c,request,device,user,(int)location).get("savedBreakdown"));
                 assertThrows(LanCashDrawerService.RuleViolation.class,()->LanCashDrawerService.reprint(c,request,device,denied,(int)location));
                 assertThrows(LanCashDrawerService.RuleViolation.class,()->LanCashDrawerService.reprint(c,request,UUID.randomUUID(),user,(int)location));
-                try(var ps=c.prepareStatement("INSERT INTO cash_drawer_count_events(cash_drawer_session_id,location_id,revision_no,event_type,denomination_counts,float_counts,counted_cash,float_total,cash_in_hand,expected_cash,complete) VALUES (?,?,1,'CLOSE','{\"100\":3}','{\"100\":1}',300,100,200,250,true)")){ps.setLong(1,chosen);ps.setLong(2,location);ps.executeUpdate();}
+                try(var ps=c.prepareStatement("INSERT INTO cash_drawer_count_events(cash_drawer_session_id,location_id,revision_no,event_type,denomination_counts,float_counts,counted_cash,float_total,cash_in_hand,expected_cash,complete) VALUES (?,?,1,'CLOSE','{\"100\":3,\"overseas:100\":7}','{\"100\":1}',300,100,200,250,true)")){ps.setLong(1,chosen);ps.setLong(2,location);ps.executeUpdate();}
+                try (var update = c.prepareStatement("UPDATE cash_drawer_sessions SET handles_overseas_cash=true,overseas_expected=700,overseas_counted=700 WHERE cash_drawer_session_id=?")) {
+                    update.setLong(1, chosen);
+                    update.executeUpdate();
+                }
                 var receipt=LanCashDrawerService.reprint(c,request,device,user,(int)location);
                 assertEquals(true,receipt.get("savedBreakdown"));
+                assertEquals(Set.of("100"), ((JsonObject) receipt.get("denominationCounts")).keySet());
                 assertEquals(0,new java.math.BigDecimal("100").compareTo((java.math.BigDecimal)receipt.get("floatCash")));
                 assertEquals(300,((JsonObject)receipt.get("session")).get("countedCash").getAsInt());
                 assertEquals(50,((JsonObject)receipt.get("session")).get("variance").getAsInt());
                 var decoded=LanJson.create().fromJson(LanJson.create().toJson(receipt),LanApiClient.CashDrawerReprint.class);
                 assertEquals(chosen,decoded.session().sessionId());assertNotNull(decoded.session().closedAt());
+                assertEquals(700, decoded.session().overseasCash().counted().intValueExact());
+                assertEquals(300, decoded.session().countedCash().intValueExact());
                 assertEquals(1,id(c,"SELECT count(*) FROM cash_drawer_count_events WHERE cash_drawer_session_id="+chosen));
             }finally{c.rollback();}
         }

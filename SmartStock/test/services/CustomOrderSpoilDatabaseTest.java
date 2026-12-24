@@ -58,10 +58,26 @@ class CustomOrderSpoilDatabaseTest {
     assertEquals(0,number(c,"SELECT SUM(sold_quantity) FROM custom_item_inventory WHERE location_id=1"));
     UUID failed=UUID.randomUUID();CustomOrderSpoilService.submit(c,1,5,"Employee",failed,1,11,"Rollback",photos);c.rollback();assertEquals(-1,number(c,"SELECT custom_stock_value(1,NULL,1,'quantity_on_hand')"));
     assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.submit(c,2,5,"Employee",UUID.randomUUID(),1,11,"Wrong store",photos));c.rollback();
-    sql(c,"UPDATE custom_orders SET status='DELIVERED' WHERE custom_order_id=1");c.commit();assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.submit(c,1,5,"Employee",UUID.randomUUID(),1,11,"Closed",photos));c.rollback();
+    sql(c,"UPDATE custom_order_lines SET delivery_status='DELIVERED' WHERE custom_order_line_id=15");
+    sql(c,"UPDATE custom_orders SET status='DELIVERED' WHERE custom_order_id=1");c.commit();
+    var delivered=CustomOrderSpoilService.state(c,1,1);
+    assertTrue(((List<?>)delivered.get("lines")).stream().anyMatch(row->row instanceof Map<?,?> line
+        && "DELIVERED".equals(line.get("delivery")) && Boolean.TRUE.equals(line.get("eligible"))));
+    sql(c,"UPDATE custom_order_lines SET return_status='FULL' WHERE custom_order_line_id=15");
+    assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.submit(c,1,5,"Employee",UUID.randomUUID(),1,15,"Full return",photos));c.rollback();
+    sql(c,"UPDATE custom_orders SET status='CANCELLED' WHERE custom_order_id=1");
+    assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.submit(c,1,5,"Employee",UUID.randomUUID(),1,15,"Cancelled",photos));c.rollback();
     CustomOrderSpoilService.reverse(c,1,6,"Manager",variant,"Recorded by mistake");c.commit();CustomOrderSpoilService.reverse(c,1,6,"Manager",variant,"Retry");c.commit();assertEquals(3,number(c,"SELECT quantity_on_hand FROM custom_variant_inventory WHERE custom_variant_id=21 AND location_id=1"));
     assertEquals(6,number(c,"SELECT count(*) FROM custom_order_spoil_photos"));assertEquals(5,number(c,"SELECT count(*) FROM custom_order_item_movements"));
     var state=CustomOrderSpoilService.state(c,1,1);assertEquals(6,((List<?>)state.get("reports")).size());
+    UUID replacement=UUID.randomUUID();
+    for(int submission=0;submission<2;submission++){
+     CustomOrderSpoilService.submit(c,1,5,"Employee",replacement,1,15,"Customer brought back a damaged print",photos);
+     c.commit();
+    }
+    assertEquals(3,number(c,"SELECT custom_stock_value(4,NULL,1,'quantity_on_hand')"));
+    assertEquals(7,number(c,"SELECT count(*) FROM custom_order_spoil_photos"));
+    assertEquals(1,number(c,"SELECT count(*) FROM custom_orders o JOIN custom_order_lines l USING(custom_order_id) WHERE l.custom_order_line_id=15 AND o.status='DELIVERED' AND l.delivery_status='DELIVERED' AND l.return_status='NONE'"));
     UUID photo;try(var p=c.prepareStatement("SELECT photo_id FROM custom_order_spoil_photos LIMIT 1");var r=p.executeQuery()){r.next();photo=(UUID)r.getObject(1);}
     assertThrows(IllegalArgumentException.class,()->CustomOrderSpoilService.photo(c,2,photo));assertNotNull(CustomOrderSpoilService.photo(c,1,photo));
     c.commit();String client="spoil_client_"+UUID.randomUUID().toString().replace("-","");sql(root,"CREATE ROLE "+client+" NOLOGIN");

@@ -1,5 +1,5 @@
 import {serviceFromPath as matchService} from './services.mjs';
-const routes = new Set(['home','services','business','about','create','made','project','product','shop','bag','checkout','account','login','stores','confirmation','help']);
+const routes = new Set(['home','custom','services','business','about','create','made','project','product','shop','bag','checkout','account','login','stores','confirmation','help']);
 export function editorialFromPath(pathname){
   const match=/^\/shop\/(services|business|about)\/?$/.exec(pathname);
   return match?.[1]||'';
@@ -42,7 +42,7 @@ export function topicFromHash(hash) {
   catch { return '3D Printing'; }
 }
 export function routeFromHash(hash, transient = false) {
-  const route = hash.replace(/^#/, '').split('/')[0];
+  const route = hash.replace(/^#/, '').split(/[/?]/)[0];
   if (!routes.has(route)) return 'home';
   if (!transient && route === 'checkout') return 'bag';
   if (!transient && route === 'confirmation') return 'account';

@@ -389,7 +389,7 @@ public class CustomerAccountDetails extends JFrame {
             statementButton.setEnabled(false);
             UiTaskRunner.submit(this, "customer-account.statement", () -> {
                 var account = LanApiClient.loadCustomerAccountDetails(customerId);
-                var balances = LanApiClient.loadCustomerOpenBalances(customerId);
+                var balances = LanApiClient.loadCustomerOpenBalances(customerId,true);
                 return new AccountStatementPreview.Snapshot(account.name(), account.accountNumber(), balances);
             }, snapshot -> {
                 statementButton.setEnabled(true);

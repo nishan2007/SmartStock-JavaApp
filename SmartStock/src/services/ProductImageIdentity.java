@@ -17,8 +17,10 @@ final class ProductImageIdentity {
                 String local=null;
                 while(r.next()) {
                     JsonObject row=JsonParser.parseString(r.getString(1)).getAsJsonObject();
-                    for(String key:List.of("bucket_name","object_path","category","access_level"))
+                    for(String key:List.of("bucket_name","object_path","access_level"))
                         if(!value(row,key).equals(value(asset,key)))throw new SQLException("Product photo identity conflicts with its storage object.","55000");
+                    if (!compatibleCategory(row,asset))
+                        throw new SQLException("Product photo category conflicts with its storage object.","55000");
                     String a=value(row,"sha256"),b=value(asset,"sha256");
                     if(!a.isBlank()&&!b.isBlank()&&!a.equalsIgnoreCase(b))throw new SQLException("Product photo content checksum conflicts.","55000");
                     // Migration may put the same image in different providers at
@@ -34,6 +36,19 @@ final class ProductImageIdentity {
                 return local;
             }
         }
+    }
+
+    static boolean compatibleCategory(JsonObject local,JsonObject incoming) {
+        String category=value(incoming,"category");
+        if (category.equals(value(local,"category"))) return true;
+        // Older storage scans registered public custom photos as generic products.
+        // Reuse only the identical public object, without reclassifying the local asset.
+        String hash=value(local,"sha256");
+        return "PRODUCT".equals(value(local,"category"))
+                && Set.of("CUSTOM_ITEM","CUSTOM_VARIANT").contains(category)
+                && "PUBLIC".equals(value(incoming,"access_level"))
+                && "PUBLIC".equals(value(local,"access_level"))
+                && hash.matches("(?i)[0-9a-f]{64}") && hash.equalsIgnoreCase(value(incoming,"sha256"));
     }
 
     private static void remember(Connection c,String remote,String local,JsonObject asset)throws SQLException {

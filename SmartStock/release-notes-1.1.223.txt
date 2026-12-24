@@ -1,0 +1,5 @@
+SmartStock 1.1.223
+
+Update store servers first. Skeldon and Rosehall now check existing custom items for new photos and missing sizes. The server verifies the item and variant before adding photos, keeps existing artwork and never imports another branch's stock. Custom gallery photos now use the same ownership checks as main images.
+
+When a historical label has more than one owner, confirm the item, size and colour at checkout. Update registers after updating both servers.

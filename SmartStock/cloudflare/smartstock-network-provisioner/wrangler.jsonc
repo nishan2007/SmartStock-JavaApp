@@ -7,6 +7,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{"pattern":"networking.deckers.gy","custom_domain":true}],
+  "d1_databases":[{"binding":"ENROLLMENT_REVISIONS","database_name":"smartstock-storefront-revisions","database_id":"541ce9c5-fad4-4f52-9c35-d95a410bb306"}],
   "durable_objects": {"bindings":[{"name":"STORES","class_name":"StoreNetwork"}]},
   "migrations": [{"tag":"v1","new_sqlite_classes":["StoreNetwork"]}],
   "vars": {
@@ -24,6 +25,7 @@
     "PROVISION_STOREFRONT":"false",
     "PROVISION_STOREFRONT_ENROLLMENT":"false",
     "STOREFRONT_STORE_IDS":"[]",
+    "PUBLIC_STAFF_STORE_ID":"1",
     "SMARTSTOCK_AUXILIARY_ROUTES":"{}"
   }
   // Deployment also requires CF_ACCOUNT_ID, CF_ZONE_ID, SUPABASE_URL,

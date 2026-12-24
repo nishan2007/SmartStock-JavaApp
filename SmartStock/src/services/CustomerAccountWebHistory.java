@@ -145,7 +145,7 @@ final class CustomerAccountWebHistory {
             } else if ("SALE".equals(kind) && row.get("documentId") instanceof Number id) {
                 result.put("sale", cachedSale(c, customer, store, id.intValue()));
             } else if ("CUSTOM_ORDER".equals(kind) && row.get("documentId") instanceof Number id) {
-                result.put("order", cachedOrder(c, customer, store, id.longValue()));
+                result.put("order", cachedOrder(c, customer, store, id.longValue(), (String)row.get("documentStatus")));
             }
             return result;
         }
@@ -153,7 +153,7 @@ final class CustomerAccountWebHistory {
                 "This transaction was not found on the customer account.");
     }
 
-    private static Map<String,Object> cachedOrder(Connection c,int customer,int store,long order)throws SQLException {
+    private static Map<String,Object> cachedOrder(Connection c,int customer,int store,long order,String documentStatus)throws SQLException {
         var headers=rows(c,"""
                 SELECT row_data::text AS data FROM sync_cross_store_source_rows
                 WHERE source_location_id=? AND table_name='custom_orders'
@@ -166,6 +166,7 @@ final class CustomerAccountWebHistory {
                 +"deposit_override_reason deposit_override_by_name custom_order_id order_number customer_name customer_phone "
                 +"taken_by_name status due_date assigned_to_name payment_method payment_status payment_reference total_amount amount_paid "
                 +"balance_due order_notes invoice_billed pricing_state pricing_defer_reason pricing_defer_by_name pricing_finalized_at pricing_finalized_by_name");
+        if ("DELIVERED".equals(documentStatus)) summary.addProperty("status",documentStatus);
         if(rows(c,"""
                 SELECT 1 FROM sync_cross_store_table_state
                 WHERE source_location_id=? AND table_name='custom_order_lines'

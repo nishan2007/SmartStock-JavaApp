@@ -64,12 +64,13 @@ public final class CashDrawerCloseReceiptPrinter {
         job.print(new SimpleDoc(escPosContent, DocFlavor.BYTE_ARRAY.AUTOSENSE, null), null);
     }
 
-    private static byte[] formatEscPos(String text, CompanyCustomizationManager.ReceiptSettings settings) {
+    static byte[] formatEscPos(String text, CompanyCustomizationManager.ReceiptSettings settings) {
         ByteArrayOutputStream content = new ByteArrayOutputStream();
-        content.writeBytes("\u001b@".getBytes(StandardCharsets.US_ASCII));
+        ReceiptPaper.initialize(content);
         content.writeBytes(ReceiptLogoSupport.escPosLogo(settings == null ? null
                 : CompanyCustomizationManager.loadReceiptLogo(settings)));
-        content.writeBytes((text + "\n\n\n\u001dVB\0").getBytes(StandardCharsets.US_ASCII));
+        ReceiptPaper.writeRows(content, text);
+        content.writeBytes("\n\n\n\u001dVB\0".getBytes(StandardCharsets.US_ASCII));
         return content.toByteArray();
     }
 
@@ -84,7 +85,7 @@ public final class CashDrawerCloseReceiptPrinter {
         return formatText(session,cashInHand,floatCash,breakdown,cashHandlers,returnedAmount,loadReceiptSettings());
     }
 
-    private static String formatText(CashDrawerSession session, BigDecimal cashInHand,
+    static String formatText(CashDrawerSession session, BigDecimal cashInHand,
                                      BigDecimal floatCash, List<BreakdownLine> breakdown,
                                      List<String> cashHandlers,BigDecimal returnedAmount,
                                      CompanyCustomizationManager.ReceiptSettings settings) {
@@ -123,27 +124,75 @@ public final class CashDrawerCloseReceiptPrinter {
         pair(receipt, "Variance", money(session.variance()));
         pair(receipt, "CIH", optionalMoney(cashInHand));
         pair(receipt, "Float", optionalMoney(floatCash));
-        if(session.closingReport()!=null)for(String line:session.closingReport().split("\n"))if(line.startsWith("Overseas "))receipt.append(line).append('\n');
         pair(receipt, "Cash to Remove", money(session.cashToRemove()));
         receipt.append("----------------------------------------\n");
+        appendOverseas(receipt, session);
         center(receipt, footerLine, 40);
         return receipt.toString();
+    }
+
+    private static void appendOverseas(StringBuilder receipt, CashDrawerSession session) {
+        var cash = session.overseasCash();
+        if (cash == null || cash.counted() == null) {
+            var legacy = legacyOverseas(session.closingReport());
+            if (legacy != null) cash = legacy;
+        }
+        if (cash == null) return;
+        center(receipt, "OVERSEAS ORDER CASH", 40);
+        pair(receipt, "Expected", optionalMoney(cash.expected()));
+        pair(receipt, "Overseas Cash Total", optionalMoney(cash.counted()));
+        BigDecimal variance = cash.expected() == null || cash.counted() == null
+                ? null : cash.counted().subtract(cash.expected());
+        pair(receipt, "Variance", optionalMoney(variance));
+        center(receipt, "Store fund - separate from draw", 40);
+        if (cash.reason() != null && !cash.reason().isBlank()) {
+            String reason = "Reason: " + cash.reason().strip().replaceAll("\\p{Cntrl}", " ");
+            for (int i = 0; i < reason.length(); i += 40)
+                receipt.append(reason, i, Math.min(reason.length(), i + 40)).append('\n');
+        }
+        receipt.append("----------------------------------------\n");
+    }
+
+    // Older LAN servers returned these amounts only in the saved closing report.
+    private static CashDrawerSession.OverseasCash legacyOverseas(String report) {
+        if (report == null) return null;
+        BigDecimal expected = null, counted = null;
+        String reason = null;
+        for (String line : report.split("\\R")) {
+            int colon = line.indexOf(':');
+            if (colon < 0) continue;
+            String value = line.substring(colon + 1).strip();
+            try {
+                switch (line.substring(0, colon)) {
+                    case "Overseas expected" -> expected = new BigDecimal(value);
+                    case "Overseas counted / handed over" -> counted = new BigDecimal(value);
+                    case "Overseas reason" -> reason = value;
+                }
+            } catch (NumberFormatException ignored) {
+                // Missing legacy amounts must never be presented as zero.
+            }
+            if (reason != null) break;
+        }
+        return expected == null && counted == null ? null : new CashDrawerSession.OverseasCash(expected, counted, reason);
     }
 
     private static void printLetter(PrintService service, String text, BufferedImage logo) throws PrintException {
         PrinterJob job = PrinterJob.getPrinterJob();
         try {
             job.setPrintService(service);
-            String[] lines = text.split("\\R", -1);
+            String[] lines = text.split("\\R");
             job.setPrintable((Graphics graphics, PageFormat page, int pageIndex) -> {
-                if (pageIndex != 0) return Printable.NO_SUCH_PAGE;
                 graphics.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 10));
                 int lineHeight = graphics.getFontMetrics().getHeight();
                 int x = (int) page.getImageableX();
-                int y = (int) page.getImageableY() + lineHeight
-                        + ReceiptLogoSupport.drawLetterLogo((Graphics2D) graphics, page, logo);
-                for (String line : lines) {
-                    graphics.drawString(line, x, y);
+                int logoHeight = ReceiptLogoSupport.drawLetterLogo((Graphics2D) graphics, page, logo);
+                int perPage = Math.max(1, ((int) page.getImageableHeight() - logoHeight
+                        - graphics.getFontMetrics().getDescent()) / lineHeight);
+                int start = pageIndex * perPage;
+                if (start >= lines.length) return Printable.NO_SUCH_PAGE;
+                int y = (int) page.getImageableY() + lineHeight + logoHeight;
+                for (int i = start; i < Math.min(start + perPage, lines.length); i++) {
+                    graphics.drawString(lines[i], x, y);
                     y += lineHeight;
                 }
                 return Printable.PAGE_EXISTS;

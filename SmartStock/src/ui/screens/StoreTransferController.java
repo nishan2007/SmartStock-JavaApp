@@ -92,7 +92,7 @@ final class StoreTransferController implements StoreTransferWorkspace.Handler {
         tasks.run("store-transfer.details",()->gateway.items(row.id()),lines->{
             if(closed||generation!=selectionGeneration)return;
             view.detail(lines);
-            baseline=new LanApiClient.CreateTransferRequest(row.destinationId(),row.note(),lines.stream().map(line->new LanApiClient.TransferLine(line.productId(),line.quantity())).toList());
+            baseline=new LanApiClient.CreateTransferRequest(row.destinationId(),row.note(),lines.stream().map(line->new LanApiClient.TransferLine(line.productId(),line.quantity(),line.custom())).toList());
         },error->{if(!closed&&generation==selectionGeneration)view.detailFailed("Could not load this transfer: "+safe(error)+". Use Refresh to retry.");});
     }
     @Override public void dismissSearch(){searchGeneration++;submittedSearch=null;}
@@ -101,7 +101,8 @@ final class StoreTransferController implements StoreTransferWorkspace.Handler {
         if(closed||!view.editable()||query.isBlank())return;
         if(submittedSearch!=null&&!submittedSearch.equals(query))submittedSearch=null;
         long generation=++searchGeneration;long selection=selectionGeneration;
-        tasks.run("store-transfer.products",()->gateway.products(query),products->{if(!closed&&generation==searchGeneration&&selection==selectionGeneration&&view.editable()&&view.productSearch.getText().trim().equals(query)){view.products(products);if(query.equals(submittedSearch)){submittedSearch=null;if(products.size()==1)view.addScannedProduct();else if(products.size()>1)view.message.setText("Multiple products match this scan. Select the correct item before adding.");}}},error->{if(!closed&&generation==searchGeneration&&selection==selectionGeneration){submittedSearch=null;view.message.setText("Could not search inventory: "+safe(error));}});
+        tasks.run("store-transfer.products",()->gateway.products(query),products->{if(!closed&&generation==searchGeneration&&selection==selectionGeneration&&view.editable()&&view.productSearch.getText().trim().equals(query)){view.products(products);if(query.equals(submittedSearch)){submittedSearch=null;if(products.size()==1 && !services.BarcodeNormalizer.reusedLabel(query))view.addScannedProduct();
+            else if(!products.isEmpty())view.chooseScan(query,products);}}},error->{if(!closed&&generation==searchGeneration&&selection==selectionGeneration){submittedSearch=null;view.message.setText("Could not search inventory: "+safe(error));}});
     }
     @Override public void submit(){
         if(closed||view.busy()||!view.primary.isEnabled()||!dialogs.authorize("Save or receive transfer"))return;
@@ -110,7 +111,7 @@ final class StoreTransferController implements StoreTransferWorkspace.Handler {
             if(!view.commitEditor())return;
             StringBuilder message=new StringBuilder("Receive transfer #").append(selected.id()).append(" into this store's inventory?\n\nVerify these items and quantities:\n");
             List<LanApiClient.TransferLine> reviewed=new ArrayList<>();
-            for(int i=0;i<view.items.getRowCount();i++)reviewed.add(new LanApiClient.TransferLine(((Number)view.items.getValueAt(i,0)).intValue(),((Number)view.items.getValueAt(i,4)).intValue()));
+            for(int i=0;i<view.items.getRowCount();i++)reviewed.add(view.transferLine(i));
             List<LanApiClient.TransferLine> expected=List.copyOf(reviewed);
             for(int i=0;i<view.items.getRowCount();i++)message.append("• ").append(view.items.getValueAt(i,2)).append(" | SKU: ").append(view.items.getValueAt(i,1)).append(" | Qty: ").append(view.items.getValueAt(i,4)).append('\n');
             if(!dialogs.confirm("Receive transfer",message.toString()))return;

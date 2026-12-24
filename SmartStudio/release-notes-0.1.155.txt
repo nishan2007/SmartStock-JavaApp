@@ -1,0 +1,6 @@
+SmartStudio 0.1.155
+
+- Large templates open faster. SmartStudio loads pictures on the current page first and prepares nearby pages while you work.
+- Editing, dragging, undo and page switching reuse unchanged artwork and previews. Template and badge browsers skip outdated selections.
+- PDF object edits and sheet previews do less background work. Printing and exporting continue to use the original artwork.
+- Includes the recent sublimation paper, bleed and placement options, tiled printing and linked Riso preview improvements.

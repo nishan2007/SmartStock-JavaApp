@@ -1,0 +1,8 @@
+SmartStock 1.1.210
+
+Update Windows store servers first, then registers.
+
+- Quotations show payment and delivery beside Status. Accepted changes to Completed when payment and delivery are both complete. Invoices also show payment and delivery together.
+- Updated Balance Draw, Balance Sheet and Drawer History for reviewing drawer sessions and cash counts.
+- Change Basket keeps its summary visible when resized and restores the original quantity when an edit is cancelled.
+- Double-click a piece in Custom Orders to edit it. Overseas Orders now includes the main menu and store header.

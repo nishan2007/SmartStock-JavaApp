@@ -12,6 +12,7 @@ import services.LanApiClient;
 import services.PcscNfcService;
 import services.EmployeePinService;
 import ui.helpers.ThemeManager;
+import ui.helpers.PerformanceDiagnostics;
 import ui.helpers.WindowHelper;
 
 import javax.swing.*;
@@ -37,6 +38,12 @@ public class Login extends JFrame {
     private volatile boolean nfcMonitorRunning;
     private volatile Thread nfcMonitorThread;
     private String lastNfcBadgeIdentifier;
+    private final String initialCardUid;
+    private boolean checkingBadge;
+    private boolean submitAfterBadgeCheck;
+    private long badgeDetected;
+    private long pinSubmitted;
+    private long menuStarted;
     private final AtomicBoolean authenticationInProgress = new AtomicBoolean(false);
     private final AtomicBoolean mainMenuOpened = new AtomicBoolean(false);
 
@@ -45,6 +52,7 @@ public class Login extends JFrame {
     }
 
     public Login(PcscNfcService.ReadResult initialNfcCard) {
+        initialCardUid = initialNfcCard == null ? null : initialNfcCard.cardUid();
         setTitle("SmartStock Login");
         setSize(420, 260);
         setLocationRelativeTo(null);
@@ -102,13 +110,25 @@ public class Login extends JFrame {
             @Override public void windowClosed(WindowEvent event) { stopNfcMonitor(); }
         });
         ensureNfcMonitorRunning();
+        utils.SecureCredentialStore.warmLoginProtection();
+        MainMenu.warmLoginAssets();
         if (initialNfcCard != null) {
             SwingUtilities.invokeLater(() -> acceptNfcBadge(initialNfcCard));
+        } else {
+            SwingUtilities.invokeLater(this::attemptStoredSignIn);
         }
-        SwingUtilities.invokeLater(this::attemptStoredSignIn);
     }
 
     private void loginUser() {
+        loginUser(System.nanoTime());
+    }
+
+    private void loginUser(long submittedAt) {
+        if (lastNfcBadgeIdentifier != null) pinSubmitted = submittedAt;
+        if (checkingBadge) {
+            submitAfterBadgeCheck = true;
+            return;
+        }
         String identifier = lastNfcBadgeIdentifier != null
                 ? lastNfcBadgeIdentifier
                 : usernameField.getText().trim();
@@ -164,6 +184,7 @@ public class Login extends JFrame {
                 setTitle("SmartStock Login");
                 try {
                     LanApiClient.LoginResult result = get();
+                    if (badgeDetected != 0) menuStarted = System.nanoTime();
                     applySession(result);
                     openMainMenu();
                 } catch (Exception | LinkageError ex) {
@@ -287,7 +308,7 @@ public class Login extends JFrame {
         if (nfcMonitorRunning && existing != null && existing.isAlive()) return;
         nfcMonitorRunning = true;
         Thread monitor = new Thread(() -> {
-            String lastUid = null;
+            String lastUid = initialCardUid;
             while (nfcMonitorRunning && isDisplayable()) {
                 try {
                     // A reader can be briefly unavailable while the previous screen's
@@ -302,7 +323,7 @@ public class Login extends JFrame {
                         lastUid = card.cardUid();
                         SwingUtilities.invokeLater(() -> acceptNfcBadge(card));
                     }
-                    Thread.sleep(750);
+                    if (PcscNfcService.awaitRemoval()) lastUid = null;
                 } catch (PcscNfcService.NoCardPresentException ex) {
                     lastUid = null;
                 } catch (InterruptedException ex) {
@@ -342,6 +363,8 @@ public class Login extends JFrame {
             return;
         }
         lastNfcBadgeIdentifier = normalized;
+        badgeDetected = card.detectedNanos();
+        pinSubmitted = 0;
         usernameField.setText("NFC badge detected");
         usernameField.setEditable(false);
         passwordField.setText("");
@@ -354,24 +377,54 @@ public class Login extends JFrame {
     private void checkFirstBadgePinSetup(String badgeId) {
         Integer locationId = requiredRegisterLocation();
         if (locationId == null || !LanApiClient.isPaired()) return;
-        SwingWorker<LanApiClient.BadgeStatus, Void> worker = new SwingWorker<>() {
-            @Override protected LanApiClient.BadgeStatus doInBackground() throws Exception {
-                return LanApiClient.badgeStatus(badgeId, locationId);
+        if (!authenticationInProgress.compareAndSet(false, true)) return;
+        checkingBadge = true;
+        usernameField.setEnabled(false);
+        backButton.setEnabled(false);
+        clearButton.setEnabled(false);
+        SwingWorker<LanApiClient.BadgeTapResult, Void> worker = new SwingWorker<>() {
+            @Override protected LanApiClient.BadgeTapResult doInBackground() throws Exception {
+                long started = System.nanoTime();
+                boolean success = false;
+                try {
+                    var result = LanApiClient.loginWithBadgeTap(badgeId, locationId);
+                    success = true;
+                    return result;
+                } finally {
+                    PerformanceDiagnostics.recordAlways("login", "badge-check-and-session", started, success, -1);
+                }
             }
 
             @Override protected void done() {
                 if (!isDisplayable()) return;
+                checkingBadge = false;
+                boolean submit = submitAfterBadgeCheck;
+                submitAfterBadgeCheck = false;
                 try {
-                    LanApiClient.BadgeStatus status = get();
+                    LanApiClient.BadgeTapResult status = get();
                     if (!status.pinRequired()) {
-                        loginUser();
-                    } else if (!status.pinConfigured()) {
+                        passwordField.setText("");
+                        menuStarted = System.nanoTime();
+                        pinSubmitted = 0;
+                        applySession(status.session());
+                        openMainMenu();
+                        return;
+                    }
+                    authenticationInProgress.set(false);
+                    setLoginControlsEnabled(true);
+                    if (!status.pinConfigured()) {
                         showFirstBadgePinSetup(badgeId, locationId);
+                    } else if (submit && passwordField.getDocument().getLength() > 0) {
+                        loginUser(pinSubmitted);
                     } else {
                         passwordField.requestFocusInWindow();
                     }
-                } catch (Exception ex) {
-                    // Normal PIN login remains available if this optional preflight is temporarily unavailable.
+                } catch (Exception | LinkageError ex) {
+                    authenticationInProgress.set(false);
+                    SessionManager.clearSessionState();
+                    setLoginControlsEnabled(true);
+                    JOptionPane.showMessageDialog(Login.this, "Login failed: " + rootCauseMessage(ex),
+                            "Login", JOptionPane.WARNING_MESSAGE);
                     passwordField.requestFocusInWindow();
                 }
             }
@@ -466,6 +519,7 @@ public class Login extends JFrame {
     }
 
     private void clearFields() {
+        badgeDetected = pinSubmitted = menuStarted = 0;
         usernameField.setText("");
         usernameField.setEditable(true);
         passwordField.setText("");
@@ -484,7 +538,18 @@ public class Login extends JFrame {
             return;
         }
         stopNfcMonitor();
-        NavigationManager.showMainMenuAfterLogin(this);
+        if (badgeDetected == 0 || menuStarted == 0) {
+            NavigationManager.showMainMenuAfterLogin(this);
+            return;
+        }
+        long detected = badgeDetected;
+        long submitted = pinSubmitted;
+        long started = menuStarted;
+        NavigationManager.showMainMenuAfterLogin(this, () -> {
+            PerformanceDiagnostics.recordAlways("login", "badge-open-menu", started, true, -1);
+            PerformanceDiagnostics.recordAlways("login", submitted == 0 ? "tap-to-menu" : "pin-submit-to-menu",
+                    submitted == 0 ? detected : submitted, true, -1);
+        });
     }
 
     private static String rootCauseMessage(Throwable exception) {

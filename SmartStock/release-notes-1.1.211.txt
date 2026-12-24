@@ -1,0 +1,7 @@
+SmartStock 1.1.211
+
+Cumulative Windows quick update. Update store servers first, then registers.
+
+Includes the payment and delivery status columns, drawer and balance sheet improvements, Change Basket updates, custom order set editing, Overseas Orders navigation and Store Keys improvements.
+
+If you already use 1.1.210, desktop features are unchanged. The network and storefront improvements are already active online.

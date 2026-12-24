@@ -1,0 +1,11 @@
+SmartStock 1.1.222
+
+Update store servers first, then registers.
+
+Rosehall and Skeldon now import missing active custom items from each other, including variants and barcodes. New items start with zero local stock. Existing quantities and prices stay unchanged. Check sync status for conflicts.
+
+When you scan a known reused barcode, check the item before selecting it. SmartStock now flags these labels even when only one matching item is visible at your branch.
+
+Receipt text and logos now share a 40-column print area with a left filing margin on 80 mm paper.
+
+The storefront adds clearer links to departments, custom services and business printing. This update also includes Deckers TV playback and playlist changes, session handling improvements and SmartStudio catalogue updates.

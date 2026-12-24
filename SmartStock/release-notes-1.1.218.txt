@@ -1,0 +1,7 @@
+SmartStock 1.1.218
+
+Update store servers first, then registers.
+
+Rosehall now checks Skeldon's verified catalogue for missing active custom items during sync. New items include their variants and barcodes. Stock starts at zero and existing local items keep their quantities and prices. Check the sync status for pending conflicts.
+
+This update also includes changes to Deckers TV playback and playlist editing, session handling, and the SmartStudio sublimation catalogue.

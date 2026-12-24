@@ -54,6 +54,21 @@ class CustomOrderWebIntakeDatabaseTest {
                     assertEquals("Print on front", rows.getString(5));
                     assertFalse(rows.next());
                 }
+                statement.execute("""
+                        INSERT INTO products(product_id,name,sku,price,is_active,product_type) VALUES
+                        (992,'Setup','ORDER-SETUP',250,true,'SERVICE'),
+                        (993,'Extras','ORDER-EXTRAS',250,true,'NON_INVENTORY')
+                        """);
+                var extras = LanJson.create().fromJson("""
+                        {"draft":{"units":[{"source":"INVENTORY","itemId":992},{"source":"INVENTORY","itemId":993}],
+                         "customer":{"id":991},"dueDate":"2026-12-15","expectedTotal":500}}
+                        """, JsonObject.class);
+                create.invoke(null, connection, 991, 991, "Order Tester", Set.of("CREATE_CUSTOM_ORDER"),
+                        UUID.randomUUID(), UUID.randomUUID().toString(), extras);
+                try (var rows = statement.executeQuery("SELECT count(*) FROM custom_order_lines WHERE inventory_product_id IN (992,993)")) {
+                    assertTrue(rows.next());
+                    assertEquals(2,rows.getInt(1));
+                }
                 var draft = body.getAsJsonObject("draft");
                 draft.remove("customer");
                 var authorization = new JsonObject();

@@ -50,10 +50,9 @@ short-lived server memory and are tied to the activated browser.
 
 Production entry point: https://timeclock.deckers.gy/ (redirects to `/employees/`).
 The `cloudflare/smartstock-timeclock` Worker owns this custom domain and forwards
-only employee paths through `scheduler.deckers.gy` on the existing named
-`deckers-scheduler` tunnel. Its employee-only ingress connects to loopback port
-8450 with the existing verified store CA. Scheduler and careers ingress rules
-remain in place. Responses are never cached. POS-SERVER sets
+only employee paths through `store-1-web.deckers.gy` on the managed Skeldon
+network tunnel. Its employee-only ingress connects to loopback port 8450 with
+the verified store CA. Responses are never cached. POS-SERVER sets
 `public.origin=https://timeclock.deckers.gy` in the service account's
 `.smartstock/employee-web.properties`; the managed employee runtime starts from
 the persisted console switch without launching a Quick Tunnel.

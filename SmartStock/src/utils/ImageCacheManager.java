@@ -132,6 +132,12 @@ public final class ImageCacheManager {
         return cacheDownloadedImage(cachePath, response.body());
     }
 
+    public static BufferedImage loadTvImage(String output, String reference, String format) throws Exception {
+        Path path = cachePath(reference);
+        BufferedImage cached = readCachedImage(path);
+        return cached != null ? cached : cacheDownloadedImage(path, services.LanApiClient.tvImage(output, reference, format));
+    }
+
     private static BufferedImage loadAssetImage(String reference) throws IOException {
         Path cachePath = cachePath(reference);
         BufferedImage cached = readCachedImage(cachePath);

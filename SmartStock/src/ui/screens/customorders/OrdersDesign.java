@@ -351,7 +351,7 @@ final class OrdersDesign {
         text = "<b>" + html(money(value)) + "</b>";
         setHorizontalAlignment(RIGHT);
       } else if (name.equals("Status")) {
-        text = CustomOrderListColumns.displayStatus(text, at(r, "Production"));
+        text = CustomOrderListColumns.displayStatus(text, at(r, "Production"), at(r, "Delivery"));
         JPanel p = panel(new GridBagLayout());
         p.setOpaque(true);
         p.setBackground(getBackground());

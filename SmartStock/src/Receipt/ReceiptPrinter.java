@@ -153,17 +153,23 @@ public class ReceiptPrinter {
             double width = 80.0 / 25.4 * 72.0;
             double height = Math.max((lines.length + 4) * 12.0, 144.0);
             paper.setSize(width, height);
-            paper.setImageableArea(6, 6, width - 12, height - 12);
+            double left = 6 + ReceiptPaper.LEFT_MARGIN_MM * 72.0 / 25.4;
+            paper.setImageableArea(left, 6, width - left - 6, height - 12);
             PageFormat format = new PageFormat();
             format.setPaper(paper);
             job.setPrintable((graphics, pageFormat, pageIndex) -> {
                 if (pageIndex > 0) return Printable.NO_SUCH_PAGE;
-                graphics.setFont(font);
-                int y = (int) pageFormat.getImageableY() + graphics.getFontMetrics().getAscent();
+                Graphics2D roll = (Graphics2D) graphics.create();
+                roll.translate(pageFormat.getImageableX(), pageFormat.getImageableY());
+                roll.setFont(font);
+                int widest = java.util.Arrays.stream(lines).mapToInt(roll.getFontMetrics()::stringWidth).max().orElse(0);
+                if (widest > pageFormat.getImageableWidth()) roll.scale(pageFormat.getImageableWidth() / widest, 1);
+                int y = roll.getFontMetrics().getAscent();
                 for (String line : lines) {
-                    graphics.drawString(line, (int) pageFormat.getImageableX(), y);
-                    y += graphics.getFontMetrics().getHeight();
+                    roll.drawString(line, 0, y);
+                    y += roll.getFontMetrics().getHeight();
                 }
+                roll.dispose();
                 return Printable.PAGE_EXISTS;
             }, format);
             if (!job.printDialog()) {

@@ -122,6 +122,7 @@ class CustomOrderPendingPricingDatabaseTest {
                     assertEquals(80,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=994"));
                 }finally{pool.shutdownNow();}
                 businessCredit(c);
+                balanceDiscount(c);
                 amendPaidOrder(c);
                 amendGroupAddOns(c);
             } finally {
@@ -310,6 +311,38 @@ class CustomOrderPendingPricingDatabaseTest {
         c.setAutoCommit(true);
     }
 
+    private static void balanceDiscount(Connection c) throws Exception {
+        sql(c,"""
+                INSERT INTO custom_orders(custom_order_id,order_number,customer_id,customer_name,customer_phone,
+                    location_id,total_amount,amount_paid,balance_due,payment_status,payment_method,status)
+                VALUES(9893,'DISCOUNT-DELIVERED',990,'Test Customer','6000000',990,41040,39000,2040,'PARTIAL','CASH','READY');
+                """);
+        line(c,98905,9893,"Delivered item","FIXED");
+        sql(c,"UPDATE custom_order_lines SET line_total=41040,unit_price=41040,delivery_status='DELIVERED',delivered_at=now() WHERE custom_order_id=9893");
+        c.commit();
+        var total=new BigDecimal("41040");
+        var amount=new BigDecimal("2040");
+        assertEquals("42501",assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.discountBalance(
+                c,9893,990,amount,total,"Test",991,"Cashier",device(),"Test POS")).getSQLState());
+        assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.discountBalance(
+                c,9893,990,amount,total," ",990,"Admin",device(),"Test POS"));
+        assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.discountBalance(
+                c,9893,990,BigDecimal.ONE,total,"Stale",990,"Admin",device(),"Test POS"));
+        LanCustomOrderWorkflowService.discountBalance(c,9893,990,amount,total,"Agreed price",990,"Admin",device(),"Test POS");
+        assertEquals(1,scalar(c,"SELECT count(*) FROM custom_orders WHERE custom_order_id=9893 AND status='DELIVERED' AND payment_status='PAID' AND total_amount=39000 AND amount_paid=39000 AND balance_due=0"));
+        assertEquals(0,scalar(c,"SELECT count(*) FROM custom_order_payments WHERE custom_order_id=9893"));
+        var slip=LanDocumentDataService.customOrderSlip(c,"DISCOUNT-DELIVERED",990,990);
+        assertEquals(2040,slip.balanceDiscount().intValueExact());
+        assertEquals(39000,slip.totalAmount().intValueExact());
+        assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.discountBalance(
+                c,9893,990,amount,total,"Duplicate",990,"Admin",device(),"Test POS"));
+        assertEquals(1,scalar(c,"SELECT count(*) FROM custom_order_audit_log WHERE custom_order_id=9893 AND action_type='BALANCE_DISCOUNT' AND user_id=990 AND reason='Agreed price'"));
+        LanCustomOrderWorkflowService.discountBalance(c,9890,990,new BigDecimal("4"),new BigDecimal("4"),
+                "Credit adjustment",990,"Admin",device(),"Test POS");
+        assertEquals(97,CustomerAccountLedgerService.calculateCustomerBalance(c,995).intValueExact());
+        c.rollback();
+    }
+
     private static void businessCredit(Connection c) throws Exception {
         sql(c,"""
                 INSERT INTO customer_types(customer_type_id,name) VALUES(995,'Business')
@@ -339,6 +372,8 @@ class CustomOrderPendingPricingDatabaseTest {
                 INSERT INTO custom_orders(custom_order_id,order_number,customer_id,customer_name,customer_phone,
                     location_id,total_amount,amount_paid,balance_due,payment_status)
                 VALUES(996,'BUSINESS-EXISTING',995,'Test Business','6000000',990,25,0,25,'UNPAID');
+                INSERT INTO custom_order_lines(custom_order_id,item_name,pricing_type,unit_price,line_total,delivery_status,delivered_at,customization_details)
+                VALUES(996,'Delivered item','FIXED',25,25,'DELIVERED',now(),'Test instructions');
                 """);
         c.commit();
         var atLimit=assertThrows(SQLException.class,()->LanCustomOrderWorkflowService.chargeBalance(c,996,990,
@@ -359,10 +394,56 @@ class CustomOrderPendingPricingDatabaseTest {
         assertEquals(1,scalar(c,"SELECT count(*) FROM custom_order_audit_log WHERE custom_order_id=996 AND action_type='ACCOUNT_CHARGE'"));
         assertEquals(1,scalar(c,"SELECT count(*) FROM custom_order_audit_log WHERE custom_order_id=996 AND action_type='CREDIT_LIMIT_OVERRIDE'"));
         assertEquals(0,scalar(c,"SELECT count(*) FROM custom_order_payments WHERE custom_order_id=996"));
+        assertEquals("DELIVERED",text(c,"SELECT status FROM custom_orders WHERE custom_order_id=996"));
+        assertEquals("UNPAID",text(c,"SELECT payment_status FROM custom_orders WHERE custom_order_id=996"));
         LanCustomOrderWorkflowService.payment(c,996,new BigDecimal("5"),"CARD","payment",990,990,
                 "Test Manager",device(),"Test POS");
         c.commit();
         assertEquals(95,CustomerAccountLedgerService.calculateCustomerBalance(c,995).intValueExact());
+
+        sql(c,"""
+                INSERT INTO custom_orders(custom_order_id,order_number,customer_id,customer_name,customer_phone,
+                    location_id,total_amount,amount_paid,balance_due,payment_status,payment_method)
+                VALUES(9890,'AUTO-CREDIT',995,'Test Business','6000000',990,4,0,4,'UNPAID','CASH'),
+                      (9891,'NO-CREDIT',990,'Test Customer','6000000',990,2,0,2,'UNPAID','CASH');
+                """);
+        line(c,98901,9890,"First","FIXED");
+        line(c,98902,9890,"Second","FIXED");
+        line(c,98903,9891,"Cash","FIXED");
+        sql(c,"UPDATE custom_order_lines SET line_total=2,unit_price=2 WHERE custom_order_id IN (9890,9891)");
+        LanCustomOrderWorkflowService.deliver(c,9890,List.of(98901L),"",990,990,"Test Manager",device(),"Test POS");
+        assertEquals("CASH",text(c,"SELECT payment_method FROM custom_orders WHERE custom_order_id=9890"));
+        c.commit();
+        for (int retry=0;retry<2;retry++)
+            LanCustomOrderWorkflowService.deliver(c,9890,List.of(98902L),"",990,990,"Test Manager",device(),"Test POS");
+        assertEquals("DELIVERED",text(c,"SELECT status FROM custom_orders WHERE custom_order_id=9890"));
+        assertEquals("ACCOUNT",text(c,"SELECT payment_method FROM custom_orders WHERE custom_order_id=9890"));
+        assertEquals("UNPAID",text(c,"SELECT payment_status FROM custom_orders WHERE custom_order_id=9890"));
+        assertEquals(99,CustomerAccountLedgerService.calculateCustomerBalance(c,995).intValueExact());
+        assertEquals(1,scalar(c,"SELECT count(*) FROM custom_order_audit_log WHERE custom_order_id=9890 AND action_type='ACCOUNT_CHARGE'"));
+        assertEquals(0,scalar(c,"SELECT count(*) FROM custom_order_payments WHERE custom_order_id=9890"));
+        LanCustomOrderWorkflowService.deliver(c,9891,List.of(98903L),"",990,990,"Test Manager",device(),"Test POS");
+        assertEquals("CASH",text(c,"SELECT payment_method FROM custom_orders WHERE custom_order_id=9891"));
+        assertEquals(2,scalar(c,"SELECT balance_due FROM custom_orders WHERE custom_order_id=9891"));
+        sql(c,"""
+                INSERT INTO custom_orders(custom_order_id,order_number,customer_id,customer_name,customer_phone,
+                    location_id,total_amount,amount_paid,balance_due,payment_status,payment_method)
+                VALUES(9892,'AUTO-LIMIT',995,'Test Business','6000000',990,2,0,2,'UNPAID','CASH');
+                """);
+        line(c,98904,9892,"Needs approval","FIXED");
+        sql(c,"UPDATE custom_order_lines SET line_total=2,unit_price=2 WHERE custom_order_id=9892");
+        c.commit();
+        var denied = assertThrows(SQLException.class, () -> LanCustomOrderWorkflowService.deliver(c,9892,
+                List.of(98904L),"",990,990,"Test Manager",device(),"Test POS"));
+        assertTrue(denied.getMessage().contains("would exceed"));
+        c.rollback();
+        assertEquals("PENDING",text(c,"SELECT delivery_status FROM custom_order_lines WHERE custom_order_id=9892"));
+        assertEquals(99,CustomerAccountLedgerService.calculateCustomerBalance(c,995).intValueExact());
+        LanCustomOrderWorkflowService.deliver(c,9892,List.of(98904L),"",990,990,"Test Manager",device(),"Test POS",
+                false,message -> new LanSalesService.Approval(990,"Test Manager","Approved delivery"));
+        assertEquals(101,CustomerAccountLedgerService.calculateCustomerBalance(c,995).intValueExact());
+        assertEquals(1,scalar(c,"SELECT count(*) FROM custom_order_audit_log WHERE custom_order_id=9892 AND action_type='CREDIT_LIMIT_OVERRIDE'"));
+        c.commit();
     }
     private static void permissions(Connection c)throws Exception {
         sql(c,"INSERT INTO roles(role_id,role_name) VALUES(991,'Pricing test cashier'); INSERT INTO users(user_id,username,full_name,role_id) VALUES(991,'pricing-cashier','Test Cashier',991); INSERT INTO devices(device_id,installation_id,device_name) VALUES('"+device()+"','pricing-test','Test POS')");

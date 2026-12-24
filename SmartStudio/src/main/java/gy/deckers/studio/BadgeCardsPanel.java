@@ -29,7 +29,7 @@ final class BadgeCardsPanel extends JPanel {
     private final Map<String,JTextField> recordFields=new LinkedHashMap<>();
     private String permitNumber;
     private com.google.gson.JsonObject pendingPermit;
-    private boolean savingPermit;
+    private boolean savingPermit,reviewingPrint;
     private final JLabel message=DeckersSwing.metaLabel("Templates use one library folder. Cross-store server sync is not connected yet.");
     private BadgeTemplateLibrary library=new BadgeTemplateLibrary(savedFolder());
     private final JComboBox<Path> libraryTemplates=new JComboBox<>();
@@ -81,6 +81,134 @@ final class BadgeCardsPanel extends JPanel {
     private String migrationStatus="";
     private final JLabel sharedStatus=DeckersSwing.metaLabel("Local template folder");
     private Timer syncTimer;
+    private LiveTemplate.Snapshot badgeSnapshot;
+    private String badgeDesign;
+    private Map<String,String> badgeValues;
+    private Map<String,PhotoFraming> badgeFrames;
+    private record InlineBadge(int index,boolean back,String text){}
+    private InlineBadge badgeInline;
+    private final LiveTemplate live=new LiveTemplate(new LiveTemplate.Editor(){
+        public boolean busy(){return sharedSave||savingPermit||reviewingPrint||table.isEditing()||preview.gestureActive();}
+        public boolean interacting(){return preview.editingText();}
+        public LiveTemplate.Snapshot capture(){return captureBadge();}
+        public LiveTemplate.Update prepare(Map<String,String> local,Map<String,String> next)throws Exception{
+            return prepareBadge(local,next);
+        }
+    },sharedStatus,()->currentFile,()->LiveTemplate.Target.resolve("BADGE",currentFile,
+            shared.contains(currentFile)?shared.stores:null,template.smartDrive));
+
+    private void clearBadgeSnapshot(){
+        badgeSnapshot=null;badgeDesign=null;badgeValues=null;badgeFrames=null;badgeInline=null;
+    }
+
+    private final java.util.Map<PhotoFraming,String> encodedFrames=java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    static String encodeLiveFrame(PhotoFraming frame){
+        try{
+            var item=recordPhoto(frame);
+            if(frame.background()!=null)item.addProperty("background",frame.background().getRGB());
+            if(frame.outline()!=null)item.addProperty("outline",frame.outline().getRGB());
+            item.add("adjustments",new com.google.gson.Gson().toJsonTree(frame.adjustments()));
+            return item.toString();
+        }catch(IOException e){throw new java.io.UncheckedIOException(e);}
+    }
+
+    Map<String,String> liveBadgeState()throws Exception{return new LinkedHashMap<>(captureBadge().read());}
+
+    LiveTemplate.Snapshot captureBadge(){
+        var fields=values();
+        InlineBadge inline=null;
+        if(preview.editingText()&&preview.draftText().length()<=1000){
+            var slot=template.pageElements().get(preview.editingIndex());
+            if(slot.field.isEmpty()){
+                inline=new InlineBadge(preview.editingIndex(),template.editingBack,preview.draftText());
+            }else if(!OreallaRidersPermit.enabled(template)&&!slot.text.equals(preview.draftText())){
+                fields.put(slot.field,preview.draftText());
+            }
+        }
+        String design=historyState;
+        var frames=new LinkedHashMap<String,PhotoFraming>();
+        for(var slot:template.allElements())if("PHOTO".equals(slot.type)&&slot.photoFraming!=null)
+            frames.put(slot.photoId,slot.photoFraming);
+        if(badgeSnapshot!=null&&badgeDesign==design&&fields.equals(badgeValues)&&frames.equals(badgeFrames)
+                &&java.util.Objects.equals(inline,badgeInline))return badgeSnapshot;
+        badgeDesign=design;badgeValues=fields;badgeFrames=frames;badgeInline=inline;
+        InlineBadge edit=inline;
+        String title=template.name;
+        badgeSnapshot=new LiveTemplate.Snapshot(()->{
+            if(title.isBlank()||title.length()>160)throw new IOException("Enter a valid template name");
+            var state=new LinkedHashMap<String,String>();
+            if(edit!=null){
+                var draft=historyJson.fromJson(design,BadgeTemplate.class);
+                draft.editingBack=edit.back();
+                draft.pageElements().get(edit.index()).text=edit.text();
+                state.put("design",historyJson.toJson(draft));
+            }else state.put("design",design);
+            state.put("values",historyJson.toJson(fields));
+            frames.forEach((id,frame)->{
+                String encoded=encodedFrames.get(frame);
+                if(encoded==null){encoded=encodeLiveFrame(frame);encodedFrames.put(frame,encoded);}
+                state.put("photo."+id,encoded);
+            });
+            return state;
+        });
+        return badgeSnapshot;
+    }
+
+    void applyLiveBadge(Map<String,String> next)throws Exception{
+        prepareBadge(liveBadgeState(),next).apply();
+    }
+    private LiveTemplate.Update prepareBadge(Map<String,String> local,Map<String,String> next)throws Exception{
+        String design=next.get("design");
+        boolean changed=!design.equals(local.get("design"));
+        BadgeTemplate incoming=changed?historyJson.fromJson(design,BadgeTemplate.class):null;
+        if(changed)incoming.validate();
+        var data=com.google.gson.JsonParser.parseString(next.get("values")).getAsJsonObject();
+        var frames=new LinkedHashMap<String,PhotoFraming>();
+        for(var entry:next.entrySet())if(entry.getKey().startsWith("photo.")&&!entry.getValue().equals(local.get(entry.getKey()))){
+            frames.put(entry.getKey().substring(6),decodeRecordPhoto(com.google.gson.JsonParser.parseString(entry.getValue()).getAsJsonObject()));
+        }
+        return ()->installBadge(incoming,data,frames,next);
+    }
+    private void installBadge(BadgeTemplate incoming,com.google.gson.JsonObject data,Map<String,PhotoFraming> frames,Map<String,String> next){
+        if(incoming!=null)incoming.smartDrive=template.smartDrive;
+        boolean changed=incoming!=null;
+        if(changed){
+            restoringHistory=true;
+            try{
+                incoming.editingBack=template.editingBack;
+                template=incoming;
+                if(!template.name.equals(name.getText()))name.setText(template.name);
+                rebuildFields(true);
+                layers.fireTableDataChanged();
+                preview.selectIndices(new int[0]);
+                undoHistory.clear();redoHistory.clear();updateHistoryButtons();
+                historyState=historyJson.toJson(template);dirty=!historyState.equals(savedState);
+            }finally{restoringHistory=false;}
+        }
+        permitNumber=OreallaRidersPermit.enabled(template)&&data.has(OreallaRidersPermit.NUMBER)
+                ?data.get(OreallaRidersPermit.NUMBER).getAsString():null;
+        recordFields.forEach((key,field)->{
+            String value=data.has(key)?data.get(key).getAsString():"";
+            if(!value.equals(field.getText())){
+                int caret=field.getCaretPosition();
+                field.setText(value);field.setCaretPosition(Math.min(value.length(),caret));
+            }
+        });
+        photoFrames.forEach((id,frame)->{
+            if(next.containsKey("photo."+id))frames.putIfAbsent(id,frame);
+        });
+        photo=null;personalPhotos.clear();photoFrames.clear();encodedFrames.clear();clearBadgeSnapshot();
+        for(var slot:template.allElements()){
+            slot.personalPhoto=null;slot.photoFraming=null;
+            var frame=frames.get(slot.photoId);
+            if(frame!=null){
+                usePhotoFrame(slot,frame);
+                encodedFrames.put(frame,next.get("photo."+slot.photoId));
+            }
+        }
+        refresh.restart();preview.repaint();
+    }
 
     void useSharedLibrary(boolean offline){
         shell.closeRecords();
@@ -90,9 +218,9 @@ final class BadgeCardsPanel extends JPanel {
         shared.stores.resetView();shared.online=false;sharedStatus.setText("OFFLINE — cached templates only; changes cannot be saved.");message.setText("Existing badge templates will migrate automatically after connecting to the shared server library.");
         try{refreshLibrary();}catch(Exception ignored){}
         if(syncTimer==null){syncTimer=new Timer(30000,e->syncShared());}
-        if(!offline){syncTimer.start();syncShared();}else syncTimer.stop();
+        if(!offline){live.start();syncTimer.start();syncShared();}else{live.stop();syncTimer.stop();}
     }
-    void stopSharedLibrary(){shell.closeRecords();sharedSessionGeneration++;sharedActive=false;if(syncTimer!=null)syncTimer.stop();if(shared!=null)shared.online=false;}
+    void stopSharedLibrary(){live.stop();clearBadgeSnapshot();encodedFrames.clear();shell.closeRecords();sharedSessionGeneration++;sharedActive=false;if(syncTimer!=null)syncTimer.stop();if(shared!=null)shared.online=false;}
     private void syncShared(){
         if(shared==null||syncing||sharedSave)return;syncing=true;SharedBadgeLibrary active=shared;long session=sharedSessionGeneration;Path legacyFolder=savedFolder();
         sharedActive=true;if(syncTimer!=null)syncTimer.start();
@@ -281,6 +409,7 @@ final class BadgeCardsPanel extends JPanel {
 
     void clearFileHistory(){if(fileView!=null)fileView.clearRecent();}
     void signedOut(){
+        live.stop();
         clearFileHistory();
         resetFields();
         currentFile=null;currentFingerprint=null;
@@ -288,7 +417,7 @@ final class BadgeCardsPanel extends JPanel {
         changedTemplate();
         message.setText("Choose a template.");
     }
-    void resetFields(){shell.closeRecords();submissions.clear();permitNumber=null;pendingPermit=null;recordFields.values().forEach(f->f.setText(""));photo=null;personalPhotos.clear();photoFrames.clear();if(template!=null)template.allElements().forEach(e->{e.personalPhoto=null;e.photoFraming=null;});generation++;preview.repaint();refresh.restart();}
+    void resetFields(){clearBadgeSnapshot();encodedFrames.clear();shell.closeRecords();submissions.clear();permitNumber=null;pendingPermit=null;recordFields.values().forEach(f->f.setText(""));photo=null;personalPhotos.clear();photoFrames.clear();if(template!=null)template.allElements().forEach(e->{e.personalPhoto=null;e.photoFraming=null;});generation++;preview.repaint();refresh.restart();}
     boolean discard(){
         if(!dirty)return true;
         Object[] choices={"Save template","Discard changes","Cancel"};
@@ -297,7 +426,7 @@ final class BadgeCardsPanel extends JPanel {
         if(choice==0){try{save(false);return !dirty;}catch(Exception ex){error(ex);}}
         return false;
     }
-    private void changedTemplate(){template.editingBack=false;badgePage.setSelectedIndex(0);restoringHistory=true;try{name.setText(template.name);name.setCaretPosition(0);rebuildFields(false);layers.fireTableDataChanged();}finally{restoringHistory=false;}undoHistory.clear();redoHistory.clear();historyState=historyJson.toJson(template);savedState=historyState;updateHistoryButtons();dirty=false;refresh.restart();}
+    private void changedTemplate(){live.detach();template.editingBack=false;badgePage.setSelectedIndex(0);restoringHistory=true;try{name.setText(template.name);name.setCaretPosition(0);rebuildFields(false);layers.fireTableDataChanged();}finally{restoringHistory=false;}undoHistory.clear();redoHistory.clear();historyState=historyJson.toJson(template);savedState=historyState;updateHistoryButtons();dirty=false;refresh.restart();}
     private ImageFormattingToolbar.Picture selectedPicture(){if(table.getSelectedRowCount()!=1)return null;int row=table.getSelectedRow();if(row<0||row>=template.pageElements().size())return null;var e=template.pageElements().get(row);return Set.of("IMAGE","PHOTO").contains(e.type)?new ImageFormattingToolbar.Picture(e,e.width,e.height,e.transparency,e.rotation):null;}
     private void cropPicture() {
         try {
@@ -521,20 +650,28 @@ final class BadgeCardsPanel extends JPanel {
         }protected void done(){sharedSave=false;try{message.setText("Uploaded "+get()+" templates to the shared server library.");}catch(Exception ex){error(ex);}syncShared();}}.execute();
     }
     private void refreshLibrary()throws IOException{
-        var files=shared!=null&&shared.smartDrive?java.util.List.<Path>of():library.templates();if(shared!=null)files=files.stream().filter(shared.stores::visible).toList();updatingLibrary=true;
+        var files=shared!=null&&shared.smartDrive?java.util.List.<Path>of():library.templates();
+        files=files.stream().filter(file->shared==null||shared.stores.visible(file))
+                .filter(file->!BadgeTemplateLibrary.archived(shared==null?file.getFileName().toString():shared.label(file)))
+                .toList();
+        updatingLibrary=true;
         try{libraryTemplates.removeAllItems();for(Path file:files)libraryTemplates.addItem(file);libraryTemplates.setSelectedItem(library.contains(currentFile)?currentFile:null);libraryTemplates.setToolTipText(library.folder().toString());}finally{updatingLibrary=false;}
         firePropertyChange("sharedLibraryChanged",false,true);
     }
-    private void loadTemplate(Path file)throws IOException{
-        String fingerprint=BadgeTemplateLibrary.fingerprint(file);BadgeTemplate loaded=BadgeTemplate.load(file);if(!fingerprint.equals(BadgeTemplateLibrary.fingerprint(file)))throw new IOException("This template changed while opening. Wait for file synchronization to finish, then reopen it.");template=loaded;currentFile=library.contains(file)?file:null;currentFingerprint=currentFile==null?null:fingerprint;resetFields();changedTemplate();dirty=currentFile==null;
+    private String loadTemplate(Path file)throws IOException{
+        java.security.MessageDigest digest;
+        try{digest=java.security.MessageDigest.getInstance("SHA-256");}
+        catch(java.security.NoSuchAlgorithmException ex){throw new IOException(ex);}
+        var loaded=BadgeTemplate.load(file,digest);
+        String fingerprint=java.util.HexFormat.of().formatHex(digest.digest());
+        if(!fingerprint.equals(BadgeTemplateLibrary.fingerprint(file)))throw new IOException("This template changed while opening. Wait for file synchronization to finish, then reopen it.");
+        template=loaded;currentFile=library.contains(file)?file:null;currentFingerprint=currentFile==null?null:fingerprint;resetFields();changedTemplate();dirty=currentFile==null;
         message.setText(currentFile==null?"Imported design. Save template to add it to your library.":"Opened library template: "+file.getFileName());
+        return fingerprint;
     }
 
     void openDocument(Path file)throws IOException{
-        String fingerprint=BadgeTemplateLibrary.fingerprint(file);
-        loadTemplate(file);
-        if(!fingerprint.equals(BadgeTemplateLibrary.fingerprint(file)))
-            throw new IOException("The design changed while opening. Reopen the file.");
+        String fingerprint=loadTemplate(file);
         currentFile=file.toAbsolutePath().normalize();
         currentFingerprint=fingerprint;
         dirty=false;
@@ -559,13 +696,20 @@ final class BadgeCardsPanel extends JPanel {
             try{refreshLibrary();}catch(IOException ex){message.setText("Template folder unavailable. Use Template folder to choose another location.");}
             var choices=templateChoices();
             JLabel artwork=new JLabel();artwork.setPreferredSize(new Dimension(380,240));artwork.setHorizontalAlignment(SwingConstants.CENTER);
+            var previews=new TemplatePreviews<ImageIcon>();
             BadgeTemplatePicker picker=new BadgeTemplatePicker(choices,artwork,choice->{
+                previews.cancel();
                 artwork.setIcon(null);
                 if(choice==null){artwork.setText("No template selected");return;}
                 if(choice.kind()==BadgeTemplatePicker.Kind.IMPORT){artwork.setText("Browse for a .sstbadge template file");return;}
-                try{BadgeTemplate candidate=switch(choice.kind()){case FILE->BadgeTemplate.load(choice.file());case BUILTIN->BadgeTemplate.builtin();case BLANK->new BadgeTemplate();default->template;};
-                BufferedImage image=candidate.render(Map.of(),null,100);artwork.setText("");artwork.setIcon(new ImageIcon(DeckersLogoManager.scaleToFit(image,340,214)));
-            }catch(Exception ex){artwork.setText("Preview unavailable");}});
+                artwork.setText("Loading preview…");
+                var current=choice.kind()==BadgeTemplatePicker.Kind.CURRENT?template.snapshot():null;
+                previews.request(choice.file(),0,()->{
+                    BadgeTemplate candidate=switch(choice.kind()){case FILE->BadgeTemplate.load(choice.file());case BUILTIN->BadgeTemplate.builtin();case BLANK->new BadgeTemplate();default->current;};
+                    BufferedImage image=candidate.render(Map.of(),null,100);
+                    return new ImageIcon(DeckersLogoManager.scaleToFit(image,340,214));
+                },icon->{artwork.setText("");artwork.setIcon(icon);},()->artwork.setText("Preview unavailable"));
+            });
             JPanel location=DeckersSwing.panel();location.setLayout(new BorderLayout(8,0));
             JLabel folder=new JLabel(shared==null?"Library: "+library.folder().getFileName():shared.status);folder.setToolTipText(library.folder().toString());location.add(folder);
             if(shared!=null){JPanel storeTools=DeckersSwing.panel();storeTools.setLayout(new FlowLayout(FlowLayout.LEFT));storeTools.add(shared.stores.selector(()->{try{refreshLibrary();picker.replaceChoices(templateChoices());}catch(Exception ex){error(ex);}}));JButton assign=StudioWorkspaceShell.button("Store ownership / sharing…",()->{});assign.addActionListener(e->{var selected=picker.selection();if(selected==null||selected.file()==null)return;var body=shared.stores.assignment(this,selected.file());if(body==null)return;var active=shared;new SwingWorker<Void,Void>(){protected Void doInBackground()throws Exception{active.assign(body);return null;}protected void done(){try{get();refreshLibrary();}catch(Exception ex){error(ex);}}}.execute();});storeTools.add(assign);location.add(storeTools,BorderLayout.NORTH);}
@@ -586,7 +730,7 @@ final class BadgeCardsPanel extends JPanel {
             java.beans.PropertyChangeListener libraryChange=e->{picker.replaceChoices(templateChoices());folder.setText(shared==null?"Local library":shared.status);};
             addPropertyChangeListener("sharedLibraryChanged",libraryChange);
             dialog.addWindowListener(new java.awt.event.WindowAdapter(){public void windowOpened(java.awt.event.WindowEvent e){picker.focusSearch();}});
-            try{dialog.setVisible(true);}finally{removePropertyChangeListener("sharedLibraryChanged",libraryChange);dialog.dispose();}
+            try{dialog.setVisible(true);}finally{previews.cancel();removePropertyChangeListener("sharedLibraryChanged",libraryChange);dialog.dispose();}
             if(Integer.valueOf(chooseFolderValue).equals(pane.getValue())){chooseFolder();continue;}
             if(Integer.valueOf(createValue).equals(pane.getValue()))return newTemplate();
             if(!Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue()))return false;
@@ -1102,6 +1246,12 @@ final class BadgeCardsPanel extends JPanel {
     }
 
     void printCard() {
+        if(reviewingPrint)return;
+        reviewingPrint=true;
+        try{printSnapshot();}finally{reviewingPrint=false;}
+    }
+
+    private void printSnapshot() {
         try {
             commitCell();template.name=name.getText().trim();template.validate();
             requireSavedPermit();

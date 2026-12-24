@@ -105,7 +105,14 @@ final class MacNfcReader {
                 out.writeLong(timeout.toMillis());
                 out.writeUTF(value);
                 out.flush();
-                return reply(new DataInputStream(active.getInputStream()));
+                var input = new DataInputStream(active.getInputStream());
+                ReadResult result = reply(input);
+                // The helper JVM has its own nanoTime origin. Transfer only elapsed time.
+                if (operation == Operation.READ) {
+                    long elapsed = input.readLong();
+                    return new ReadResult(result.payload(), result.cardUid(), System.nanoTime() - elapsed);
+                }
+                return result;
             } finally {
                 deadline.cancel(false);
             }
@@ -159,6 +166,7 @@ final class MacNfcReader {
                 out.writeByte(OK);
                 out.writeUTF(result.payload());
                 out.writeUTF(result.cardUid());
+                if (operation == Operation.READ) out.writeLong(System.nanoTime() - result.detectedNanos());
             } catch (NoCardPresentException absent) {
                 out.writeByte(NO_CARD);
                 out.writeUTF(absent.getMessage());

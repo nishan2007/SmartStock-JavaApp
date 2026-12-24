@@ -1,0 +1,3 @@
+SmartStock 1.1.226
+
+Install on store servers first, then registers. Shared SKUs require explicit selection even when a branch displays just one eligible item. The selection window distinguishes regular products from custom items. Existing SKU labels stay valid.

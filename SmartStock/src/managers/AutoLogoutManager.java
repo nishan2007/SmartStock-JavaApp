@@ -115,6 +115,8 @@ public final class AutoLogoutManager {
             return;
         }
         if (!countsAsActivity(event)) return;
+        if (event.getSource() instanceof Component component
+                && ui.screens.DeckersTv.owns(SwingUtilities.getWindowAncestor(component))) return;
         resetActivity();
     }
 
@@ -147,7 +149,7 @@ public final class AutoLogoutManager {
             return;
         }
         long remainingMillis = timeoutMillis - idleMillis;
-        if (remainingMillis <= warningLeadMillis(timeoutMillis)) {
+        if (remainingMillis <= warningLeadMillis(timeoutMillis) && !ui.screens.DeckersTv.coversMainScreen()) {
             showOrUpdateWarning(remainingMillis);
         }
     }

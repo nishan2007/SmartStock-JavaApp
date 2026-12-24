@@ -834,21 +834,41 @@ public final class ServerBalanceSheetService {
     }
 
     private static void linkDrawerSessions(Connection c,long submissionId,LocalDate from,LocalDate to,String zone,Integer location,List<Long>selected)throws SQLException{
-        String filter=sessionFilterSql(selected,"cash_drawer_session_id");String sql="""
-            SELECT cash_drawer_session_id,COALESCE(NULLIF(TRIM(device_name),''),device_id::text,'Device')||' / '||COALESCE(NULLIF(TRIM(drawer_name),''),'Drawer')||' CIH' label,
-                   GREATEST(COALESCE(cash_to_remove,COALESCE(counted_cash,0)-COALESCE(opening_cash,0),0),0) amount
-            FROM cash_drawer_sessions WHERE (? IS NULL OR location_id=?) AND status='CLOSED' AND closed_at IS NOT NULL
-              AND (closed_at AT TIME ZONE ?)::date BETWEEN ? AND ?
-            """+filter;
-        try(PreparedStatement q=c.prepareStatement(sql)){int i=1;setNullableInteger(q,i++,location);setNullableInteger(q,i++,location);q.setString(i++,zone);q.setDate(i++,Date.valueOf(from));q.setDate(i++,Date.valueOf(to));bindSessionIds(q,i,selected);try(ResultSet r=q.executeQuery();PreparedStatement ins=c.prepareStatement("INSERT INTO balance_sheet_drawer_sessions(balance_sheet_submission_id,cash_drawer_session_id,snapshot_label,snapshot_amount) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")){while(r.next()){ins.setLong(1,submissionId);ins.setLong(2,r.getLong(1));ins.setString(3,r.getString(2));ins.setBigDecimal(4,r.getBigDecimal(3));ins.addBatch();}ins.executeBatch();}}
+        var sessions = drawerSessions(c, from, to, zone, location, selected);
+        try (PreparedStatement ins = c.prepareStatement("""
+                INSERT INTO balance_sheet_drawer_sessions
+                    (balance_sheet_submission_id, cash_drawer_session_id, snapshot_label, snapshot_amount)
+                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """)) {
+            for (var session : sessions) {
+                ins.setLong(1, submissionId);
+                ins.setLong(2, session.id());
+                ins.setString(3, session.label());
+                ins.setBigDecimal(4, session.amount());
+                ins.addBatch();
+            }
+            ins.executeBatch();
+        }
     }
 
     public static List<DrawerHistoryOption> drawerHistoryOptions(Connection c,Long submissionId,String label,LocalDate from,LocalDate to,String zone)throws SQLException{
         List<DrawerHistoryOption> out=new ArrayList<>();
-        if(submissionId!=null)try(PreparedStatement p=c.prepareStatement("SELECT cash_drawer_session_id,snapshot_label,snapshot_amount FROM balance_sheet_drawer_sessions WHERE balance_sheet_submission_id=? AND snapshot_label=? ORDER BY cash_drawer_session_id")){p.setLong(1,submissionId);p.setString(2,label);try(ResultSet r=p.executeQuery()){while(r.next())out.add(new DrawerHistoryOption(r.getLong(1),r.getString(2),r.getBigDecimal(3),false));}}
-        if(!out.isEmpty())return out;
-        String sql="SELECT cash_drawer_session_id,COALESCE(NULLIF(TRIM(device_name),''),device_id::text,'Device')||' / '||COALESCE(NULLIF(TRIM(drawer_name),''),'Drawer')||' CIH' label,GREATEST(COALESCE(cash_to_remove,COALESCE(counted_cash,0)-COALESCE(opening_cash,0),0),0) amount FROM cash_drawer_sessions WHERE location_id=? AND status='CLOSED' AND (closed_at AT TIME ZONE ?)::date BETWEEN ? AND ?";
-        try(PreparedStatement p=c.prepareStatement(sql)){p.setInt(1,ServerRequestIdentity.locationId());p.setString(2,zone);p.setDate(3,Date.valueOf(from));p.setDate(4,Date.valueOf(to));try(ResultSet r=p.executeQuery()){while(r.next())if(label.equals(r.getString(2)))out.add(new DrawerHistoryOption(r.getLong(1),r.getString(2),r.getBigDecimal(3),submissionId!=null));}}
+        Integer location = ServerRequestIdentity.locationId();
+        if (location == null) return out;
+        if (submissionId != null) {
+            var linked = linkedDrawers(c, submissionId, location);
+            for (var session : linked) {
+                if (session.matches(label)) {
+                    out.add(new DrawerHistoryOption(session.id(), session.label(), session.amount(), false));
+                }
+            }
+            if (!linked.isEmpty()) return out;
+        }
+        for (var session : drawerSessions(c, from, to, zone, location, List.of())) {
+            if (session.matches(label)) {
+                out.add(new DrawerHistoryOption(session.id(), session.label(), session.amount(), submissionId != null));
+            }
+        }
         return out;
     }
 
@@ -917,18 +937,89 @@ public final class ServerBalanceSheetService {
                 ps.setLong(1, submissionId);
                 ps.setInt(2, ServerRequestIdentity.locationId());
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return snapshot(rs);
+                    if (rs.next()) {
+                        var lines = decodeLines(rs.getString("drawer_cash_lines"));
+                        if (lines.stream().anyMatch(line -> line.label().contains(" CIH"))) {
+                            int location = rs.getInt("location_id");
+                            var sessions = linkedDrawers(conn, submissionId, location);
+                            boolean linked = !sessions.isEmpty();
+                            if (!linked && lines.stream().anyMatch(line -> line.label().endsWith(" CIH"))) {
+                                String zone = rs.getString("store_timezone");
+                                if (zone == null || zone.isBlank()) zone = BalanceSheetWorkspaceService.zone(conn);
+                                sessions = drawerSessions(conn, rs.getObject("period_start", LocalDate.class),
+                                        rs.getObject("period_end", LocalDate.class), zone, location, List.of());
+                            }
+                            lines = datedDrawerLines(lines, sessions, linked);
+                        }
+                        return snapshot(rs, lines);
+                    }
                 }
             }
         throw new SQLException("Saved balance sheet was not found for this store.");
     }
 
-    private static BalanceSheet snapshot(ResultSet rs) throws SQLException {
+    private static List<DrawerSession> linkedDrawers(Connection conn, long submission, int location) throws SQLException {
+        try (var ps = conn.prepareStatement("""
+                SELECT d.cash_drawer_session_id, l.snapshot_label, l.snapshot_amount, d.closed_by_name,
+                       (d.closed_at AT TIME ZONE COALESCE(NULLIF(b.store_timezone, ''),
+                           NULLIF(s.timezone, ''), 'America/Guyana'))::date AS closed_date
+                FROM balance_sheet_drawer_sessions l
+                JOIN balance_sheet_submissions b USING (balance_sheet_submission_id)
+                JOIN locations s ON s.location_id = b.location_id
+                JOIN cash_drawer_sessions d ON d.cash_drawer_session_id = l.cash_drawer_session_id
+                                           AND d.location_id = b.location_id
+                WHERE b.balance_sheet_submission_id = ? AND b.location_id = ?
+                ORDER BY d.closed_at, d.drawer_name, d.cash_drawer_session_id
+                """)) {
+            ps.setLong(1, submission);
+            ps.setInt(2, location);
+            List<DrawerSession> sessions = new ArrayList<>();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    sessions.add(new DrawerSession(rs.getLong("cash_drawer_session_id"), rs.getString("snapshot_label"),
+                            rs.getObject("closed_date", LocalDate.class), rs.getString("closed_by_name"),
+                            rs.getBigDecimal("snapshot_amount")));
+                }
+            }
+            return sessions;
+        }
+    }
+
+    // Legacy cash lines were saved in closing order. Match repeated draws once each,
+    // without guessing when only a subset of identical sessions was submitted.
+    static List<SheetLine> datedDrawerLines(List<SheetLine> lines, List<DrawerSession> sessions, boolean linked) {
+        record Key(String label, BigDecimal amount) {}
+        Map<Key, List<DrawerSession>> candidates = new LinkedHashMap<>();
+        for (var session : sessions) {
+            var key = new Key(session.baseLabel(), session.amount().stripTrailingZeros());
+            candidates.computeIfAbsent(key, ignored -> new ArrayList<>()).add(session);
+        }
+        var result = new ArrayList<>(lines);
+        Map<Key, List<Integer>> rows = new LinkedHashMap<>();
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            if (!line.label().contains(" CIH")) continue;
+            var key = new Key(line.label(), line.amount().stripTrailingZeros());
+            rows.computeIfAbsent(key, ignored -> new ArrayList<>()).add(i);
+        }
+        rows.forEach((key, indices) -> {
+            var matches = candidates.get(key);
+            if (matches == null || matches.size() != indices.size()) return;
+            for (int i = 0; i < indices.size(); i++) {
+                int row = indices.get(i);
+                var session = matches.get(i);
+                result.set(row, new SheetLine(session.label(), lines.get(row).amount(), linked ? session.id() : null));
+            }
+        });
+        return result;
+    }
+
+    private static BalanceSheet snapshot(ResultSet rs, List<SheetLine> drawerLines) throws SQLException {
         return new BalanceSheet(rs.getLong("balance_sheet_submission_id"), rs.getDate("period_start").toLocalDate(),
                 rs.getDate("period_end").toLocalDate(), rs.getTimestamp("submitted_at").toLocalDateTime(),
                 rs.getString("submitted_by_name"), rs.getString("notes"), decodeLines(rs.getString("income_lines")),
                 decodeLines(rs.getString("receivable_lines")), decodeLines(rs.getString("expense_lines")),
-                decodeLines(rs.getString("payable_lines")), decodeLines(rs.getString("drawer_cash_lines")),
+                decodeLines(rs.getString("payable_lines")), drawerLines,
                 decodeLines(rs.getString("device_sales_lines")), decodeLines(rs.getString("device_order_lines")),
                 decodeLines(rs.getString("device_payment_lines")), decodeLines(rs.getString("account_payment_lines")),
                 decodeBankTransactions(rs.getString("bank_transaction_lines")), decodeCheques(rs.getString("pending_cheque_lines")),
@@ -946,7 +1037,7 @@ public final class ServerBalanceSheetService {
                 if (!rs.next()) return null;
                 return new LockedSubmission(id, rs.getInt("location_id"), rs.getDate("period_start").toLocalDate(),
                         rs.getDate("period_end").toLocalDate(), rs.getTimestamp("submitted_at").toLocalDateTime(),
-                        rs.getInt("revision_no"), rs.getString("notes"), snapshot(rs));
+                        rs.getInt("revision_no"), rs.getString("notes"), snapshot(rs, decodeLines(rs.getString("drawer_cash_lines"))));
             }
         }
     }
@@ -1821,9 +1912,36 @@ public final class ServerBalanceSheetService {
     private static List<SheetLine> loadDrawerCash(Connection conn, LocalDate from, LocalDate to, String storeZoneId,
                                                   Integer locationId, List<Long> cashDrawerSessionIds) throws SQLException {
         List<SheetLine> lines = new ArrayList<>();
+        for (var session : drawerSessions(conn, from, to, storeZoneId, locationId, cashDrawerSessionIds)) {
+            lines.add(new SheetLine(session.label(), session.amount(), session.id()));
+        }
+        if (lines.isEmpty()) {
+            lines.add(new SheetLine("No submitted drawer balances", BigDecimal.ZERO));
+        }
+        return lines;
+    }
+
+    record DrawerSession(long id, String baseLabel, LocalDate closedDate, String cashier, BigDecimal amount) {
+        String label() {
+            if (!baseLabel.endsWith(" CIH") || closedDate == null) return baseLabel;
+            String name = cashier == null || cashier.isBlank() ? "Unknown cashier" : cashier.strip();
+            return baseLabel + " · " + closedDate + " · " + name;
+        }
+
+        boolean matches(String label) {
+            // Older snapshots contain only the device and drawer.
+            return baseLabel.equals(label) || label().equals(label);
+        }
+    }
+
+    private static List<DrawerSession> drawerSessions(Connection conn, LocalDate from, LocalDate to, String storeZoneId,
+                                                     Integer locationId, List<Long> cashDrawerSessionIds) throws SQLException {
+        List<DrawerSession> sessions = new ArrayList<>();
         String sql = """
-                SELECT COALESCE(NULLIF(TRIM(device_name), ''), device_id::text, 'Device') AS device_label,
-                       COALESCE(NULLIF(TRIM(drawer_name), ''), 'Drawer') AS drawer_label,
+                SELECT cash_drawer_session_id,
+                       COALESCE(NULLIF(TRIM(device_name), ''), device_id::text, 'Device') || ' / ' ||
+                       COALESCE(NULLIF(TRIM(drawer_name), ''), 'Drawer') || ' CIH' AS base_label,
+                       (closed_at AT TIME ZONE ?)::date AS closed_date, closed_by_name,
                        GREATEST(COALESCE(cash_to_remove, COALESCE(counted_cash, 0) - COALESCE(opening_cash, 0), 0), 0) AS amount
                 FROM cash_drawer_sessions
                 WHERE (? IS NULL OR location_id = ?)
@@ -1831,29 +1949,26 @@ public final class ServerBalanceSheetService {
                   AND closed_at IS NOT NULL
                   AND (closed_at AT TIME ZONE ?)::date BETWEEN ? AND ?
                 """ + sessionFilterSql(cashDrawerSessionIds, "cash_drawer_session_id") + """
-                ORDER BY closed_at ASC, drawer_name ASC
+                ORDER BY closed_at ASC, drawer_name ASC, cash_drawer_session_id ASC
                 """;
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             int index = 1;
+            ps.setString(index++, storeZoneId);
             setNullableInteger(ps, index++, locationId);
             setNullableInteger(ps, index++, locationId);
             ps.setString(index++, storeZoneId);
             ps.setDate(index++, Date.valueOf(from));
             ps.setDate(index++, Date.valueOf(to));
-            index = bindSessionIds(ps, index, cashDrawerSessionIds);
+            bindSessionIds(ps, index, cashDrawerSessionIds);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    lines.add(new SheetLine(
-                            rs.getString("device_label") + " / " + rs.getString("drawer_label") + " CIH",
-                            defaultZero(rs.getBigDecimal("amount"))
-                    ));
+                    sessions.add(new DrawerSession(rs.getLong("cash_drawer_session_id"), rs.getString("base_label"),
+                            rs.getObject("closed_date", LocalDate.class), rs.getString("closed_by_name"),
+                            defaultZero(rs.getBigDecimal("amount"))));
                 }
             }
         }
-        if (lines.isEmpty()) {
-            lines.add(new SheetLine("No submitted drawer balances", BigDecimal.ZERO));
-        }
-        return lines;
+        return sessions;
     }
 
     public static DrawSessionRange findDrawSessionRange(String storeZoneId, LocalDate selectedDate) throws SQLException {
@@ -2663,7 +2778,8 @@ public final class ServerBalanceSheetService {
         }
     }
 
-    public record SheetLine(String label, BigDecimal amount) {
+    public record SheetLine(String label, BigDecimal amount, Long drawerSessionId) {
+        public SheetLine(String label, BigDecimal amount) { this(label, amount, null); }
     }
     public record DrawerHistoryOption(long sessionId,String label,BigDecimal amount,boolean inferred){public String toString(){return "Session #"+sessionId+" - "+label+" - "+amount+(inferred?" (inferred)":"");}}
 

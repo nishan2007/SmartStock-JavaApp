@@ -52,8 +52,51 @@
     image.onerror=()=>{target.textContent=initials;};
     image.src=photo;target.replaceChildren(image);
   }
+  const platforms=['Instagram','Facebook','TikTok','LinkedIn'];
+  let editingPlatform;
+  function renderSocial(profiles) {
+    $('socialSection').hidden=!Array.isArray(profiles);
+    for(const platform of platforms){
+      const saved=profiles?.find(p=>p.platform===platform);
+      const value=$('value'+platform),button=$('edit'+platform);
+      value.replaceChildren();
+      button.textContent=saved?'Edit':'Add';
+      button.setAttribute('aria-label',button.textContent+' '+platform+' profile');
+      if(!saved)continue;
+      const link=document.createElement('a');
+      link.href=saved.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent=saved.handle||'Open shared link';
+      value.append(link,!saved.allowTag?'\nTagging off':saved.handle?'\nTagging allowed':'\nAdd your username or direct profile link to enable tagging.');
+    }
+  }
+  for(const platform of platforms)$('edit'+platform).onclick=()=>{
+    editingPlatform=platform;
+    const saved=accountProfile?.socialProfiles?.find(p=>p.platform===platform);
+    $('socialTitle').textContent=(saved?'Edit ':'Add ')+platform;
+    $('socialInput').value=saved?.url||'';
+    $('socialTag').checked=saved?.allowTag===true;
+    $('socialTag').disabled=!saved;
+    $('socialStatus').textContent=saved&&!saved.handle?'Open the shared link and enter your profile username here for tagging.':'';
+    $('socialDialog').showModal();$('socialInput').focus();
+  };
+  $('socialInput').oninput=()=>{
+    $('socialStatus').textContent='';
+    $('socialTag').disabled=!$('socialInput').value.trim();
+  };
+  $('cancelSocial').onclick=()=>$('socialDialog').close();
+  $('socialForm').onsubmit=event=>{
+    event.preventDefault();
+    accountSubmit($('socialForm'),$('socialStatus'),async version=>{
+      const profile=$('socialInput').value.trim();
+      const updated=await accountRequest('social',{platform:editingPlatform,profile,allowTag:!!profile&&$('socialTag').checked});
+      if(version!==revision)return;
+      const saved=updated.socialProfiles?.find(p=>p.platform===editingPlatform);
+      renderProfile(updated);$('socialDialog').close();
+      notice(!profile?'Social profile removed.':saved&&!saved.handle?'Shared link saved.':'Social profile saved.');
+    });
+  };
   function renderProfile(profile) {
     accountProfile=profile;
+    renderSocial(profile.socialProfiles);
     $('employeeName').textContent=profile.name||workspace?.employeeName||'Employee';
     $('nicknameValue').textContent=profile.nickname||'Not set';
     $('emailValue').textContent=profile.email||'Not available';
@@ -77,6 +120,7 @@
   }
   function clearAccount() {
     accountProfile=null;
+    renderSocial(null);$('socialDialog').close();$('socialInput').value='';$('socialTag').checked=false;
     for(const id of ['nicknameInput','currentPassword','newPassword','confirmPassword','passwordCode'])$(id).value='';
     for(const id of ['nicknameValue','emailValue','phoneValue','accountPhoto','nicknameStatus','passwordStatus'])$(id).textContent='';
     $('nicknameDialog').close();$('passwordDialog').close();
@@ -271,7 +315,7 @@
       if(screenPath)packet.path=screenPath;
       await mountScreen(app,packet,branch);
       $('nextStore').value='';
-
+      return true;
     } catch (error) {
       if(version!==revision)return;
       if (error.code === 'LAN_ONLY') {
@@ -374,6 +418,11 @@
     }
     const dispose=await window.DeckersScreens.mount(host,packet,{
       session:()=>sessionFor(branch),
+      ...(app.key==='PAYROLL'&&storeSelection?{switchPayrollStore:async (id,period)=>{
+        const target=selectableStore(id);
+        if(!target&&Number(id)!==Number(localStore?.id))throw new Error('This store is unavailable to your account.');
+        return openApp(app,$('screenHome'),'/employees/payroll.html?period='+encodeURIComponent(period),target);
+      }}:{}),
       ...(app.key==='INVENTORY_EXPENSE'?{inventoryExpense:{
         current:branch||localStore,
         stores:storeSelection?[localStore,...(localStore?.assigned||[]).filter(store=>store.id!==localStore.id)]:[branch||localStore],

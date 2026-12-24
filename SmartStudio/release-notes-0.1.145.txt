@@ -1,0 +1,3 @@
+SmartStudio 0.1.145
+
+- Single sublimation transfers such as the 20 oz speaker flask can now use narrower default side margins on Letter paper when needed. The artwork stays at actual size, including bleed. SmartStudio keeps your saved template and custom margins unchanged and checks the selected printer's printable area.

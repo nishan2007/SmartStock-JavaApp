@@ -76,6 +76,7 @@ final class CatalogPhotoGalleryService {
             }else if(!utils.ImageCacheManager.isRemoteImageUrl(value))
                 throw new SQLException("Upload each selected photo before saving the item.");
         }
+        if ("products".equals(table)) normalized=ProductMediaSync.ordered(connection,id,normalized);
         PGobject json = new PGobject();
         json.setType("jsonb");
         json.setValue(GSON.toJson(normalized));

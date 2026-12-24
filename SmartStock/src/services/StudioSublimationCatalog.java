@@ -9,6 +9,47 @@ import java.util.List;
 final class StudioSublimationCatalog {
     static final String PATH = "/v1/studio/sublimation-catalog";
     static final String SETUP_PATH = "/v1/studio/sublimation-setup";
+    static final String SIZE_PATH = "/v1/studio/sublimation-size";
+
+    static void saveSize(Connection c, LanApiClient.SublimationTemplate expected, com.google.gson.JsonObject body)
+            throws SQLException {
+        if (expected == null || expected.itemId() <= 0) throw new IllegalArgumentException("Select a product.");
+        // Lock both sources of the effective size. Inherited variant dimensions are stored as nulls.
+        var request = new com.google.gson.JsonObject();
+        request.addProperty("itemId", expected.itemId());
+        if (expected.variantId() != null) request.addProperty("variantId", expected.variantId());
+        for (String key : List.of("templateWidth", "templateHeight", "templateUnit")) {
+            if (!body.has(key) || !body.get(key).isJsonPrimitive()) throw new IllegalArgumentException("Enter a complete size.");
+            request.add(key, body.get(key));
+        }
+        boolean orderArea = false;
+        for (boolean variant : new boolean[]{false, true}) {
+            if (variant && expected.variantId() == null) break;
+            String sql = variant
+                    ? "SELECT template_width,template_height,template_unit,template_uses_order_area FROM custom_order_item_variants WHERE custom_item_id=? AND custom_variant_id=? FOR UPDATE"
+                    : "SELECT template_width,template_height,template_unit,template_uses_order_area FROM custom_order_items WHERE custom_item_id=? AND is_sublimation FOR UPDATE";
+            try (var query = c.prepareStatement(sql)) {
+                query.setLong(1, expected.itemId());
+                if (variant) query.setLong(2, expected.variantId());
+                try (var row = query.executeQuery()) {
+                    if (!row.next()) throw new IllegalArgumentException("Refresh the sublimation catalog.");
+                    request.addProperty("expectedWidth", row.getBigDecimal(1));
+                    request.addProperty("expectedHeight", row.getBigDecimal(2));
+                    request.addProperty("expectedUnit", row.getString(3));
+                    if (row.getObject(4) != null) orderArea = row.getBoolean(4);
+                }
+            }
+        }
+        if (orderArea) throw new IllegalArgumentException("This product uses order measurements. Change that setting in SmartStock first.");
+        var current = list(c).stream().filter(t -> t.itemId() == expected.itemId()
+                && java.util.Objects.equals(t.variantId(), expected.variantId())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("This product is unavailable."));
+        if (!java.util.Objects.equals(current.width(), expected.width())
+                || !java.util.Objects.equals(current.height(), expected.height())
+                || !java.util.Objects.equals(current.unit(), expected.unit()))
+            throw new IllegalArgumentException("The template size changed. Refresh the catalog before trying again.");
+        TemplateSizeReview.save(c, request);
+    }
 
     private StudioSublimationCatalog() {}
 

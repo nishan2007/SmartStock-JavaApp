@@ -56,6 +56,26 @@ class InventoryWebDatabaseTest {
         try(var statement=c.createStatement()){statement.execute("UPDATE custom_order_items SET item_type_id=995 WHERE custom_item_id=995");}
         assertEquals("Awards",items("{kind:'custom'}").stream().filter(row->"variant".equals(row.get("kind"))).findFirst().orElseThrow().get("item_type_name"));
     }
+    @Test void visibleDetailsAndPhotosStayBoundToCatalogueItems()throws Exception {
+        try(var statement=c.createStatement()){
+            statement.execute("UPDATE products SET flavor='Vanilla',image_url='missing',additional_image_urls='[\"second\"]' WHERE product_id=994");
+            statement.execute("UPDATE custom_order_items SET image_url='parent' WHERE custom_item_id=995");
+        }
+        var product=items("{kind:'product'}").get(0);
+        assertEquals("009876",product.get("extra_barcodes"));
+        assertEquals("Vanilla",product.get("flavor"));
+        assertEquals(2,product.get("photoCount"));
+        assertFalse(product.containsKey("product_photo"));
+        assertFalse(product.containsKey("cost_price"));
+        var variant=items("{query:'000111'}").get(0);
+        assertEquals(1,variant.get("photoCount"));
+        assertEquals("000111",variant.get("extra_barcodes"));
+        String request="{kind:'variant',photoId:994,photoIndex:0}";
+        assertEquals("",page(994,994,request).get("photo"));
+        assertThrows(SecurityException.class,()->page(995,994,request));
+        assertThrows(SecurityException.class,()->page(994,995,request));
+        assertThrows(IllegalArgumentException.class,()->page(994,994,"{kind:'product',photoId:994,photoIndex:-1}"));
+    }
     @Test void deniesWrongRoleStoreAndInvalidFilters() {
         assertThrows(SecurityException.class,()->page(995,994,"{}"));
         assertThrows(SecurityException.class,()->page(994,995,"{}"));

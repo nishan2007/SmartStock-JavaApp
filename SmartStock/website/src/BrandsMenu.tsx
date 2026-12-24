@@ -24,11 +24,13 @@ type Props = {
   selected: string;
   loading: boolean;
   mobile?: boolean;
+  panelState?: {open:boolean; setOpen:(value:boolean)=>void};
   onSelect: (brand: string) => void;
 };
 
-export function BrandsMenu({brands, selected, loading, mobile = false, onSelect}: Props) {
-  const [open, setOpen] = useState(false);
+export function BrandsMenu({brands, selected, loading, mobile = false, onSelect, panelState}: Props) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const {open,setOpen}=panelState||{open:mobileOpen,setOpen:setMobileOpen};
   const [query, setQuery] = useState('');
   const panelId = useId();
   const wrapper = useRef<HTMLDivElement>(null);
@@ -42,20 +44,21 @@ export function BrandsMenu({brands, selected, loading, mobile = false, onSelect}
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {setQuery('');return;}
+    if (!mobile) return;
     const dismiss = (event: PointerEvent) => {
       if (!wrapper.current?.contains(event.target as Node)) {
-        setOpen(false);
+        setMobileOpen(false);
         setQuery('');
       }
     };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
-  }, [open]);
+  }, [open,mobile]);
 
   const groups = new Map<string, string[]>();
   const needle = searchKey(query);
-  for (const name of brands) {
+  for (const name of open ? brands : []) {
     if (needle && !searchKey(name).includes(needle)) continue;
     const initial = searchKey(name)[0]?.toUpperCase();
     const letter = initial && /\p{L}/u.test(initial) ? initial : '#';
@@ -84,7 +87,7 @@ export function BrandsMenu({brands, selected, loading, mobile = false, onSelect}
       }
     }}
   >
-    <button className="brands-trigger" ref={trigger} aria-expanded={open} aria-controls={panelId}
+    <button className="brands-trigger" ref={trigger} aria-expanded={open} aria-controls={open?panelId:undefined}
       onClick={() => {
         if (mobile && open) close();
         else {

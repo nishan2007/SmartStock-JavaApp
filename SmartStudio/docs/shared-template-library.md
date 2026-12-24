@@ -1,4 +1,42 @@
-# Shared templates: badges, business cards and labels
+# Shared templates in SmartStudio
+
+## Live editing and badge handoff
+
+Update the SmartStock server and each SmartStudio client together. Open the
+same shared badge, business card, label, bill book or sublimation template while
+signed in to the same server. The editor joins automatically on SmartDrive and
+the server library. **Live** shows the number of connected editors. A local
+export, a Design Space job and a document in the separate Word editor use
+their existing workflows.
+
+For a badge, leave the first editor open until the other computer shows the
+same details and photo. Both computers must be signed in at the same store.
+The second employee can correct the fields, review both sides and print with
+their own printer. **New person / clear details** clears the current person
+for everyone. Use it before starting another person. Switching workspaces
+keeps the template open. Close the file or sign out to leave.
+
+The server keeps live drafts in memory. The last normal close drops the room.
+After a crash or connection loss a participant expires after 30 seconds without
+contact. Reopen an expired session to reconnect. A server restart drops all
+rooms. Filled badge fields and personal photos stay out of the template.
+Optional print records, saved permits and submission history keep their existing
+retention rules. Everyone who joins can see details loaded into the badge.
+
+Active editors check for changes every half second. A single idle editor
+checks about every two seconds and resumes faster checks when someone joins.
+Local changes bypass the idle delay. Dragging sends the final position after
+release. Each editor allows one request at a time. Publication updates send
+only changed pages, metadata and new artwork after the initial sync.
+Use matching SmartStudio builds on all participating computers.
+
+Separate properties and
+non-overlapping text changes can merge. Edits to the same property or overlapping
+text can replace each other. Check the final preview before printing. A remote
+design change resets local undo history. Print setup stays local. Use **Save**
+to keep design changes after the session. Existing revision checks still apply
+when another computer has already saved. An oversized draft or new image can
+pause live sync. Save and reopen the shared file on both computers in that case.
 
 SmartStock 1.1.37 and SmartStudio 0.1.26 extend the authenticated LAN library to all three template categories. Update the server first, then clients. Building these updates does not install them or restart the live server.
 

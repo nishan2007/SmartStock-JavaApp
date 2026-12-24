@@ -18,7 +18,7 @@ public final class CustomItemCategoriesPanel extends JPanel {
     private boolean busy;
     public CustomItemCategoriesPanel(){
         super(new BorderLayout(12,12));setBorder(BorderFactory.createEmptyBorder(18,18,18,18));
-        JTextArea help=new JTextArea("Add custom item categories here, then select a category in Custom Items. Active items appear automatically under that group on the website after catalog sync.\nExisting groups: Shirts, Sublimation, Business Cards, Large Format Printing, Laser.");help.setEditable(false);help.setLineWrap(true);help.setWrapStyleWord(true);help.setOpaque(false);add(help,BorderLayout.NORTH);
+        JTextArea help=new JTextArea("Manage website groups here. Choose a website group in Custom Items to list active items after catalog sync. Set print types separately in Custom Inventory.\nExisting groups: Shirts, Sublimation, Business Cards, Large Format Printing, Laser.");help.setEditable(false);help.setLineWrap(true);help.setWrapStyleWord(true);help.setOpaque(false);add(help,BorderLayout.NORTH);
         table.setAutoCreateRowSorter(true);add(new JScrollPane(table),BorderLayout.CENTER);
         JPanel bottom=new JPanel(new BorderLayout());JPanel actions=new JPanel(new FlowLayout(FlowLayout.LEFT));
         addButton(actions,"Add category",()->edit(false));addButton(actions,"Rename category",()->edit(true));addButton(actions,"Refresh",this::load);bottom.add(actions,BorderLayout.NORTH);bottom.add(status,BorderLayout.SOUTH);add(bottom,BorderLayout.SOUTH);load();

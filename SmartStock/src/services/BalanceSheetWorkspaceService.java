@@ -451,7 +451,7 @@ public final class BalanceSheetWorkspaceService {
             case "REVISE" -> {
                 require(c,"EDIT_BALANCE_SHEET");var request=JSON.fromJson(p.get("edit"),ServerBalanceSheetService.EditRequest.class);
                 var context=ServerBalanceSheetService.loadEditContext(c,request.submissionId());
-                if(!context.periodStart().equals(from)||!context.periodEnd().equals(to))throw new IllegalArgumentException("Open the submitted sheet's date range before revising it.");
+                if(!context.periodStart().equals(from)||!context.periodEnd().equals(to))throw new Validation("Open the submitted sheet's date range before revising it.");
                 var revised=ServerBalanceSheetService.reviseSubmission(c,request);result.addProperty("submissionId",revised.submissionId());result.addProperty("revisionNo",revised.revisionNo());result.add("sheet",JSON.toJsonTree(revised.sheet()));
             }
             default -> throw new IllegalArgumentException("Unknown accounting change.");

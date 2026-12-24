@@ -158,7 +158,24 @@ record SublimationSheet(double width, double height, double bleed) {
         return next;
     }
 
+    static boolean updateFinishedSize(Publication saved, SublimationTemplate template) {
+        // Linked mockups use the physical dimensions of their verified print surface.
+        if (saved.sublimationSurface != null) return false;
+        var sheet = from(template, saved.sublimationBleed);
+        if (sheet == null) return false;
+        boolean resized = Math.abs(sheet.pageWidth() - saved.width) > .00001
+                || Math.abs(sheet.pageHeight() - saved.height) > .00001;
+        if (resized) {
+            saved.width = sheet.pageWidth();
+            saved.height = sheet.pageHeight();
+            saved.validate();
+        }
+        PlaqueGuide.applySelection(saved, template);
+        return resized;
+    }
+
     static Publication applyCatalogSize(Publication saved, Publication selection) {
+        if (selection == null) return saved.copy();
         Publication next = saved.copy();
         double shift = selection.sublimationBleed - saved.sublimationBleed;
         next.width = selection.width;

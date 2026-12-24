@@ -210,20 +210,22 @@ final class ServerStoreKeyService {
         String search=text(b,"search",120,false),from=text(b,"from",10,false),to=text(b,"to",10,false);
         try {if(!from.isEmpty())java.time.LocalDate.parse(from);if(!to.isEmpty())java.time.LocalDate.parse(to);}catch(Exception e){throw new Rule(400,"INVALID_DATE","Use dates in YYYY-MM-DD format.");}
         int offset=b.has("offset")?b.get("offset").getAsInt():0;if(offset<0)throw new Rule(400,"INVALID_OFFSET","Invalid history page.");
+        UUID keyId = b.has("keyId") ? uuid(b, "keyId") : null;
         List<StoreKeys.Event> events=new ArrayList<>();
         try(var p=prepare(c,"""
                 SELECT e.event_id,k.label,e.event_type,e.actor_name,e.holder_name,e.method,e.reason,e.created_at
                 FROM store_key_events e JOIN store_keys k ON k.key_id=e.key_id
                 JOIN locations l ON l.location_id=e.location_id
                 WHERE e.location_id=? AND (? OR e.holder_user_id=?)
+                AND (CAST(? AS uuid) IS NULL OR e.key_id=?)
                 AND (k.label ILIKE ? OR COALESCE(e.holder_name,'') ILIKE ? OR e.actor_name ILIKE ? OR e.event_type ILIKE ?)
                 AND (?='' OR (e.created_at AT TIME ZONE COALESCE(l.timezone,'UTC'))::date>=NULLIF(?,'')::date)
                 AND (?='' OR (e.created_at AT TIME ZONE COALESCE(l.timezone,'UTC'))::date<=NULLIF(?,'')::date)
                 ORDER BY e.created_at DESC,e.event_id LIMIT 200 OFFSET ?
-                """,location,all,actor,"%"+search+"%","%"+search+"%","%"+search+"%","%"+search+"%",from,from,to,to,offset);var r=p.executeQuery()) {
+                """,location,all,actor,keyId,keyId,"%"+search+"%","%"+search+"%","%"+search+"%","%"+search+"%",from,from,to,to,offset);var r=p.executeQuery()) {
             while(r.next())events.add(new StoreKeys.Event(r.getObject(1,UUID.class),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8)));
         }
-        return new StoreKeys.History(events);
+        return new StoreKeys.History(events, keyId);
     }
     private static String method(Connection c,JsonObject b,UUID key)throws Exception {
         String token=text(b,"cardToken",64,false);if(token.isEmpty())return "MANUAL";

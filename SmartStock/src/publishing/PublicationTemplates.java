@@ -15,13 +15,22 @@ public final class PublicationTemplates {
       throw new IllegalArgumentException("Only reusable templates without order links may be shared.");
   }
   public static String fingerprint(Publication p)throws Exception{
-    requireTemplate(p);MessageDigest digest=MessageDigest.getInstance("SHA-256");
-    digest.update(Publication.JSON.toJson(p).getBytes(StandardCharsets.UTF_8));
-    for(String id:new TreeSet<>(p.assetIds())){
-      digest.update(("\n"+id+"\n").getBytes(StandardCharsets.UTF_8));
+    requireTemplate(p);
+    Map<String,byte[]> hashes = new TreeMap<>();
+    for(String id:p.assetIds()){
       MessageDigest asset=MessageDigest.getInstance("SHA-256");
       try(var input=p.openAsset(id)){byte[] buffer=new byte[1024*1024];int n;while((n=input.read(buffer))!=-1)asset.update(buffer,0,n);}
-      digest.update(asset.digest());
+      hashes.put(id,asset.digest());
+    }
+    return fingerprint(p,hashes);
+  }
+
+  static String fingerprint(Publication p, Map<String,byte[]> hashes)throws Exception{
+    MessageDigest digest=MessageDigest.getInstance("SHA-256");
+    digest.update(Publication.JSON.toJson(p).getBytes(StandardCharsets.UTF_8));
+    for(String id:new TreeSet<>(hashes.keySet())){
+      digest.update(("\n"+id+"\n").getBytes(StandardCharsets.UTF_8));
+      digest.update(hashes.get(id));
     }
     return HexFormat.of().formatHex(digest.digest());
   }

@@ -17,6 +17,49 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class PcscNfcServiceTest {
     @Test
+    void typicalBadgeNeedsOnlyHeaderAndFourDataReads() throws Exception {
+        byte[] payload = BadgeCredentialService.generateBadgeId().getBytes(StandardCharsets.US_ASCII);
+        byte[] tag = type2Tag(payload, 0);
+        var pages = new java.util.ArrayList<Integer>();
+        byte[] result = PcscNfcService.readType2Payload(page -> {
+            pages.add(page);
+            return java.util.Arrays.copyOfRange(tag, page * 4, page * 4 + 16);
+        });
+        assertArrayEquals(payload, result);
+        assertEquals(java.util.List.of(0, 4, 8, 12, 16), pages);
+    }
+
+    @Test
+    void extendedLengthAndLeadingPaddingRemainReadable() throws Exception {
+        byte[] payload = new byte[255];
+        java.util.Arrays.fill(payload, (byte) 'A');
+        for (int padding : new int[]{0, 15}) {
+            byte[] tag = type2Tag(payload, padding);
+            assertArrayEquals(payload, PcscNfcService.readType2Payload(page ->
+                    java.util.Arrays.copyOfRange(tag, page * 4, page * 4 + 16)));
+        }
+    }
+
+    @Test
+    void rejectsOversizedRecordAndShortReaderResponse() {
+        byte[] tag = type2Tag(new byte[20], 0);
+        tag[14] = 2;
+        assertThrows(IllegalStateException.class, () -> PcscNfcService.readType2Payload(page ->
+                java.util.Arrays.copyOfRange(tag, page * 4, page * 4 + 16)));
+        assertThrows(javax.smartcardio.CardException.class, () -> PcscNfcService.readType2Payload(
+                page -> page == 0 ? java.util.Arrays.copyOf(tag, 16) : new byte[2]));
+    }
+
+    private static byte[] type2Tag(byte[] payload, int padding) {
+        byte[] tag = new byte[16 + 496];
+        tag[12] = (byte) 0xe1;
+        tag[14] = 496 / 8;
+        byte[] record = PcscNfcService.wrapNdefTlv(PcscNfcService.encodeMimeNdef(payload));
+        System.arraycopy(record, 0, tag, 16 + padding, record.length);
+        return tag;
+    }
+
+    @Test
     void macPollsOnlySmartCardInterfacesByDefault() {
         assertTrue(MacNfcReader.readerInterface(11, null));
         assertTrue(MacNfcReader.readerInterface(255, "ACS ACR122U"));

@@ -52,16 +52,17 @@ class CustomerAccountWebHistoryDatabaseTest {
                 assertEquals(1,((List<?>)details.get("lines")).size());
                 assertEquals(false,details.get("canOpenFiles"));
                 s.execute("INSERT INTO sync_cross_store_customer_history_cache(source_location_id,event_key,customer_id,event_type,"+
-                        "source_id,document_number,source_created_at,store_name) VALUES(902,'CUSTOM_ORDER:2086',"+customer+
-                        ",'CUSTOM_ORDER',2086,'REMOTE-2086',now(),'Other Store')");
+                        "source_id,document_number,source_created_at,store_name,document_status) VALUES(902,'CUSTOM_ORDER:2086',"+customer+
+                        ",'CUSTOM_ORDER',2086,'REMOTE-2086',now(),'Other Store','DELIVERED')");
                 s.execute("INSERT INTO sync_cross_store_table_state VALUES(902,'custom_order_lines',repeat('a',64),1)");
                 s.execute("INSERT INTO sync_cross_store_source_rows VALUES"+
                         "(902,'custom_orders','{\"custom_order_id\":2086}',repeat('a',64),jsonb_build_object('custom_order_id',2086,"+
-                        "'customer_id',"+customer+",'location_id',902,'order_number','REMOTE-2086','status','DELIVERED')),"+
+                        "'customer_id',"+customer+",'location_id',902,'order_number','REMOTE-2086','status','READY')),"+
                         "(902,'custom_order_lines','{\"custom_order_line_id\":3846}',repeat('a',64),"+
                         "'{\"custom_order_id\":2086,\"custom_order_line_id\":3846,\"item_name\":\"Remote jersey\"}')");
                 var cached=(Map<?,?>)CustomerAccountWebHistory.detail(c,customer,user,901,902,"REMOTE:902:CUSTOM_ORDER:2086",Set.of()).get("order");
                 assertEquals(1,((List<?>)cached.get("lines")).size());
+                assertEquals("DELIVERED",((JsonObject)cached.get("summary")).get("status").getAsString());
                 assertEquals(1,((List<?>)CustomerAccountWebHistory.list(c,customer,user,901,"remote jersey",0).get("transactions")).size());
                 assertThrows(LanCustomerAccountService.RuleViolation.class,()->
                         CustomerAccountWebHistory.detail(c,otherCustomer,user,901,901,"CUSTOM_ORDER:"+order,Set.of()));

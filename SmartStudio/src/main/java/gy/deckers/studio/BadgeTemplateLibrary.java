@@ -9,6 +9,9 @@ final class BadgeTemplateLibrary {
     private final Path folder;
     BadgeTemplateLibrary(Path folder) { this.folder=folder.toAbsolutePath().normalize(); }
     Path folder() { return folder; }
+    static boolean archived(String name) {
+        return name.stripLeading().toLowerCase(Locale.ROOT).startsWith("zz archive - ");
+    }
     List<Path> templates() throws IOException {
         Files.createDirectories(folder);
         try(var entries=Files.list(folder)) {

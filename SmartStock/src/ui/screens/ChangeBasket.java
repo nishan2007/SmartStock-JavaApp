@@ -6,7 +6,6 @@ import managers.PermissionManager;
 import managers.SessionManager;
 import services.LanApiClient;
 import ui.components.AppMenuBar;
-import ui.components.LoadingStatePanel;
 import ui.helpers.CachedUiLoader;
 import ui.helpers.SessionDataCache;
 import ui.helpers.WindowHelper;
@@ -15,7 +14,6 @@ import ui.helpers.UiTaskRunner;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.TableModelEvent;
-import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.math.BigDecimal;
@@ -29,34 +27,22 @@ public class ChangeBasket extends JFrame {
     private static final int[] DENOMINATIONS = {5000, 2000, 1000, 500, 100, 50, 20};
     private static final NumberFormat CURRENCY = CurrencyFormatter.create(Locale.US);
 
-    private final JLabel statusLabel = new JLabel("Loading change basket...");
-    private final JLabel storeLabel = new JLabel();
-    private final JLabel targetLabel = new JLabel();
-    private final JLabel countedLabel = new JLabel();
-    private final JLabel varianceLabel = new JLabel();
     private final DefaultTableModel denominationModel;
-    private final JTable denominationTable;
-    private final JButton updateButton = new JButton("Update Change");
-    private final JButton clearButton = new JButton("Clear Qty");
-    private final JButton refreshButton = new JButton("Refresh");
-    private final JButton historyButton = new JButton("History");
-    private final JButton backButton = new JButton("Main Menu");
+    private final ChangeBasketView view;
 
     private BigDecimal targetAmount = BigDecimal.ZERO;
     private BigDecimal countedAmount = BigDecimal.ZERO;
     private boolean updatingTable;
     private String pendingUpdateKey;
     private String pendingUpdateFingerprint;
-    private final LoadingStatePanel loadingState = new LoadingStatePanel();
 
     public ChangeBasket() {
         setTitle("Change Basket");
         setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-        setSize(760, 600);
-        setLayout(new BorderLayout(14, 14));
+        setSize(1024, 720);
         setJMenuBar(AppMenuBar.create(this, "ChangeBasket"));
 
-        denominationModel = new DefaultTableModel(new Object[]{"$$", "QTY", "AMOUNT"}, 0) {
+        denominationModel = new DefaultTableModel(new Object[]{"Denomination", "Quantity", "Amount"}, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
                 return column == 1 && row < DENOMINATIONS.length && PermissionManager.hasPermission("BALANCE_DRAWER");
@@ -67,30 +53,21 @@ public class ChangeBasket extends JFrame {
                 return columnIndex == 1 ? Integer.class : String.class;
             }
         };
-        denominationTable = new JTable(denominationModel);
-        denominationTable.setRowHeight(30);
-        denominationTable.getTableHeader().setReorderingAllowed(false);
-        denominationTable.setDefaultRenderer(Object.class, new BasketCountRenderer());
-        denominationTable.setDefaultRenderer(Integer.class, new BasketCountRenderer());
-        denominationTable.getModel().addTableModelListener(e -> {
+        view = new ChangeBasketView(denominationModel);
+        setContentPane(view);
+        view.store.setText(displayStore());
+        view.onQuantityEdit(this::recalculate);
+        denominationModel.addTableModelListener(e -> {
             if (!updatingTable && e.getType() == TableModelEvent.UPDATE && e.getColumn() == 1) {
                 recalculate();
             }
         });
 
-        JPanel root = new JPanel(new BorderLayout(14, 14));
-        root.setBorder(new EmptyBorder(20, 20, 20, 20));
-        root.setBackground(new Color(245, 247, 250));
-        root.add(buildHeaderPanel(), BorderLayout.NORTH);
-        root.add(buildCenterPanel(), BorderLayout.CENTER);
-        root.add(buildFooterPanel(), BorderLayout.SOUTH);
-        add(root, BorderLayout.CENTER);
-
-        clearButton.addActionListener(e -> clearQuantities());
-        updateButton.addActionListener(e -> updateChange());
-        refreshButton.addActionListener(e -> loadState());
-        historyButton.addActionListener(e -> showHistory());
-        backButton.addActionListener(e -> NavigationManager.showMainMenu(this));
+        view.clear.addActionListener(e -> clearQuantities());
+        view.update.addActionListener(e -> updateChange());
+        view.refresh.addActionListener(e -> loadState());
+        view.history.addActionListener(e -> showHistory());
+        view.back.addActionListener(e -> NavigationManager.showMainMenu(this));
 
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -101,100 +78,31 @@ public class ChangeBasket extends JFrame {
         });
     }
 
-    private JPanel buildHeaderPanel() {
-        JPanel panel = new JPanel(new BorderLayout(12, 8));
-        panel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Change Basket");
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 28));
-        titleLabel.setForeground(new Color(31, 41, 55));
-        statusLabel.setForeground(new Color(75, 85, 99));
-
-        JPanel titleStack = new JPanel();
-        titleStack.setOpaque(false);
-        titleStack.setLayout(new BoxLayout(titleStack, BoxLayout.Y_AXIS));
-        titleStack.add(titleLabel);
-        titleStack.add(Box.createVerticalStrut(4));
-        titleStack.add(statusLabel);
-
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        actions.setOpaque(false);
-        actions.add(refreshButton);
-        actions.add(historyButton);
-        actions.add(backButton);
-
-        panel.add(titleStack, BorderLayout.WEST);
-        panel.add(actions, BorderLayout.EAST);
-        return panel;
-    }
-
-    private JPanel buildCenterPanel() {
-        JPanel panel = new JPanel(new BorderLayout(14, 14));
-        panel.setOpaque(false);
-        panel.add(buildSummaryPanel(), BorderLayout.NORTH);
-
-        JScrollPane tableScroll = new JScrollPane(denominationTable);
-        tableScroll.setBorder(BorderFactory.createTitledBorder("Basket Count"));
-        panel.add(tableScroll, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private JPanel buildSummaryPanel() {
-        JPanel panel = new JPanel(new GridLayout(1, 4, 10, 10));
-        panel.setOpaque(false);
-        panel.add(metric("Store", storeLabel));
-        panel.add(metric("Target", targetLabel));
-        panel.add(metric("Counted", countedLabel));
-        panel.add(metric("Short / Extra", varianceLabel));
-        return panel;
-    }
-
-    private JPanel metric(String title, JLabel valueLabel) {
-        JPanel panel = new JPanel(new BorderLayout(4, 4));
-        panel.setBackground(Color.WHITE);
-        panel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(220, 224, 230)),
-                new EmptyBorder(10, 10, 10, 10)
-        ));
-        JLabel titleLabel = new JLabel(title);
-        titleLabel.setForeground(new Color(75, 85, 99));
-        valueLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
-        valueLabel.setForeground(new Color(31, 41, 55));
-        panel.add(titleLabel, BorderLayout.NORTH);
-        panel.add(valueLabel, BorderLayout.CENTER);
-        return panel;
-    }
-
-    private JPanel buildFooterPanel() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        panel.setOpaque(false);
-        panel.add(updateButton);
-        panel.add(clearButton);
-        panel.add(loadingState);
-        return panel;
-    }
-
     private void loadState() {
         if (!PermissionManager.hasPermission("BALANCE_DRAWER")) {
-            statusLabel.setText("You do not have permission to count the change basket.");
-            updateButton.setEnabled(false);
-            clearButton.setEnabled(false);
-            historyButton.setEnabled(false);
+            view.status.setText("You do not have permission to count the change basket.");
+            view.update.setEnabled(false);
+            view.clear.setEnabled(false);
+            view.history.setEnabled(false);
             resetTable();
             return;
         }
 
         CachedUiLoader.load(this, "change-basket:state:" + SessionManager.getCurrentLocationId(), LanApiClient.ChangeBasketState.class,
-                SessionDataCache.SCREEN_TTL, loadingState,
+                SessionDataCache.SCREEN_TTL, view.loading,
                 LanApiClient::loadChangeBasketState, this::applyState);
     }
 
     private void applyState(LanApiClient.ChangeBasketState state) {
-        targetAmount=state.targetAmount()==null?BigDecimal.ZERO:state.targetAmount();
-        storeLabel.setText(state.storeName());targetLabel.setText(CURRENCY.format(targetAmount));
-        LanApiClient.ChangeBasketUpdate latest=state.latestUpdate();
-        statusLabel.setText(latest==null?"No saved change basket count yet.":
-                "Last saved: " + displayTime(latest.updatedAt()) + " by " + latest.updatedByName());
-        updateButton.setEnabled(true);clearButton.setEnabled(true);historyButton.setEnabled(true);
+        targetAmount = state.targetAmount() == null ? BigDecimal.ZERO : state.targetAmount();
+        view.store.setText(state.storeName());
+        view.target.setText(basketMoney(targetAmount));
+        LanApiClient.ChangeBasketUpdate latest = state.latestUpdate();
+        view.status.setText(latest == null ? "No saved change basket count yet." :
+                "Last updated " + displayTime(latest.updatedAt()) + " by " + latest.updatedByName());
+        view.update.setEnabled(true);
+        view.clear.setEnabled(true);
+        view.history.setEnabled(true);
         resetTable();
         if(latest!=null && latest.denominationCounts()!=null) {
             updatingTable=true;
@@ -206,17 +114,17 @@ public class ChangeBasket extends JFrame {
     }
 
     private void resetTable() {
-        if (denominationTable.isEditing()) denominationTable.getCellEditor().cancelCellEditing();
+        if (view.table.isEditing()) view.table.getCellEditor().cancelCellEditing();
         updatingTable = true;
         denominationModel.setRowCount(0);
         for (int denomination : DENOMINATIONS) {
             denominationModel.addRow(new Object[]{
-                    CURRENCY.format(denomination),
+                    basketMoney(denomination),
                     0,
-                    CURRENCY.format(BigDecimal.ZERO)
+                    basketMoney(0)
             });
         }
-        denominationModel.addRow(new Object[]{"TOTAL", CURRENCY.format(BigDecimal.ZERO), CURRENCY.format(BigDecimal.ZERO)});
+        denominationModel.addRow(new Object[]{"Total", 0, basketMoney(0)});
         updatingTable = false;
         recalculate();
     }
@@ -224,42 +132,41 @@ public class ChangeBasket extends JFrame {
     private void recalculate() {
         updatingTable = true;
         BigDecimal total = BigDecimal.ZERO;
+        long notes = 0;
         for (int row = 0; row < DENOMINATIONS.length; row++) {
             int denomination = DENOMINATIONS[row];
-            int quantity = quantityAt(row);
+            int quantity = quantityValue(view.displayedQuantity(row));
+            notes += quantity;
             BigDecimal rowAmount = BigDecimal.valueOf((long) denomination * quantity);
-            denominationModel.setValueAt(CURRENCY.format(rowAmount), row, 2);
+            denominationModel.setValueAt(basketMoney(rowAmount), row, 2);
             total = total.add(rowAmount);
         }
 
         countedAmount = total;
         BigDecimal variance = countedAmount.subtract(targetAmount);
-        countedLabel.setText(CURRENCY.format(countedAmount));
-        varianceLabel.setText(formatVariance(variance));
-        varianceLabel.setForeground(varianceColor(variance));
+        view.counted.setText(basketMoney(countedAmount));
+        view.showVariance(variance, basketMoney(variance.abs()));
 
         int totalRow = DENOMINATIONS.length;
         if (denominationModel.getRowCount() > totalRow) {
-            denominationModel.setValueAt("TOTAL", totalRow, 0);
-            denominationModel.setValueAt(CURRENCY.format(countedAmount), totalRow, 1);
-            denominationModel.setValueAt(formatVariance(variance), totalRow, 2);
+            denominationModel.setValueAt(notes, totalRow, 1);
+            denominationModel.setValueAt(basketMoney(countedAmount), totalRow, 2);
         }
         updatingTable = false;
     }
 
     private void clearQuantities() {
-        if (denominationTable.isEditing()) denominationTable.getCellEditor().cancelCellEditing();
+        if (view.table.isEditing()) view.table.getCellEditor().cancelCellEditing();
         updatingTable = true;
         for (int row = 0; row < DENOMINATIONS.length; row++) {
             denominationModel.setValueAt(0, row, 1);
-            denominationModel.setValueAt(CURRENCY.format(BigDecimal.ZERO), row, 2);
         }
         updatingTable = false;
         recalculate();
     }
 
     private void updateChange() {
-        if (denominationTable.isEditing() && !denominationTable.getCellEditor().stopCellEditing()) return;
+        if (view.table.isEditing() && !view.table.getCellEditor().stopCellEditing()) return;
         Integer locationId = SessionManager.getCurrentLocationId();
         if (locationId == null) {
             JOptionPane.showMessageDialog(this, "Select a store before saving a change basket update.", "Change Basket", JOptionPane.WARNING_MESSAGE);
@@ -313,7 +220,7 @@ public class ChangeBasket extends JFrame {
     }
 
     private void showHistory() {
-        JDialog dialog=new JDialog(this,"Change Basket History — " + storeLabel.getText(),true);
+        JDialog dialog=new JDialog(this,"Change Basket History — " + view.store.getText(),true);
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         DefaultTableModel model=new DefaultTableModel(new Object[]{"Update","Saved (Guyana)","User","Device","Target","Counted","Short / Extra",
                 "$5,000 Qty","$2,000 Qty","$1,000 Qty","$500 Qty","$100 Qty","$50 Qty","$20 Qty","Notes"},0) {
@@ -358,7 +265,10 @@ public class ChangeBasket extends JFrame {
     }
 
     private int quantityAt(int row) {
-        Object value = denominationModel.getValueAt(row, 1);
+        return quantityValue(denominationModel.getValueAt(row, 1));
+    }
+
+    private static int quantityValue(Object value) {
         if (value instanceof Number number) {
             return Math.max(number.intValue(), 0);
         }
@@ -393,6 +303,10 @@ public class ChangeBasket extends JFrame {
         return true;
     }
 
+    private static String basketMoney(Number amount) {
+        return "G" + CURRENCY.format(amount);
+    }
+
     private String formatVariance(BigDecimal variance) {
         if (variance.compareTo(BigDecimal.ZERO) == 0) {
             return CURRENCY.format(BigDecimal.ZERO);
@@ -401,38 +315,8 @@ public class ChangeBasket extends JFrame {
         return label + CURRENCY.format(variance.abs());
     }
 
-    private Color varianceColor(BigDecimal variance) {
-        if (variance.compareTo(BigDecimal.ZERO) == 0) {
-            return new Color(22, 101, 52);
-        }
-        return new Color(190, 38, 20);
-    }
-
     private String displayStore() {
         String locationName = SessionManager.getCurrentLocationName();
         return locationName == null || locationName.isBlank() ? "Current Store" : locationName.trim();
-    }
-
-    private class BasketCountRenderer extends DefaultTableCellRenderer {
-        @Override
-        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus, int row, int column) {
-            Component component = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-            int modelRow = table.convertRowIndexToModel(row);
-            setHorizontalAlignment(column == 0 ? SwingConstants.LEFT : SwingConstants.RIGHT);
-            if (modelRow == DENOMINATIONS.length) {
-                component.setFont(component.getFont().deriveFont(Font.BOLD));
-                if (column == 2) {
-                    component.setBackground(varianceColor(countedAmount.subtract(targetAmount)));
-                    component.setForeground(Color.WHITE);
-                } else if (!isSelected) {
-                    component.setBackground(new Color(232, 240, 254));
-                    component.setForeground(new Color(37, 99, 235));
-                }
-            } else if (!isSelected) {
-                component.setBackground(Color.WHITE);
-                component.setForeground(new Color(31, 41, 55));
-            }
-            return component;
-        }
     }
 }

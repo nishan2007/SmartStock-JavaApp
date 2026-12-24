@@ -12,7 +12,7 @@ class CustomOrderSettledDeliveryTest {
         try(var c=DriverManager.getConnection(url,System.getenv("SMARTSTOCK_DELIVERY_TEST_USER"),System.getenv("SMARTSTOCK_DELIVERY_TEST_PASSWORD"))) {
             c.setAutoCommit(false);
             try(var s=c.createStatement()) {
-                s.execute("CREATE TEMP TABLE custom_orders(custom_order_id bigint,location_id int,status text,balance_due numeric,pricing_state text,delivered_at timestamptz,updated_at timestamptz)");
+                s.execute("CREATE TEMP TABLE custom_orders(custom_order_id bigint,location_id int,status text,balance_due numeric,pricing_state text,delivered_at timestamptz,updated_at timestamptz,customer_id int,payment_method text)");
                 s.execute("CREATE TEMP TABLE custom_order_lines(custom_order_id bigint,delivery_status text,return_status text,delivered_at timestamptz)");
                 s.execute("CREATE TEMP TABLE custom_order_status_history(custom_order_id bigint,old_status text,new_status text,reason text,user_id int,user_name text,device_id text,device_name text)");
                 s.execute("CREATE TEMP TABLE custom_order_audit_log(custom_order_id bigint,action_type text,field_name text,old_value text,new_value text,reason text,user_id int,user_name text,device_id text,device_name text)");

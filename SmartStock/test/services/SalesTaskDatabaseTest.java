@@ -205,6 +205,137 @@ class SalesTaskDatabaseTest {
         equal("1",scalar("SELECT count(*) FROM sales_task_payments WHERE task_id="+id));
         equal("1",scalar("SELECT count(*) FROM sales_tasks WHERE task_id="+id+" AND status='COMPLETED' AND sale_id IS NULL"));
     }
+    @Test void deliveredOrderRemainsPayableUntilFinalAccountPayment()throws Exception {
+        String previous=System.setProperty("smartstock.db.mode","SERVER");
+        try {
+            verifyDeliveredAccountPayments();
+        } finally {
+            if(previous==null) System.clearProperty("smartstock.db.mode");
+            else System.setProperty("smartstock.db.mode",previous);
+        }
+    }
+
+    private void verifyDeliveredAccountPayments()throws Exception {
+        try(var s=c.createStatement()) {
+            s.execute("""
+                INSERT INTO sync_cross_store_customer_history_status(source_location_id,store_name,status)
+                    SELECT location_id,name,'CURRENT' FROM locations WHERE location_id<>992
+                    ON CONFLICT(source_location_id) DO UPDATE SET status='CURRENT';
+                INSERT INTO custom_orders(order_number,customer_id,customer_name,customer_phone,location_id,
+                    order_type,status,pricing_state,total_amount,balance_due,payment_method)
+                VALUES('ACCOUNT-DELIVERY',992,'Task Customer','',992,'CUSTOM','READY','FINAL',100,100,'ACCOUNT');
+                INSERT INTO custom_order_lines(custom_order_id,item_name,pricing_type,unit_price,line_total,
+                    customization_details,delivery_status,delivered_at)
+                SELECT custom_order_id,'Sign','FIXED',100,100,'','DELIVERED',now()
+                FROM custom_orders WHERE order_number='ACCOUNT-DELIVERY'
+                """);
+        }
+        long id=scalar("SELECT custom_order_id FROM custom_orders WHERE order_number='ACCOUNT-DELIVERY'").longValueExact();
+        for(int due:new int[]{100,60,0}) {
+            if(due<100) {
+                int amount=due==60?40:60;
+                var request=json("{customerId:992,action:'PAYMENT',amount:"+amount+",paymentMethod:'CARD',paymentReference:'Test',"
+                        +"allocations:[{documentType:'CUSTOM_ORDER',documentId:"+id+",amount:"+amount+"}]}");
+                var result=LanCustomerAccountService.adjust(c,request,UUID.fromString(DEVICE),992,"Task Tester",992);
+                equal(""+due,(BigDecimal)result.get("balanceAfter"));
+            }
+            var rows=LanCustomerAccountService.historyRows(c,992,992,992).stream()
+                    .filter(r->"CUSTOM_ORDER".equals(r.get("transactionType"))).toList();
+            assertEquals(1,rows.size());
+            assertEquals("DELIVERED",rows.get(0).get("documentStatus"));
+            assertEquals(due==100?"UNPAID":due==60?"PARTIAL":"PAID",rows.get(0).get("paymentStatus"));
+            var open=LanCustomerAccountService.openBalances(c,992,992);
+            assertEquals(due==0?0:1,open.size());
+            if(due>0) equal(""+due,(BigDecimal)open.get(0).get("balanceDue"));
+            var gson=LanJson.create();
+            var entries=Arrays.asList(gson.fromJson(gson.toJson(open),LanApiClient.CustomerOpenBalance[].class));
+            var zone=java.time.ZoneId.of("America/Guyana");
+            var receipt=Receipt.AccountStatementFormatter.format("Store","Task Customer","992",entries,java.time.Instant.EPOCH,zone);
+            var letter=new Receipt.AccountStatementLetter("Store","Task Customer","992",entries,java.time.Instant.EPOCH,zone);
+            assertEquals(due>0,receipt.contains("ACCOUNT-DELIVERY"));
+            assertEquals(due>0,receipt.contains("Status: Delivered"));
+            assertTrue(receipt.contains("TOTAL DUE: "+utils.CurrencyFormatter.format(BigDecimal.valueOf(due))));
+            equal(""+due,letter.totalDue());
+            if(due>0) {
+                assertTrue(entries.get(0).delivered());
+                equal(""+(100-due),entries.get(0).paid());
+            }
+            equal(""+due,scalar("SELECT current_balance FROM customer_accounts WHERE customer_id=992"));
+        }
+    }
+
+    @Test void syncedAccountHistoryNeedsAllItemsDelivered()throws Exception {
+        var store=new CrossStoreInventoryService.Store(993,"Other store");
+        var order=json("{location_id:993,customer_id:992,custom_order_id:99,order_number:'REMOTE',status:'READY',"
+                +"pricing_state:'FINAL',payment_method:'ACCOUNT',payment_status:'UNPAID',total_amount:100,balance_due:100,created_at:'2026-01-01T12:00:00Z'}");
+        Map<String,List<JsonObject>> source=new HashMap<>();
+        for(String table:List.of("sales","customer_account_transactions","quotations","invoices")) source.put(table,List.of());
+        source.put("custom_orders",List.of(order));
+        var last=json("{custom_order_id:99,delivery_status:'PENDING'}");
+        source.put("custom_order_lines",List.of(json("{custom_order_id:99,delivery_status:'DELIVERED'}"),last));
+        for(String expected:List.of("READY","DELIVERED")) {
+            CrossStoreCustomerHistoryService.rebuild(c,store,source);
+            var row=CrossStoreCustomerHistoryService.rows(c,992,992).get(0);
+            assertEquals(expected,row.get("documentStatus"));
+            assertEquals("UNPAID",row.get("paymentStatus"));
+            equal("100",scalar("SELECT document_balance FROM sync_cross_store_customer_history_cache WHERE source_location_id=993"));
+            last.addProperty("delivery_status","DELIVERED");
+        }
+    }
+
+    @Test void deliveredAccountOrderLeavesQueueWithoutClearingItsBalance()throws Exception {
+        var zone=java.time.ZoneId.of("America/Guyana");
+        var access=Set.of("MANAGE_CUSTOM_ORDERS");
+        try(var s=c.createStatement()) {
+            s.execute("""
+                INSERT INTO custom_orders(order_number,customer_id,customer_name,customer_phone,location_id,
+                    order_type,status,pricing_state,total_amount,balance_due,assigned_to_user_id)
+                VALUES('QUEUE-CREDIT',992,'Task Customer','',992,'CUSTOM','COMPLETED','FINAL',100,100,992)
+                """);
+            s.execute("""
+                INSERT INTO custom_order_lines(custom_order_id,item_name,pricing_type,unit_price,line_total,
+                    customization_details,delivery_status)
+                SELECT custom_order_id,'Sign','FIXED',50,50,'',delivery
+                FROM custom_orders CROSS JOIN (VALUES ('DELIVERED'),('PENDING')) lines(delivery)
+                WHERE order_number='QUEUE-CREDIT'
+                """);
+            s.execute("UPDATE custom_orders SET payment_method='ACCOUNT' WHERE order_number='QUEUE-CREDIT'");
+            assertEquals("Ready for pickup",OrdersWorkQueueService.load(c,992,992,access,zone).rows().get(0).stage());
+            assertEquals("COMPLETED",LanCustomOrderWorkflowService.currentAssignedOrders(c,992,992).get(0).status());
+            s.execute("UPDATE custom_orders SET status='READY',due_date=CURRENT_DATE-1 WHERE order_number='QUEUE-CREDIT'");
+            assertEquals(1,LanOrdersDashboardService.load(c,992,zone).metrics().ready());
+            s.execute("UPDATE custom_order_lines SET delivery_status='DELIVERED',delivered_at=now() WHERE delivery_status='PENDING'");
+            var dashboard=LanOrdersDashboardService.load(c,992,zone);
+            assertEquals(0,dashboard.metrics().ready());
+            assertEquals(0,dashboard.metrics().overdue());
+            assertTrue(dashboard.actions().isEmpty());
+            equal("100",dashboard.metrics().unpaid());
+            for(boolean all:new boolean[]{false,true}) {
+                var history=LanOrdersDashboardService.delivered(c,992,all);
+                assertEquals(1,history.size());
+                assertEquals("QUEUE-CREDIT",history.get(0).orderNumber());
+            }
+            assertTrue(OrdersWorkQueueService.load(c,992,992,access,zone).rows().isEmpty());
+            assertTrue(OrdersWorkQueueService.load(c,992,992,Set.of("VIEW_ASSIGNED_CUSTOM_ORDERS"),zone).rows().isEmpty());
+            assertTrue(LanCustomOrderWorkflowService.currentAssignedOrders(c,992,992).isEmpty());
+            assertTrue(LanCustomOrderWorkflowService.lookupOrders(c,992,"",100).isEmpty());
+            var order=LanCustomOrderWorkflowService.allOrders(c,992,"QUEUE-CREDIT").get(0);
+            assertEquals("DELIVERED",order.status());
+            var blocked=assertThrows(SQLException.class,()->LanOrdersDashboardService.assign(c,order.orderId(),null,
+                    "READY",992,"Task Tester",UUID.fromString(DEVICE),"Test register",992));
+            assertTrue(blocked.getMessage().contains("Delivered orders cannot be reopened"));
+            assertEquals("ACCOUNT",order.paymentMethod());
+            equal("100",order.balance());
+            assertEquals("DELIVERED",LanCustomOrderWorkflowService.lookupOrders(c,992,"QUEUE-CREDIT",100).get(0).status());
+            var summary=(Map<?,?>)CustomOrderDetailsService.read(c,order.orderId(),992).get("summary");
+            assertEquals("DELIVERED",summary.get("status"));
+            assertTrue(LanCustomOrderWorkflowService.details(c,order.orderId(),992).contains("Status: DELIVERED"));
+            equal("100",scalar("SELECT balance_due FROM custom_orders WHERE order_number='QUEUE-CREDIT'"));
+            s.execute("UPDATE custom_orders SET payment_method=NULL WHERE order_number='QUEUE-CREDIT'");
+            assertEquals(1,OrdersWorkQueueService.load(c,992,992,access,zone).rows().size());
+        }
+    }
+
     @Test void combinedOrdersQueueScopesEachSourceAndOnlyShowsPendingWork()throws Exception {
         long task=create();
         var otherActor=new SalesTaskService.Actor(993,992,"Tester",ACTOR.device(),"Test",PERMISSIONS);

@@ -72,6 +72,63 @@ class CrossStoreProductSyncDatabaseTest {
         }
     }
     private String value(Connection c,String sql)throws Exception {try(var s=c.createStatement();var r=s.executeQuery(sql)){assertTrue(r.next());return r.getString(1);}}
+    @Test void approvedMediaChangesOnlyPhotosAndAdAssignments() throws Exception {
+        try (var c=fixture();var s=c.createStatement()) {
+            s.execute("ALTER TABLE products ADD COLUMN is_active boolean DEFAULT true");
+            s.execute("CREATE TEMP TABLE catalog_studio_reviews(product_id int,decision text,reference text,updated_at timestamptz)");
+            s.execute("""
+                    CREATE TEMP TABLE product_image_coverage(product_id int,image_kind text,image_reference text,
+                    pixel_width int,pixel_height int,approved_at timestamptz,approved_by_user_id int,
+                    PRIMARY KEY(product_id,image_kind))
+                    """);
+            s.execute("UPDATE products SET image_url='old',additional_image_urls='[\"local\"]'");
+            var data=tables();
+            var product=data.get("products").get(0);
+            product.addProperty("catalog_uid",value(c,"SELECT catalog_uid FROM products"));
+            List<JsonObject> assets=new ArrayList<>();
+            data.put("image_assets",assets);
+            List<String> ads=new ArrayList<>();
+            String main=null;
+            c.setAutoCommit(false);
+            ProductMediaSync.announce(c,689,"main","discarded",0,0,1,UUID.randomUUID(),4);
+            c.rollback();
+            c.setAutoCommit(true);
+            assertEquals("0",value(c,"SELECT count(*) FROM sync_outbox"));
+            for (String kind:List.of("main","ad_square","ad_portrait","ad_story","ad_landscape")) {
+                UUID assetId=UUID.randomUUID();
+                String ref=ImageAssetReference.format(assetId);
+                var asset=CrossStoreProductSyncTest.row("{category:'PRODUCT',access_level:'PUBLIC',bucket_name:'Product Images'}");
+                asset.addProperty("asset_id",assetId.toString());
+                asset.addProperty("object_path",kind+".png");
+                assets.add(asset);
+                if (kind.equals("main")) main=ref;
+                else ads.add(ref);
+                ProductMediaSync.announce(c,689,kind,ref,1080,1080,1,UUID.randomUUID(),4);
+            }
+            product.addProperty("image_url",main);
+            product.addProperty("additional_image_urls",new Gson().toJson(ads));
+            s.execute("""
+                    INSERT INTO sync_inbox(cloud_sequence,origin_location_id,origin_created_at,payload,event_type)
+                    SELECT row_number() over(),1,now(),payload,event_type FROM sync_outbox
+                    """);
+            var source=CrossStoreProductSyncTest.source(data);
+            event(c,6,1,"2026-10-17T13:54:25Z");
+            for (int i=0;i<2;i++) {
+                s.execute("UPDATE sync_inbox SET status='RECEIVED'");
+                assertEquals(5,CrossStoreProductSyncService.applyInbox(c,2,id->source,true));
+                assertEquals("RECEIVED",value(c,"SELECT status FROM sync_inbox WHERE cloud_sequence=6"));
+                assertEquals(main,value(c,"SELECT image_url FROM products"));
+                var photos=CatalogPhotoGalleryService.parse(value(c,"SELECT additional_image_urls FROM products"));
+                assertEquals(6,photos.size());
+                assertTrue(photos.containsAll(ads) && photos.containsAll(List.of("old","local")));
+                assertEquals("4",value(c,"SELECT count(*) FROM product_image_coverage WHERE pixel_width=1080"));
+                assertEquals("240",value(c,"SELECT price FROM products"));
+                assertEquals("17",value(c,"SELECT quantity_on_hand FROM inventory"));
+                assertEquals("OLD-EXTRA",value(c,"SELECT barcode FROM product_barcodes"));
+            }
+        }
+    }
+
     @Test void applies689BacklogPreservesLocalStockAndRetriesIdempotently()throws Exception {
         try(var c=fixture()) {
             event(c,1,1,"2026-10-17T13:54:25Z");event(c,2,1,"2026-10-17T13:54:25Z");

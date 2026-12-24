@@ -1,5 +1,7 @@
 package services;
 
+import services.LanApiClient.TransferCustom;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -158,7 +160,7 @@ final class CrossStoreTransferSyncService {
         }
         boolean accepted="PENDING".equalsIgnoreCase(status);
         if(accepted) {
-            if("EDIT".equals(action))replaceItems(c,id,payload);
+            if("EDIT".equals(action))replaceItems(c,id,payload,true);
             try(PreparedStatement ps=c.prepareStatement("UPDATE store_transfers SET status=?,note=? WHERE transfer_id=?")) {
                 ps.setString(1,"CANCEL".equals(action)?"CANCELLED":"PENDING");
                 ps.setString(2,text(payload,"note",1000));ps.setLong(3,id);ps.executeUpdate();
@@ -186,26 +188,33 @@ final class CrossStoreTransferSyncService {
         String action=text(payload,"change_action",20);
         if(!java.util.Set.of("EDIT","CANCEL").contains(action))throw new SQLException("Invalid transfer change acknowledgement.");
         if(accepted) {
-            java.util.Map<Integer,Integer> deltas=new java.util.TreeMap<>();
-            try(PreparedStatement ps=c.prepareStatement("SELECT product_id,quantity FROM store_transfer_items WHERE transfer_id=? ORDER BY product_id")) {
-                ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){while(rs.next())deltas.merge(rs.getInt(1),rs.getInt(2),Integer::sum);}
+            java.util.Map<Object,Integer> deltas=new java.util.LinkedHashMap<>();
+            try(PreparedStatement ps=c.prepareStatement(TransferStock.SELECT)) {
+                ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){while(rs.next())deltas.merge(TransferStock.read(rs).key(),rs.getInt(2),Integer::sum);}
             }
             if("EDIT".equals(action))for(JsonElement row:payload.getAsJsonArray("items")) {
-                JsonObject item=row.getAsJsonObject();deltas.merge(requiredPositive(item,"product_id"),-requiredPositive(item,"quantity"),Integer::sum);
+                JsonObject item=row.getAsJsonObject();deltas.merge(TransferStock.decode(c,item,false).key(),-requiredPositive(item,"quantity"),Integer::sum);
             }
             try(PreparedStatement stock=c.prepareStatement("UPDATE inventory SET quantity_on_hand=quantity_on_hand+? WHERE product_id=? AND location_id=?");
                 PreparedStatement movement=c.prepareStatement("INSERT INTO inventory_movements(product_id,location_id,change_qty,reason,note,user_name,user_id,device_id) VALUES(?,?,?,?,?,?,?,?)")) {
                 for(var entry:deltas.entrySet()) {
                     if(entry.getValue()==0)continue;
-                    stock.setInt(1,entry.getValue());stock.setInt(2,entry.getKey());stock.setInt(3,locationId);
+                    if(entry.getKey() instanceof TransferCustom custom){
+                        TransferStock.move(c,custom,locationId,entry.getValue(),
+                                "transfer_id="+id+"; action="+action+"; request="+requiredUuid(payload,"change_request_id"),
+                                text(payload,"change_user_name",300),requiredPositive(payload,"change_user_id"),
+                                requiredUuid(payload,"change_device_id").toString(),null);
+                        continue;
+                    }
+                    stock.setInt(1,entry.getValue());stock.setInt(2,(Integer)entry.getKey());stock.setInt(3,locationId);
                     if(stock.executeUpdate()!=1)throw new SQLException("Source inventory is unavailable for transfer adjustment.");
-                    movement.setInt(1,entry.getKey());movement.setInt(2,locationId);movement.setInt(3,entry.getValue());
+                    movement.setInt(1,(Integer)entry.getKey());movement.setInt(2,locationId);movement.setInt(3,entry.getValue());
                     movement.setString(4,"TRANSFER_OUT");movement.setString(5,"transfer_id="+id+"; action="+action+"; request="+requiredUuid(payload,"change_request_id"));
                     movement.setString(6,text(payload,"change_user_name",300));movement.setInt(7,requiredPositive(payload,"change_user_id"));
                     movement.setString(8,requiredUuid(payload,"change_device_id").toString());movement.executeUpdate();
                 }
             }
-            if("EDIT".equals(action))replaceItems(c,id,payload);
+            if("EDIT".equals(action))replaceItems(c,id,payload,false);
         }
         String status=accepted&&"CANCEL".equals(action)?"CANCELLED":
                 !accepted&&"RECEIVED".equalsIgnoreCase(text(payload,"destination_status",100))?"RECEIVED":"PENDING";
@@ -215,18 +224,18 @@ final class CrossStoreTransferSyncService {
         SyncOutboxService.recordEvent(c,"INVENTORY_MOVEMENT_CREATED",java.util.Map.of("source","STORE_TRANSFER_CHANGE","transfer_id",id,"accepted",accepted),locationId,null,null);
     }
 
-    private static void replaceItems(Connection c,long id,JsonObject payload)throws SQLException {
+    private static void replaceItems(Connection c,long id,JsonObject payload,boolean destination)throws SQLException {
         JsonArray rows=payload.getAsJsonArray("items");
         if(rows==null||rows.isEmpty()||rows.size()>300)throw new SQLException("Invalid transfer change items.");
-        java.util.Set<Integer> seen=new java.util.HashSet<>();
+        java.util.Set<Object> seen=new java.util.HashSet<>();
         try(PreparedStatement delete=c.prepareStatement("DELETE FROM store_transfer_items WHERE transfer_id=?")) {
             delete.setLong(1,id);delete.executeUpdate();
         }
-        try(PreparedStatement insert=c.prepareStatement("INSERT INTO store_transfer_items(transfer_id,product_id,quantity) VALUES(?,?,?)")) {
+        try(PreparedStatement insert=c.prepareStatement(TransferStock.INSERT)) {
             for(JsonElement element:rows) {
-                JsonObject row=element.getAsJsonObject();int product=requiredPositive(row,"product_id"),quantity=requiredPositive(row,"quantity");
-                if(!seen.add(product)||quantity>1_000_000)throw new SQLException("Invalid transfer change quantity.");
-                insert.setLong(1,id);insert.setInt(2,product);insert.setInt(3,quantity);insert.addBatch();
+                var line=TransferStock.decode(c,element.getAsJsonObject(),destination);
+                if(!seen.add(line.key()))throw new SQLException("Duplicate transfer item.");
+                TransferStock.batch(insert,id,line);
             }
             insert.executeBatch();
         }
@@ -257,18 +266,10 @@ final class CrossStoreTransferSyncService {
             }
         }
         JsonArray items = new JsonArray();
-        try (PreparedStatement ps = c.prepareStatement("""
-                SELECT product_id,quantity FROM store_transfer_items
-                WHERE transfer_id=? ORDER BY product_id
-                """)) {
-            ps.setLong(1, transferId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    JsonObject item = new JsonObject();
-                    item.addProperty("product_id", rs.getInt(1));
-                    item.addProperty("quantity", rs.getInt(2));
-                    items.add(item);
-                }
+        try (PreparedStatement ps = c.prepareStatement(TransferStock.SELECT)) {
+            ps.setLong(1,transferId);
+            try(ResultSet rs=ps.executeQuery()){
+                while(rs.next())items.add(TransferStock.envelope(c,TransferStock.read(rs),false));
             }
         }
         if (items.isEmpty()) throw new SQLException("Pending transfer has no items to synchronize.");
@@ -307,25 +308,7 @@ final class CrossStoreTransferSyncService {
                 localId = rs.getLong(1);
             }
         }
-        try (PreparedStatement product = c.prepareStatement("SELECT 1 FROM products WHERE product_id=?");
-             PreparedStatement item = c.prepareStatement("""
-                     INSERT INTO store_transfer_items(transfer_id,product_id,quantity) VALUES(?,?,?)
-                     """)) {
-            for (JsonElement element : items) {
-                JsonObject row = element.getAsJsonObject();
-                int productId = requiredPositive(row, "product_id");
-                int quantity = requiredPositive(row, "quantity");
-                product.setInt(1, productId);
-                try (ResultSet found = product.executeQuery()) {
-                    if (!found.next()) throw new SQLException("Transfer product " + productId + " is unavailable locally.");
-                }
-                item.setLong(1, localId);
-                item.setInt(2, productId);
-                item.setInt(3, quantity);
-                item.addBatch();
-            }
-            item.executeBatch();
-        }
+        replaceItems(c,localId,payload,true);
     }
 
     private static void applyReceived(Connection c, JsonObject payload, int locationId)

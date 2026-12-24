@@ -126,17 +126,14 @@ public class ReceiptFormatter {
 
     public static byte[] formatEscPos(ReceiptData receipt, CompanyCustomizationManager.ReceiptSettings settings, boolean reprint) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, 0x1B, 0x40);
-        write(out, 0x1B, 0x4D, 0x00);
-        write(out, 0x1D, 0x21, 0x00);
-        appendEscPosLogo(out, settings);
-        write(out, 0x1B, 0x61, 0x00);
+        ReceiptPaper.initialize(out);
+        out.writeBytes(ReceiptLogoSupport.escPosLogo(CompanyCustomizationManager.loadReceiptLogo(settings)));
         if (reprint) {
             write(out, 0x1B, 0x45, 0x01);
-            writeAscii(out, "              DUPLICATE / REPRINT\n");
+            ReceiptPaper.writeRows(out, "          DUPLICATE / REPRINT");
             write(out, 0x1B, 0x45, 0x00);
         }
-        writeAscii(out, formatText(receipt, settings));
+        ReceiptPaper.writeRows(out, formatText(receipt, settings));
         appendEscPosBarcode(out, receipt);
         write(out, 0x1B, 0x61, 0x01);
         writeAscii(out, "\n");
@@ -205,35 +202,6 @@ public class ReceiptFormatter {
         }
     }
 
-    private static void appendEscPosLogo(ByteArrayOutputStream out, CompanyCustomizationManager.ReceiptSettings settings) {
-        BufferedImage logo = CompanyCustomizationManager.loadReceiptLogo(settings);
-        if (logo == null) {
-            return;
-        }
-
-        BufferedImage prepared = prepareMonochromeLogo(logo, 384, 160);
-        int width = prepared.getWidth();
-        int height = prepared.getHeight();
-        int bytesPerRow = (width + 7) / 8;
-
-        write(out, 0x1B, 0x61, 0x01);
-        write(out, 0x1D, 0x76, 0x30, 0x00, bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF, height & 0xFF, (height >> 8) & 0xFF);
-
-        for (int y = 0; y < height; y++) {
-            for (int xByte = 0; xByte < bytesPerRow; xByte++) {
-                int value = 0;
-                for (int bit = 0; bit < 8; bit++) {
-                    int x = (xByte * 8) + bit;
-                    if (x < width && isDark(prepared.getRGB(x, y))) {
-                        value |= 0x80 >> bit;
-                    }
-                }
-                out.write(value);
-            }
-        }
-        writeAscii(out, "\n");
-    }
-
     private static void appendEscPosBarcode(ByteArrayOutputStream out, ReceiptData receipt) {
         if (!ReceiptBarcodeRenderer.hasScannableReceiptNumber(receipt)) {
             return;
@@ -244,7 +212,7 @@ public class ReceiptFormatter {
     static void appendEscPosBarcode(ByteArrayOutputStream out, String barcodeText) {
         if (!ReceiptBarcodeRenderer.hasScannableText(barcodeText)) return;
         String value = barcodeText.trim();
-        BufferedImage barcode = ReceiptBarcodeRenderer.renderCode128(value, 384, 88);
+        BufferedImage barcode = ReceiptBarcodeRenderer.renderCode128(value, ReceiptPaper.CONTENT_DOTS, 88);
         write(out, 0x1B, 0x61, 0x01);
         appendEscPosRasterImage(out, barcode);
         writeAscii(out, "\n");
@@ -253,7 +221,7 @@ public class ReceiptFormatter {
     }
 
     private static void appendEscPosRasterImage(ByteArrayOutputStream out, BufferedImage image) {
-        BufferedImage prepared = prepareMonochromeLogo(image, 384, 120);
+        BufferedImage prepared = prepareMonochromeLogo(image, ReceiptPaper.CONTENT_DOTS, 120);
         int width = prepared.getWidth();
         int height = prepared.getHeight();
         int bytesPerRow = (width + 7) / 8;

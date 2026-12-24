@@ -20,7 +20,7 @@ public final class CustomOrderInventoryService {
         if (line == null || line.inventoryProductId() == null) return line;
         if (line.customerItem()!=null || line.customItemId()!=null || line.customVariantId()!=null || !"FIXED".equals(line.pricingType()))
             throw new SQLException("Inventory order lines must reference only a regular product.");
-        try (var p=c.prepareStatement("SELECT name,price,size,color FROM products WHERE product_id=? AND is_active AND COALESCE(product_type,'INVENTORY')='INVENTORY' FOR SHARE")) {
+        try (var p=c.prepareStatement("SELECT name,price,size,color FROM products WHERE product_id=? AND is_active AND COALESCE(product_type,'INVENTORY') IN ('INVENTORY','SERVICE','NON_INVENTORY') FOR SHARE")) {
             p.setInt(1,line.inventoryProductId());
             try (var r=p.executeQuery()) {
                 if (!r.next()) throw new SQLException("This inventory item is no longer available.");
@@ -49,8 +49,22 @@ public final class CustomOrderInventoryService {
         }
     }
 
+    static boolean tracksStock(Connection c, int product) throws SQLException {
+        try (var p = c.prepareStatement("SELECT COALESCE(product_type,'INVENTORY') FROM products WHERE product_id=? FOR SHARE")) {
+            p.setInt(1, product);
+            try (var rows = p.executeQuery()) {
+                if (!rows.next()) throw new SQLException("Product no longer exists.");
+                return switch (rows.getString(1)) {
+                    case "INVENTORY" -> true;
+                    case "SERVICE", "NON_INVENTORY" -> false;
+                    default -> throw new SQLException("Unsupported product type.");
+                };
+            }
+        }
+    }
+
     public static void consume(Connection c,long order,long line,Integer product,Integer location,Integer uid,String user,String device,String deviceName) throws SQLException {
-        if(product==null)return;
+        if(product==null || !tracksStock(c,product))return;
         consume(c,order,line,product,1,location,uid,user,device,deviceName,null);
     }
 
@@ -89,6 +103,7 @@ public final class CustomOrderInventoryService {
             }
         }
         if(quickPick==null) {
+            if(!tracksStock(c,product))return true;
             restore(c,order,line,product,1,location,uid,user,device,deviceName,reason);
         } else {
             for(var part:quickPick.parts())restore(c,order,line,part.productId(),part.quantity()*quickPick.quantity(),location,uid,user,device,deviceName,reason);

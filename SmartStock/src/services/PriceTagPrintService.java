@@ -7,6 +7,7 @@ import com.google.zxing.oned.Code128Writer;
 import managers.CompanyCustomizationManager;
 import managers.HardwareSettingsManager;
 import Receipt.NativeEscPosTransport;
+import Receipt.ReceiptPaper;
 
 import javax.print.DocFlavor;
 import javax.print.PrintException;
@@ -371,7 +372,7 @@ public final class PriceTagPrintService {
             throw new IllegalArgumentException("Select a price-tag template first.");
         }
         List<BufferedImage> images = new ArrayList<>();
-        for (PriceTagItem item : items) images.add(fitForReceiptPrinter(render(item, settings), 384));
+        for (PriceTagItem item : items) images.add(fitForReceiptPrinter(render(item, settings), ReceiptPaper.CONTENT_DOTS));
         byte[] jobBytes = formatReceiptPrinterJob(images);
 
         String endpoint = NativeEscPosTransport.sendIfEnabled(jobBytes);
@@ -392,7 +393,8 @@ public final class PriceTagPrintService {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (BufferedImage image : images) {
             if (image == null) throw new IllegalArgumentException("Tag image is required.");
-            out.writeBytes(new byte[]{0x1B, 0x40, 0x1B, 0x61, 0x01});
+            ReceiptPaper.initialize(out);
+            out.writeBytes(new byte[]{ 0x1B, 0x61, 0x01});
             appendEscPosRaster(out, image);
             out.writeBytes(new byte[]{0x0A, 0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x00});
         }

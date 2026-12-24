@@ -5,8 +5,8 @@ import java.sql.SQLException;
 
 /** Additive extension outside the established public-schema fingerprint. */
 public final class StorefrontSchema {
-    // Captured from the canonical v17 schema on PostgreSQL 17; migration tests verify installation paths.
-    private static final String VERSION_17_CATALOG = "79a4141d2c07cdb8f0aacfb9d7a3c35a4f3bcd51d3511ecca502eb4d722e6512";
+    // Captured from the canonical v19 schema on PostgreSQL 17; migration tests verify installation paths.
+    private static final String VERSION_19_CATALOG = "f361621e7be6894c03a5c5917a5e8d720f832ebf300c1f9da07a8c0f8e515164";
     private StorefrontSchema() { }
     public static void ensure(Connection c) throws SQLException {
         CustomerWebSchema.ensure(c);
@@ -15,9 +15,9 @@ public final class StorefrontSchema {
         try (var p=c.prepareStatement("SELECT to_regclass('storefront.schema_version') IS NOT NULL"); var r=p.executeQuery()) {
             r.next(); if(r.getBoolean(1)) {
                 try(var version=c.prepareStatement("SELECT MAX(version) FROM storefront.schema_version");var v=version.executeQuery()){
-                    v.next();installed=v.getInt(1);if(installed<1||installed>17)throw new SQLException("Unsupported storefront schema version.");
+                    v.next();installed=v.getInt(1);if(installed<1||installed>19)throw new SQLException("Unsupported storefront schema version.");
                 }
-                if(installed==17){validate(c);return;}
+                if(installed==19){validate(c);return;}
             }
         }
         if(!c.getAutoCommit())throw new SQLException("Storefront schema installation requires its own connection transaction.");
@@ -25,7 +25,7 @@ public final class StorefrontSchema {
         try {
             try(var p=c.prepareStatement("SELECT pg_advisory_xact_lock(734891231)")){p.execute();}
             if(installed==0)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/001_schema.sql"));
-            else {
+            else if(installed<15) {
                 if(installed==1)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/002_enrollment.sql"));
                 if(installed<=2)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/003_campaign.sql"));
                 if(installed<=3)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/004_projects.sql"));
@@ -41,8 +41,10 @@ public final class StorefrontSchema {
                 if(installed<=13)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/014_campaign_actions.sql"));
                 SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/015_website_prices.sql"));
             }
-            SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/016_customer_merges.sql"));
-            SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/017_custom_item_categories.sql"));
+            if(installed<16)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/016_customer_merges.sql"));
+            if(installed<17)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/017_custom_item_categories.sql"));
+            if(installed<18)SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/018_custom_item_defaults.sql"));
+            SqlScriptRunner.runSql(c,SqlScriptRunner.readResource("database/storefront/019_custom_item_print_types.sql"));
             validate(c);
             c.commit();
         } catch(Exception e){c.rollback();throw new SQLException("Storefront schema installation failed.",e);}
@@ -66,7 +68,7 @@ public final class StorefrontSchema {
             ORDER BY kind,table_name,name
             """);
         String actual=LanSecurity.sha256(catalog+"\n"+attributes+"\n"+validity);
-        if(!VERSION_17_CATALOG.equals(actual))throw new SQLException("Storefront schema differs from the supported version 17 catalog ("+actual+"). Restore or migrate the database before enabling checkout.");
+        if(!VERSION_19_CATALOG.equals(actual))throw new SQLException("Storefront schema differs from the supported version 19 catalog ("+actual+"). Restore or migrate the database before enabling checkout.");
         if(!StorefrontService.rows(c,"""
             SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) a
             WHERE n.nspname='storefront' AND a.grantee=0

@@ -2,6 +2,7 @@ package ui.screens;
 
 import com.google.gson.*;
 import services.LanApiClient;
+import ui.components.AppMenuBar;
 import ui.design.DeckersPalette;
 import ui.design.DeckersLogoManager;
 import ui.design.DeckersSwing;
@@ -15,7 +16,6 @@ import java.awt.image.BufferedImage;
 import java.io.*;
 import java.math.BigDecimal;
 import java.nio.file.Files;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
 import java.util.function.Consumer;
@@ -67,7 +67,10 @@ public final class OverseasOrders extends JFrame {
             @Override public void windowClosed(java.awt.event.WindowEvent e) { disposed=true;phoneVersion++; }
         });
         root.setBackground(DeckersPalette.background()); root.putClientProperty("SmartStock.preserveBackground", true);root.putClientProperty("SmartStock.preserveThemeColors",true);
-        body.setOpaque(false); root.add(buildBrandHeader(), BorderLayout.NORTH); root.add(body, BorderLayout.CENTER);
+        setJMenuBar(AppMenuBar.create(this, "OverseasOrders"));
+        body.setOpaque(false);
+        root.add(SalesTasks.buildBrandHeader(this, "Overseas Orders"), BorderLayout.NORTH);
+        root.add(body, BorderLayout.CENTER);
         status.setForeground(DeckersPalette.muted()); status.setBorder(new EmptyBorder(0, 28, 6, 28));status.setVisible(false); root.add(status, BorderLayout.SOUTH);
         setContentPane(root);
         notes.setFont(font(16, false)); notes.setLineWrap(true); notes.setWrapStyleWord(true);
@@ -95,24 +98,7 @@ public final class OverseasOrders extends JFrame {
         showList(false); refresh();
     }
 
-    private JPanel buildBrandHeader() {
-        JPanel header = panel(new BorderLayout(20, 0));
-        header.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, DeckersPalette.border()), new EmptyBorder(17, 28, 17, 28)));
-        JPanel brand = row(24);
-        ImageIcon logo = DeckersLogoManager.loadDeckersLogoIcon(OverseasOrders.class);
-        if (logo != null) brand.add(new JLabel(new ImageIcon(DeckersLogoManager.scaleToFit(logo.getImage(), 190, 70))));
-        brand.add(brandDivider());brand.add(label("SmartStock", 30, true));brand.add(brandDivider()); brand.add(label("Deckers " + storeName(), 23, false)); header.add(brand, BorderLayout.WEST);
-        JLabel date = label(ui.helpers.StoreTimeZoneHelper.today().format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH)), 16, false);
-        date.setIcon(SalesTaskVisuals.icon("calendar", DeckersPalette.muted(), 18)); date.setIconTextGap(10); header.add(date, BorderLayout.EAST);
-        return header;
-    }
-    private String storeName() {
-        String store = order == null ? managers.SessionManager.getCurrentLocationName() : s(order, "store_name");
-        if (store == null || store.isBlank()) return "Store";
-        return store.startsWith("Deckers ") ? store.substring(8) : store;
-    }
     private static Font font(int size, boolean bold) { return new Font("Segoe UI", bold ? Font.BOLD : Font.PLAIN, Math.round(size * 1.16f)); }
-    private static JSeparator brandDivider(){JSeparator s=new JSeparator(SwingConstants.VERTICAL);s.setPreferredSize(new Dimension(1,42));s.setForeground(DeckersPalette.border());return s;}
     private static JLabel label(String text, int size, boolean bold) { JLabel l = new JLabel(text); l.setFont(font(size, bold)); l.setForeground(DeckersPalette.text()); return l; }
     private static SalesTaskVisuals.Badge badge(String text,Color accent){SalesTaskVisuals.Badge badge=new SalesTaskVisuals.Badge(text,accent);badge.setFont(font(16,true));return badge;}
     private static JPanel panel(LayoutManager layout) { JPanel p = new JPanel(layout); p.setOpaque(false); return p; }

@@ -224,6 +224,24 @@ public final class CustomOrderMediaService {
     public static void deleteCloud(String key)throws Exception{
         if(ONEDRIVE.configured())ONEDRIVE.deletePrivateFile(key);
         // Remove any legacy Supabase copy left by an earlier server version.
-        HttpRequest request=ServerSupabaseCredentials.applyTo(HttpRequest.newBuilder(cloudUri(key)).timeout(Duration.ofMinutes(2)).DELETE()).build();HttpResponse<String> response=HTTP.send(request,HttpResponse.BodyHandlers.ofString());if(response.statusCode()!=404&&(response.statusCode()<200||response.statusCode()>=300))throw new IOException("Private recovery deletion failed with HTTP "+response.statusCode());
+        HttpRequest request=ServerSupabaseCredentials.applyTo(HttpRequest.newBuilder(cloudUri(key)).timeout(Duration.ofMinutes(2)).DELETE()).build();
+        HttpResponse<String> response=HTTP.send(request,HttpResponse.BodyHandlers.ofString());
+        if(!legacyDeleteComplete(response.statusCode(),response.body()))
+            throw new IOException("Private recovery deletion failed with HTTP "+response.statusCode());
+    }
+
+    static boolean legacyDeleteComplete(int status,String body){
+        if(status==404 || (status>=200 && status<300))return true;
+        // Storage also reports a missing object as HTTP 400 with a nested 404.
+        if(status!=400 || body==null || body.length()>4096)return false;
+        try{
+            var error=com.google.gson.JsonParser.parseString(body).getAsJsonObject();
+            return error.has("code") && error.get("code").isJsonPrimitive()
+                    && "NoSuchKey".equals(error.get("code").getAsString())
+                    && error.has("statusCode") && error.get("statusCode").isJsonPrimitive()
+                    && "404".equals(error.get("statusCode").getAsString());
+        }catch(com.google.gson.JsonParseException | IllegalStateException malformed){
+            return false;
+        }
     }
 }

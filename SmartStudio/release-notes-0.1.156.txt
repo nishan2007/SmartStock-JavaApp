@@ -1,0 +1,5 @@
+SmartStudio 0.1.156
+
+Update SmartStock servers to 1.1.215 first.
+
+Shared templates now support live editing across workstations, with changes from other editors merged into the open document.

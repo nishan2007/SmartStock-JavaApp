@@ -21,7 +21,15 @@ final class CrossStoreProductSyncService {
     interface SourceLoader { CatalogSource load(int locationId) throws SQLException; }
 
     static int applyInbox(Connection c, int localLocationId) throws SQLException {
-        return applyInbox(c, localLocationId, location -> {
+        return applyInbox(c,localLocationId,verifiedSource());
+    }
+
+    static int applyMediaInbox(Connection c, int localLocationId) throws SQLException {
+        return applyInbox(c,localLocationId,verifiedSource(),true);
+    }
+
+    static SourceLoader verifiedSource() {
+        return location -> {
             try {
                 CloudSyncManifest manifest = CloudSyncManifest.fetchStoreSnapshot(location);
                 if (!manifest.hasVerifiedSnapshot()) throw new SQLException("Product source snapshot is incomplete.");
@@ -40,17 +48,21 @@ final class CrossStoreProductSyncService {
                     }
                 };
             } catch (java.io.IOException ex) { throw new SQLException("Product source snapshot is unavailable; sync will retry.", ex); }
-        });
+        };
     }
 
     static int applyInbox(Connection c, int localLocationId, SourceLoader loader) throws SQLException {
+        return applyInbox(c,localLocationId,loader,false);
+    }
+
+    static int applyInbox(Connection c, int localLocationId, SourceLoader loader,boolean mediaOnly) throws SQLException {
         if (!c.getAutoCommit()) throw new SQLException("Product inbox requires its own transactions.");
         List<Event> events = new ArrayList<>();
         try (var s = c.createStatement(); var r = s.executeQuery("""
                 SELECT cloud_sequence,origin_location_id,origin_created_at,payload::text,received_at
                 FROM sync_inbox WHERE event_type IN ('PRODUCT_CREATED','PRODUCT_UPDATED')
-                  AND status IN ('RECEIVED','FAILED') ORDER BY cloud_sequence
-                """)) {
+                  AND status IN ('RECEIVED','FAILED')
+                """ + (mediaOnly ? " AND payload->>'media_product_id' IS NOT NULL" : "") + " ORDER BY cloud_sequence")) {
             while (r.next()) events.add(new Event(r.getLong(1),(Integer)r.getObject(2),
                     r.getTimestamp(3) == null ? null : r.getTimestamp(3).toInstant(),r.getString(4),
                     r.getTimestamp(5) == null ? null : r.getTimestamp(5).toInstant()));
@@ -63,7 +75,8 @@ final class CrossStoreProductSyncService {
                 if (event.origin() == null || event.origin() <= 0 || event.origin() == localLocationId)
                     throw new SQLException("Product notification has an invalid source store.");
                 JsonObject payload = JsonParser.parseString(event.payload()).getAsJsonObject();
-                int id = payload.get("product_id").getAsInt();
+                boolean media = payload.has("media_product_id");
+                int id = payload.get(media ? "media_product_id" : "product_id").getAsInt();
                 if (id <= 0) throw new SQLException("Product notification has an invalid item ID.");
                 if (payload.has("location_id") && payload.get("location_id").getAsInt() != event.origin())
                     throw new SQLException("Product notification source does not match its store.");
@@ -79,7 +92,7 @@ final class CrossStoreProductSyncService {
                         || source.completedAt().isBefore(expectedVersion))
                     throw new SQLException("Product notification is waiting for its completed source snapshot.");
                 // Download before taking product locks or starting the local transaction.
-                ProductPlan plan = plan(source, id);
+                ProductPlan plan = media ? ProductMediaSync.plan(source,id,payload) : plan(source, id);
                 // Old servers sent only the ID. A generation completed before event delivery
                 // may have scanned this product before the edit. Never acknowledge that race.
                 // Quantity-only edits do not change products.updated_at; a later completed
@@ -90,7 +103,8 @@ final class CrossStoreProductSyncService {
                     throw new SQLException("Product edit is waiting for its newer source snapshot.");
                 c.setAutoCommit(false);
                 try (var s = c.createStatement()) { s.execute("SET LOCAL lock_timeout='5s'"); }
-                applyPlan(c, plan, event.origin());
+                if (media) ProductMediaSync.apply(c,plan,payload);
+                else applyPlan(c, plan, event.origin());
                 mark(c,event.sequence(),"APPLIED",null);
                 c.commit(); applied++;
             } catch (Exception ex) {
@@ -119,18 +133,7 @@ final class CrossStoreProductSyncService {
         addReference(source,dependencies,product,"vendors","vendor_id");
         addReference(source,dependencies,product,"product_groups","group_id");
         List<JsonObject> assets = new ArrayList<>();
-        Set<String> urls = new LinkedHashSet<>();
-        urls.add(text(product,"image_url"));
-        JsonElement gallery = product.get("additional_image_urls");
-        if (gallery != null && !gallery.isJsonNull()) {
-            JsonArray images = gallery.isJsonArray() ? gallery.getAsJsonArray() : JsonParser.parseString(gallery.getAsString()).getAsJsonArray();
-            for (JsonElement image : images) urls.add(image.getAsString());
-        }
-        for (String url : urls) if (url != null && url.startsWith("smartstock-asset:")) {
-            JsonObject asset = find(source,"image_assets","asset_id",url.substring("smartstock-asset:".length()));
-            if (!"PRODUCT".equals(text(asset,"category"))) throw new SQLException("Product image has an invalid category.");
-            asset = asset.deepCopy(); asset.addProperty("local_status","MISSING"); assets.add(asset);
-        }
+        collectAssets(source, product, Set.of("PRODUCT"), assets);
         List<JsonObject> barcodes = new ArrayList<>();
         for (JsonObject row : source.rows("product_barcodes"))
             if (Integer.toString(productId).equals(text(row,"product_id"))) barcodes.add(row.deepCopy());
@@ -147,7 +150,23 @@ final class CrossStoreProductSyncService {
         return new ProductPlan(tagged,ordered,assets,barcodes);
     }
 
-    private static JsonObject addReference(CatalogSource source, Map<String,JsonObject> deps,
+    static void collectAssets(CatalogSource source, JsonObject product, Set<String> categories,
+                              List<JsonObject> assets) throws SQLException {
+        Set<String> urls = new LinkedHashSet<>();
+        urls.add(text(product,"image_url"));
+        JsonElement gallery = product.get("additional_image_urls");
+        if (gallery != null && !gallery.isJsonNull()) {
+            JsonArray images = gallery.isJsonArray() ? gallery.getAsJsonArray() : JsonParser.parseString(gallery.getAsString()).getAsJsonArray();
+            for (JsonElement image : images) urls.add(image.getAsString());
+        }
+        for (String url : urls) if (url != null && url.startsWith("smartstock-asset:")) {
+            JsonObject asset = find(source,"image_assets","asset_id",url.substring("smartstock-asset:".length()));
+            if (!categories.contains(Objects.toString(text(asset,"category"),""))) throw new SQLException("Product image has an invalid category.");
+            asset = asset.deepCopy(); asset.addProperty("local_status","MISSING"); assets.add(asset);
+        }
+    }
+
+    static JsonObject addReference(CatalogSource source, Map<String,JsonObject> deps,
             JsonObject row, String table, String key) throws SQLException {
         String id = text(row,key);
         if (id == null) return null;
@@ -155,20 +174,16 @@ final class CrossStoreProductSyncService {
         deps.put(table+":"+id,reference.deepCopy()); return reference;
     }
 
-    private static JsonObject find(CatalogSource source,String table,String key,String id) throws SQLException {
+    static JsonObject find(CatalogSource source,String table,String key,String id) throws SQLException {
         for (JsonObject row : source.rows(table)) if (id.equals(text(row,key))) return row;
         throw new SQLException("Product source is missing its " + table + " record; sync will retry.");
     }
 
-    static boolean applyPlan(Connection c, ProductPlan plan, int sourceLocation) throws SQLException {
-        JsonObject incoming = plan.product().deepCopy();
-        JsonArray tags=incoming.has("_tagSnapshot")?incoming.remove("_tagSnapshot").getAsJsonArray():null;
-        if ("SMARTSTOCK-MISC".equals(text(incoming,"sku"))) return false;
-        // Download is complete before this short, serialized catalog transaction.
-        try (var s=c.createStatement()) { s.execute("SELECT pg_advisory_xact_lock(728493,0)"); }
+    static Map<String,String> resolveReferences(Connection c, List<Map.Entry<String,JsonObject>> dependencies,
+                                                int sourceLocation, boolean updateExisting) throws SQLException {
         Map<String,String> remapped=new HashMap<>();
         Map<String,UUID> categories=new HashMap<>();
-        for (var dependency : plan.dependencies()) {
+        for (var dependency : dependencies) {
             String table = dependency.getKey().substring(0,dependency.getKey().indexOf(':'));
             JsonObject row = dependency.getValue().deepCopy();
             if(CatalogIdentityService.KEYS.containsKey(table)) {
@@ -189,12 +204,16 @@ final class CrossStoreProductSyncService {
             JsonObject local = localRow(c,table,text(row,KEYS.get(table)));
             if (local == null) insertOrUpdate(c,table,row,false);
             else if(CatalogIdentityService.KEYS.containsKey(table)) {
-                if(text(row,"updated_at")!=null && text(local,"updated_at")!=null
+                if(updateExisting && text(row,"updated_at")!=null && text(local,"updated_at")!=null
                         && timestamp(row,"updated_at").isAfter(timestamp(local,"updated_at")))
                     insertOrUpdate(c,table,row,true);
             } else if(!Objects.equals(text(local,"name"),text(row,"name")))
                 throw new SQLException("Product group identity collision; existing catalog was preserved.");
         }
+        return remapped;
+    }
+
+    static void remapReferences(JsonObject incoming, Map<String,String> remapped) throws SQLException {
         for(String table:List.of("categories","item_types","item_brands","vendors")) {
             String key=KEYS.get(table),sourceId=text(incoming,key);
             if(sourceId!=null) {
@@ -203,20 +222,32 @@ final class CrossStoreProductSyncService {
                 incoming.addProperty(key,target);
             }
         }
+    }
+
+    static boolean applyPlan(Connection c, ProductPlan plan, int sourceLocation) throws SQLException {
+        JsonObject incoming = plan.product().deepCopy();
+        JsonArray tags=incoming.has("_tagSnapshot")?incoming.remove("_tagSnapshot").getAsJsonArray():null;
+        if ("SMARTSTOCK-MISC".equals(text(incoming,"sku"))) return false;
+        // Download is complete before this short, serialized catalog transaction.
+        try (var s=c.createStatement()) { s.execute("SELECT pg_advisory_xact_lock(728493,0)"); }
+        remapReferences(incoming,resolveReferences(c,plan.dependencies(),sourceLocation,true));
         incoming=CatalogIdentityService.resolve(c,"products",incoming,sourceLocation,null);
         String id=text(incoming,"product_id");
         // Delayed catalog snapshots may contain the retired row and its old
         // barcode ownership. The permanent alias wins over every stale snapshot.
         if(CatalogIdentityService.canonicalProductId(c,Integer.parseInt(id))!=Integer.parseInt(id))return false;
         JsonObject existing=localRow(c,"products",id);
-        for (JsonObject asset : plan.assets()) {
-            if (ProductImageIdentity.existing(c,asset) == null) insertOrUpdate(c,"image_assets",asset,false);
-        }
+        for (JsonObject asset : plan.assets()) ensureAsset(c,asset);
         incoming=ProductImageIdentity.photos(c,incoming);
         if(existing!=null) {
             if("SMARTSTOCK-MISC".equals(text(existing,"sku")))throw new SQLException("Product identity belongs to this store's system item.");
             if(timestamp(existing,"updated_at").isAfter(timestamp(incoming,"updated_at")))return false;
+            // A price, description or photo edit is never an archive or restore.
+            for (String field : List.of("is_active","archived_at","archive_reason"))
+                incoming.remove(field);
         }
+        // User IDs are local to the originating store.
+        incoming.remove("archived_by_user_id");
         insertOrUpdate(c,"products",incoming,true);
         if(tags!=null) {
             StorefrontService.execute(c,"DELETE FROM product_tags WHERE product_id=?",Integer.parseInt(id));
@@ -281,6 +312,10 @@ final class CrossStoreProductSyncService {
         try (var p = c.prepareStatement("SELECT to_jsonb(t)::text FROM " + table + " t WHERE " + key + "::text=? FOR UPDATE")) {
             p.setString(1,id); try (var r=p.executeQuery()) { return r.next() ? JsonParser.parseString(r.getString(1)).getAsJsonObject() : null; }
         }
+    }
+
+    static void ensureAsset(Connection c,JsonObject asset) throws SQLException {
+        if (ProductImageIdentity.existing(c,asset) == null) insertOrUpdate(c,"image_assets",asset,false);
     }
 
     private static void insertOrUpdate(Connection c,String table,JsonObject row,boolean update) throws SQLException {

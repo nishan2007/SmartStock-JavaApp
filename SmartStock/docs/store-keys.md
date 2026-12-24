@@ -11,6 +11,8 @@ Store Keys tracks physical key custody. Each store’s PostgreSQL database is th
 5. Select a key marked **With you**, or scan its tag, and choose **Confirm return** when you physically return the key. An employee can return their own keys.
 6. Authorized managers can choose **Record for employee**, select the employee, and record checkout or return. **More > Recover key** is a separate forced return requiring a reason and confirmation that management physically recovered the key. It does not require employee participation.
 
+Double-click a key's name or status to see its store, current custody, checkout time, NFC pairing and history. The status includes the holder's name when your role can see it. Self-service history shows your own transactions. **More > History** searches across keys. Single-key history requires an updated server at the store that owns the key.
+
 Pairing replacement immediately invalidates the old card. A key must be returned before re-pairing or retirement. Reduce the count by selecting the specific returned keys and choosing **Retire key**; history remains intact and later additions receive new numbers.
 
 If a save is unconfirmed, use **Retry last save** to resubmit the same request ID, or **Refresh** to inspect server state before another action. No offline transactions are queued. A card written before a failed pairing save can be presented again; its existing key identifier is reused.

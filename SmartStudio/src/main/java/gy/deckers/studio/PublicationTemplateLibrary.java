@@ -29,7 +29,6 @@ final class PublicationTemplateLibrary {
     }
     static String name(Path file){return file.getFileName().toString().replaceFirst("(?i)(\\.pub)?\\.sspub$","");}
     static String missingFonts(Publication p){
-        Set<String> installed=new HashSet<>(Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames()));
         Set<String> missing=new TreeSet<>();
         for(var page:p.pages)for(var e:page.objects)if(e.type.equals("TEXT")&&!e.font.isBlank()&&!PublicationFonts.available(e.font))missing.add(e.font);
         return String.join(", ",missing);
@@ -80,16 +79,43 @@ final class PublicationTemplateLibrary {
         if(banners)choices.set(1,new BadgeTemplatePicker.Choice("New banner",BadgeTemplatePicker.Kind.BLANK,null));
         SheetPreview preview=new SheetPreview();preview.setPreferredSize(new Dimension(460,360));JLabel detail=new JLabel(" ");
         JComboBox<Integer> pages=new JComboBox<>();JPanel right=new JPanel(new BorderLayout(4,4));right.add(preview);JPanel bottom=new JPanel(new BorderLayout());bottom.add(detail);bottom.add(pages,BorderLayout.EAST);right.add(bottom,BorderLayout.SOUTH);
-        int[] generation={0};Publication[] loaded={null};JLabel libraryState=new JLabel(shared==null?"Local templates":shared.status);right.add(libraryState,BorderLayout.NORTH);
-        pages.addActionListener(e->{if(loaded[0]!=null&&pages.getSelectedIndex()>=0)preview.setImage(preview(loaded[0],pages.getSelectedIndex()));});
+        JLabel libraryState=new JLabel(shared==null?"Local templates":shared.status);right.add(libraryState,BorderLayout.NORTH);
+        record Rendered(BufferedImage image,String description,int count){}
+        var previews=new TemplatePreviews<Rendered>();
+        class Selection {
+            Path file;
+            boolean updating;
+            void show(int page){
+                if(updating||page<0||file==null)return;
+                Path selected=file;
+                detail.setText("Loading preview…");
+                preview.setImage(null);
+                previews.request(selected,page,()->{
+                    var p=PublicationLargeFiles.previewPage(selected,page,PublicationLargeFiles.cache());
+                    long text=p.pages.stream().flatMap(pg->pg.objects.stream()).filter(o->o.type.equals("TEXT")).count();
+                    String missing=missingFonts(p);
+                    String description=String.format(Locale.ROOT,"<html>%.2f × %.2f mm · %d pages · %d text fields%s</html>",
+                            p.width,p.height,p.pages.size(),text,(text==0?"<br>Picture artwork; its lettering is not separately editable.":"")
+                            +(missing.isBlank()?"":"<br>Missing source fonts: "+missing+". Appearance differs."));
+                    return new Rendered(preview(p,page),description,p.pages.size());
+                },result->{
+                    preview.setImage(result.image());detail.setText(result.description());
+                    if(pages.getItemCount()!=result.count()){
+                        updating=true;
+                        try{
+                            pages.setModel(new DefaultComboBoxModel<>(java.util.stream.IntStream.rangeClosed(1,result.count()).boxed().toArray(Integer[]::new)));
+                            pages.setSelectedIndex(page);
+                        }finally{updating=false;}
+                    }
+                },()->detail.setText("Cannot open this template."));
+            }
+        }
+        var selection=new Selection();
+        pages.addActionListener(e->selection.show(pages.getSelectedIndex()));
         BadgeTemplatePicker picker=new BadgeTemplatePicker(choices,right,choice->{
-            int request=++generation[0];loaded[0]=null;pages.removeAllItems();preview.setImage(null);
+            previews.cancel();selection.file=null;pages.removeAllItems();preview.setImage(null);
             if(choice==null||choice.file()==null){detail.setText(choice==null?"No selection":choice.label());return;}
-            detail.setText("Loading preview…");
-            new SwingWorker<Publication,Void>(){
-                protected Publication doInBackground()throws Exception{if(banners)return PublicationLargeFiles.read(choice.file(),PublicationLargeFiles.cache());if(Files.size(choice.file())>PublicationFiles.MAX_BYTES)throw new java.io.IOException("Template exceeds 48 MiB.");return PublicationFiles.read(Files.readAllBytes(choice.file()));}
-                protected void done(){if(request!=generation[0])return;try{Publication p=get();loaded[0]=p;long text=p.pages.stream().flatMap(pg->pg.objects.stream()).filter(o->o.type.equals("TEXT")).count();detail.setText(String.format(Locale.ROOT,"<html>%.2f × %.2f mm · %d pages · %d text fields%s</html>",p.width,p.height,p.pages.size(),text,(text==0?"<br>Picture artwork; its lettering is not separately editable.":"")+(missingFonts(p).isBlank()?"":"<br>Missing source fonts: "+missingFonts(p)+". Appearance differs.")));for(int i=0;i<p.pages.size();i++)pages.addItem(i+1);}catch(Exception ex){detail.setText("Cannot open this template.");}}
-            }.execute();
+            selection.file=choice.file();selection.show(0);
         });
         JDialog dialog=new JDialog(SwingUtilities.getWindowAncestor(owner),invitations?"Invitation templates":billBooks?"Bill book templates":banners?"Banner templates":labels?"Label templates":"Business-card templates",Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);dialog.add(picker);JPanel actions=new JPanel(new FlowLayout(FlowLayout.RIGHT));JButton open=new JButton("Open selected"),cancel=new JButton("Cancel");ui.design.DeckersSwing.styleUtilityButton(open,ui.design.DeckersPalette.PURPLE);ui.design.DeckersSwing.styleUtilityButton(cancel,ui.design.DeckersPalette.PURPLE);actions.add(cancel);actions.add(open);dialog.add(actions,BorderLayout.SOUTH);
@@ -112,6 +138,6 @@ final class PublicationTemplateLibrary {
         });actions.add(create,0);
         picker.addPropertyChangeListener("selectionAvailable",e->open.setEnabled(picker.selection()!=null));dialog.getRootPane().setDefaultButton(open);dialog.setSize(900,580);dialog.setMinimumSize(new Dimension(700,440));dialog.setLocationRelativeTo(owner);picker.focusSearch();
         String[] previous={choices.toString()};javax.swing.Timer updates=new javax.swing.Timer(2000,e->{if(shared==null)return;libraryState.setText(shared.status+(shared.migrationProgress.isBlank()?"":" • "+shared.migrationProgress));try{var latest=billBooks?billBookChoices(shared):choices(labels,shared);String signature=latest.toString();if(!signature.equals(previous[0])){previous[0]=signature;picker.replaceChoices(latest);}}catch(Exception ignored){}});
-        if(shared!=null)updates.start();try{dialog.setVisible(true);}finally{updates.stop();}generation[0]++;return result[0];
+        if(shared!=null)updates.start();try{dialog.setVisible(true);}finally{updates.stop();previews.cancel();}return result[0];
     }
 }

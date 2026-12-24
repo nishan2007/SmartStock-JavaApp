@@ -48,6 +48,18 @@ class CustomOrderItemSearchIntegrationTest {
                 s.execute("INSERT INTO custom_order_item_variant_barcodes VALUES (12,'ALT123456'),(11,'036000291452')");
                 assertEquals(12L,ServerCustomOrderDataService.lookupCustomItem(c,"alt-123 456").customVariantId());
                 assertEquals(11L,ServerCustomOrderDataService.lookupCustomItem(c,"03600029145").customVariantId());
+                s.execute("INSERT INTO item_brands VALUES (1,'Gildan'),(2,'Russell')");
+                s.execute("UPDATE custom_order_items SET is_shirt=true, shirt_designer_config=jsonb_build_object('shirtType','COLLARED'), color='Red', brand_id=1 WHERE custom_item_id=1");
+                s.execute("UPDATE custom_order_item_variants SET brand_id=2 WHERE custom_variant_id=12");
+                for (String term : java.util.List.of("re", "red", "gil red", "red coll", "red shirt", "red shirts")) {
+                    var hits=ServerCustomOrderDataService.searchCustomItems(c,term);
+                    assertEquals(1,hits.size(),term);
+                    assertEquals(11L,hits.get(0).customVariantId());
+                    assertTrue(hits.get(0).label().contains("Gildan"));
+                }
+                assertTrue(ServerCustomOrderDataService.searchCustomItems(c,"blue gildan").isEmpty());
+                assertTrue(ServerCustomOrderDataService.searchCustomItems(c,"blue russ").get(0).label().contains("Russell"));
+                assertTrue(ServerCustomOrderDataService.searchCustomItems(c,".*").isEmpty());
                 assertTrue(ServerCustomOrderDataService.searchCustomItems(c,"HIDDEN").isEmpty());
                 assertTrue(ServerCustomOrderDataService.searchCustomItems(c,"no such item").isEmpty());
                 assertTrue(ServerCustomOrderDataService.searchCustomItems(c," ").isEmpty());

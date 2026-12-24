@@ -1,0 +1,4 @@
+SmartStudio 0.1.149
+
+- Linked Riso sub-pages now show the selected design before the remaining thumbnails finish loading. A failed thumbnail no longer leaves the design blank.
+- Later pages skip unrelated artwork. Page thumbnails and colour separations follow your latest selection when you scroll or switch sheets quickly.

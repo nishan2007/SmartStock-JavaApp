@@ -50,14 +50,23 @@ public final class SalesTasks extends JFrame {
         ui.helpers.WindowHelper.configurePosWindow(this);
     }
     private JPanel buildBrandHeader(){
-        JPanel header=createBrandHeader("SmartStock",null,java.util.Objects.toString(managers.SessionManager.getCurrentLocationName(),"—"),java.util.Objects.toString(managers.SessionManager.getCurrentUserDisplayName(),"—"),java.time.LocalDate.now(ui.helpers.StoreTimeZoneHelper.getStoreZone()));
-        UiTaskRunner.submit(this,"task-branding",()->{var settings=managers.CompanyCustomizationManager.loadReceiptSettings();var image=managers.CompanyCustomizationManager.loadCompanyLogo(settings);return new TaskBranding(settings.companyName(),image==null?null:new ImageIcon(ui.design.DeckersLogoManager.scaleToFit(image,190,64)));},branding->{JLabel company=(JLabel)header.getClientProperty("company");JLabel logo=(JLabel)header.getClientProperty("logo");company.setText(branding.name());logo.setIcon(branding.logo());logo.setVisible(branding.logo()!=null);},e->{((JLabel)header.getClientProperty("logo")).setVisible(false);});
+        return buildBrandHeader(this, "Sales Tasks");
+    }
+
+    static JPanel buildBrandHeader(JFrame owner, String screenTitle) {
+        JPanel header=createBrandHeader("SmartStock",null,java.util.Objects.toString(managers.SessionManager.getCurrentLocationName(),"—"),java.util.Objects.toString(managers.SessionManager.getCurrentUserDisplayName(),"—"),java.time.LocalDate.now(ui.helpers.StoreTimeZoneHelper.getStoreZone()), screenTitle);
+        UiTaskRunner.submit(owner,"task-branding",()->{var settings=managers.CompanyCustomizationManager.loadReceiptSettings();var image=managers.CompanyCustomizationManager.loadCompanyLogo(settings);return new TaskBranding(settings.companyName(),image==null?null:new ImageIcon(ui.design.DeckersLogoManager.scaleToFit(image,190,64)));},branding->{JLabel company=(JLabel)header.getClientProperty("company");JLabel logo=(JLabel)header.getClientProperty("logo");company.setText(branding.name());logo.setIcon(branding.logo());logo.setVisible(branding.logo()!=null);},e->{((JLabel)header.getClientProperty("logo")).setVisible(false);});
         return header;
     }
     static JPanel createBrandHeader(String name,Icon icon,String store,String staff,java.time.LocalDate date){
+        return createBrandHeader(name, icon, store, staff, date, "Sales Tasks");
+    }
+
+    private static JPanel createBrandHeader(String name, Icon icon, String store, String staff,
+                                             java.time.LocalDate date, String screenTitle) {
         JPanel header=new JPanel(new BorderLayout(28,8));header.setBackground(DeckersPalette.background());header.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,0,1,0,DeckersPalette.border()),BorderFactory.createEmptyBorder(8,28,8,24)));header.setPreferredSize(new Dimension(1000,82));
         JLabel logo=new JLabel(icon);logo.setPreferredSize(new Dimension(190,64));logo.setVisible(icon!=null);JLabel company=new JLabel(name);company.setFont(SalesTaskVisuals.font(Font.BOLD,27));company.setForeground(DeckersPalette.text());
-        JPanel titles=new JPanel(new GridLayout(2,1,0,2));titles.setOpaque(false);titles.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,1,0,0,DeckersPalette.border()),BorderFactory.createEmptyBorder(0,28,0,0)));titles.add(company);JLabel subtitle=new JLabel("Sales Tasks");subtitle.setFont(SalesTaskVisuals.font(Font.PLAIN,17));titles.add(subtitle);JPanel brand=new JPanel(new BorderLayout(24,0));brand.setOpaque(false);brand.add(logo,BorderLayout.WEST);brand.add(titles,BorderLayout.CENTER);header.add(brand,BorderLayout.CENTER);
+        JPanel titles=new JPanel(new GridLayout(2,1,0,2));titles.setOpaque(false);titles.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,1,0,0,DeckersPalette.border()),BorderFactory.createEmptyBorder(0,28,0,0)));titles.add(company);JLabel subtitle=new JLabel(screenTitle);subtitle.setFont(SalesTaskVisuals.font(Font.PLAIN,17));titles.add(subtitle);JPanel brand=new JPanel(new BorderLayout(24,0));brand.setOpaque(false);brand.add(logo,BorderLayout.WEST);brand.add(titles,BorderLayout.CENTER);header.add(brand,BorderLayout.CENTER);
         JPanel meta=new JPanel(new GridLayout(1,3,24,0));meta.setOpaque(false);meta.add(brandMeta("Store",store,"pin"));meta.add(brandMeta("Staff",staff,"person"));meta.add(brandMeta(date.format(DateTimeFormatter.ofPattern("EEEE")),date.format(DateTimeFormatter.ofPattern("d MMM yyyy")),"calendar"));header.add(meta,BorderLayout.EAST);header.putClientProperty("company",company);header.putClientProperty("logo",logo);return header;
     }
     private static JPanel brandMeta(String title,String value,String symbol){JPanel panel=new JPanel(new BorderLayout(12,0));panel.setOpaque(false);panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,1,0,0,DeckersPalette.border()),BorderFactory.createEmptyBorder(3,20,3,0)));panel.add(new JLabel(SalesTaskVisuals.icon(symbol,DeckersPalette.muted(),22)),BorderLayout.WEST);JLabel text=new JLabel("<html>"+escape(title)+"<br><b>"+escape(value)+"</b></html>");text.setFont(SalesTaskVisuals.font(Font.PLAIN,15));text.setForeground(DeckersPalette.text());panel.add(text);return panel;}

@@ -16,6 +16,25 @@ import models.CashDrawerContext;
 /** Server-owned custom-order lookup, detail, payment, return, production, and delivery workflows. */
 public final class LanCustomOrderWorkflowService {
     private LanCustomOrderWorkflowService(){}
+    // Read-only projection for older orders whose header still says READY or COMPLETED.
+    // A credit limit alone is insufficient. The balance must already be on the account.
+    static final String ORDERS_WITH_DELIVERY_STATUS = """
+            (SELECT o.*,
+                CASE WHEN o.status IN ('DELIVERED','CANCELLED') THEN o.status
+                     WHEN o.pricing_state='FINAL'
+                      AND (o.balance_due<=0 OR (o.customer_id IS NOT NULL AND o.payment_method='ACCOUNT'))
+                      AND EXISTS (SELECT 1 FROM custom_order_lines l
+                          WHERE l.custom_order_id=o.custom_order_id AND l.delivery_status='DELIVERED')
+                      AND NOT EXISTS (SELECT 1 FROM custom_order_lines l
+                          WHERE l.custom_order_id=o.custom_order_id
+                            AND l.delivery_status IS DISTINCT FROM 'DELIVERED'
+                            AND l.return_status IS DISTINCT FROM 'FULL')
+                     THEN 'DELIVERED' ELSE o.status END AS display_status,
+                COALESCE(o.delivered_at, (SELECT max(l.delivered_at) FROM custom_order_lines l
+                    WHERE l.custom_order_id=o.custom_order_id AND l.delivery_status='DELIVERED')) AS display_delivered_at
+             FROM custom_orders o)
+            """;
+
     static java.time.LocalDate parseDueDate(String value)throws SQLException {
         try { return java.time.LocalDate.parse(value); }
         catch (java.time.format.DateTimeParseException | NullPointerException invalid) {
@@ -61,15 +80,15 @@ public final class LanCustomOrderWorkflowService {
     }
     private static List<OrderRow>orders(Connection c,int locationId,Integer assignedUser,String search,int limit,boolean currentOnly,boolean chronological)throws SQLException{
         String q=search==null?"":search.trim(),p="%"+q+"%";List<OrderRow>out=new ArrayList<>();String sql="""
-                SELECT custom_order_id,order_number,status,customer_name,COALESCE(customer_phone,''),due_date,total_amount,amount_paid,balance_due,
+                SELECT custom_order_id,order_number,display_status,customer_name,COALESCE(customer_phone,''),due_date,total_amount,amount_paid,balance_due,
                        CASE WHEN invoice_billed THEN 'INVOICE' ELSE COALESCE(payment_method,'') END,COALESCE(payment_reference,''),CASE WHEN invoice_billed THEN 'BILLED ON INVOICE' ELSE COALESCE(payment_status,'') END,COALESCE(assigned_to_name,''),COALESCE(taken_by_name,''),created_at,pricing_state,
                        (SELECT string_agg(DISTINCT COALESCE(l.production_status,'NOT_STARTED'),',') FROM custom_order_lines l WHERE l.custom_order_id=custom_orders.custom_order_id AND COALESCE(l.return_status,'NONE')<>'FULL') AS production_states,
                        (SELECT string_agg(DISTINCT COALESCE(l.delivery_status,'PENDING'),',') FROM custom_order_lines l WHERE l.custom_order_id=custom_orders.custom_order_id AND COALESCE(l.return_status,'NONE')<>'FULL') AS delivery_states,assigned_to_user_id
-                FROM custom_orders WHERE location_id=? AND order_type='CUSTOM' AND (? IS NULL OR assigned_to_user_id=?)
+                FROM %s custom_orders WHERE location_id=? AND order_type='CUSTOM' AND (? IS NULL OR assigned_to_user_id=?)
                   %s
                   AND (?='' OR order_number ILIKE ? OR customer_name ILIKE ? OR COALESCE(customer_phone,'') ILIKE ?)
-                ORDER BY CASE WHEN ? IS NULL THEN 0 ELSE CASE status WHEN 'ASSIGNED' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'READY' THEN 3 WHEN 'COMPLETED' THEN 4 WHEN 'DELIVERED' THEN 5 WHEN 'CANCELLED' THEN 6 ELSE 7 END END,%s LIMIT ?
-                """.formatted(currentOnly ? "AND status<>'CANCELLED' AND (status<>'DELIVERED' OR (COALESCE(balance_due,0)>0 AND COALESCE(payment_method,'')<>'ACCOUNT') OR COALESCE(balance_due,0)<0 OR pricing_state='PENDING')" : "", chronological ? "created_at DESC,custom_order_id DESC" : "due_date NULLS LAST,created_at DESC");try(PreparedStatement ps=c.prepareStatement(sql)){ps.setInt(1,locationId);if(assignedUser==null){ps.setNull(2,java.sql.Types.INTEGER);ps.setNull(3,java.sql.Types.INTEGER);ps.setNull(8,java.sql.Types.INTEGER);}else{ps.setInt(2,assignedUser);ps.setInt(3,assignedUser);ps.setInt(8,assignedUser);}ps.setString(4,q);ps.setString(5,p);ps.setString(6,p);ps.setString(7,p);ps.setInt(9,chronological ? Integer.MAX_VALUE : Math.max(1,Math.min(limit,500)));try(ResultSet rs=ps.executeQuery()){while(rs.next()){Date due=rs.getDate(6);Timestamp at=rs.getTimestamp(15);out.add(new OrderRow(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),due==null?null:due.toLocalDate(),money(rs.getBigDecimal(7)),money(rs.getBigDecimal(8)),money(rs.getBigDecimal(9)),rs.getString(10),rs.getString(11),rs.getString(12),rs.getString(13),rs.getString(14),at==null?0:at.getTime(),rs.getString(16),rs.getString(17),rs.getString(18),(Integer)rs.getObject(19)));}}}return out;
+                ORDER BY CASE WHEN ? IS NULL THEN 0 ELSE CASE display_status WHEN 'ASSIGNED' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'READY' THEN 3 WHEN 'COMPLETED' THEN 4 WHEN 'DELIVERED' THEN 5 WHEN 'CANCELLED' THEN 6 ELSE 7 END END,%s LIMIT ?
+                """.formatted(ORDERS_WITH_DELIVERY_STATUS, currentOnly ? "AND status<>'CANCELLED' AND (display_status<>'DELIVERED' OR (COALESCE(balance_due,0)>0 AND COALESCE(payment_method,'')<>'ACCOUNT') OR COALESCE(balance_due,0)<0 OR pricing_state='PENDING')" : "", chronological ? "created_at DESC,custom_order_id DESC" : "due_date NULLS LAST,created_at DESC");try(PreparedStatement ps=c.prepareStatement(sql)){ps.setInt(1,locationId);if(assignedUser==null){ps.setNull(2,java.sql.Types.INTEGER);ps.setNull(3,java.sql.Types.INTEGER);ps.setNull(8,java.sql.Types.INTEGER);}else{ps.setInt(2,assignedUser);ps.setInt(3,assignedUser);ps.setInt(8,assignedUser);}ps.setString(4,q);ps.setString(5,p);ps.setString(6,p);ps.setString(7,p);ps.setInt(9,chronological ? Integer.MAX_VALUE : Math.max(1,Math.min(limit,500)));try(ResultSet rs=ps.executeQuery()){while(rs.next()){Date due=rs.getDate(6);Timestamp at=rs.getTimestamp(15);out.add(new OrderRow(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),due==null?null:due.toLocalDate(),money(rs.getBigDecimal(7)),money(rs.getBigDecimal(8)),money(rs.getBigDecimal(9)),rs.getString(10),rs.getString(11),rs.getString(12),rs.getString(13),rs.getString(14),at==null?0:at.getTime(),rs.getString(16),rs.getString(17),rs.getString(18),(Integer)rs.getObject(19)));}}}return out;
     }
     public static List<ReturnLine>returnLines(Connection c,long orderId,int locationId)throws SQLException{List<ReturnLine>out=new ArrayList<>();try(PreparedStatement ps=c.prepareStatement("""
             SELECT l.custom_order_line_id,l.item_name,CONCAT_WS(' / ',NULLIF(l.variant_name,''),CASE WHEN NULLIF(l.item_size,'') IS NULL THEN NULL ELSE 'Size: '||l.item_size END,CASE WHEN NULLIF(l.item_color,'') IS NULL THEN NULL ELSE 'Color: '||l.item_color END),COALESCE(l.line_total,l.unit_price,0),COALESCE(l.returned_amount,0),GREATEST(COALESCE(l.line_total,l.unit_price,0)-COALESCE(l.returned_amount,0),0)
@@ -82,9 +101,9 @@ public final class LanCustomOrderWorkflowService {
             SELECT l.custom_order_line_id,l.item_name,CONCAT_WS(' / ',NULLIF(l.variant_name,''),CASE WHEN NULLIF(l.item_size,'') IS NULL THEN NULL ELSE 'Size: '||l.item_size END,CASE WHEN NULLIF(l.item_color,'') IS NULL THEN NULL ELSE 'Color: '||l.item_color END),COALESCE(l.production_status,'NOT_STARTED'),COALESCE(l.delivery_status,'PENDING') FROM custom_order_lines l JOIN custom_orders o ON o.custom_order_id=l.custom_order_id WHERE l.custom_order_id=? AND o.location_id=? AND COALESCE(l.return_status,'NONE')<>'FULL' ORDER BY l.sort_order,l.custom_order_line_id
             """)){ps.setLong(1,orderId);ps.setInt(2,locationId);try(ResultSet rs=ps.executeQuery()){while(rs.next())out.add(new ProductionLine(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5)));}}return out;}
     public static String details(Connection c,long orderId,int locationId)throws SQLException{StringBuilder b=new StringBuilder();try(PreparedStatement ps=c.prepareStatement("""
-            SELECT o.order_number,o.customer_name,COALESCE(o.customer_phone,''),o.status,o.due_date,COALESCE(o.assigned_to_name,'Unassigned'),COALESCE(o.payment_method,''),COALESCE(o.payment_status,''),COALESCE(o.payment_reference,''),o.total_amount,o.amount_paid,o.balance_due,COALESCE(o.order_notes,''),l.item_name,CONCAT_WS(' / ',NULLIF(l.variant_name,''),CASE WHEN NULLIF(l.item_size,'') IS NULL THEN NULL ELSE 'Size: '||l.item_size END,CASE WHEN NULLIF(l.item_color,'') IS NULL THEN NULL ELSE 'Color: '||l.item_color END),l.line_total,COALESCE(l.production_status,'NOT_STARTED'),COALESCE(l.delivery_status,'PENDING'),COALESCE(l.return_status,'NONE'),COALESCE(l.returned_amount,0),CONCAT_WS(E'\\n',NULLIF(l.customization_details,''),(SELECT string_agg(CONCAT_WS(' | ',a.print_material_name,NULLIF(a.print_size_name,''),NULLIF(a.print_description,''),CASE WHEN o.pricing_state='PENDING' THEN 'Price pending' ELSE 'Price: $'||a.print_charge::text END),E'\\n' ORDER BY a.sort_order,a.custom_order_line_print_addon_id) FROM custom_order_line_print_addons a WHERE a.custom_order_line_id=l.custom_order_line_id)),COALESCE(l.order_instructions,''),o.pricing_state
-            FROM custom_orders o LEFT JOIN custom_order_lines l ON l.custom_order_id=o.custom_order_id WHERE o.custom_order_id=? AND o.location_id=? ORDER BY l.sort_order,l.custom_order_line_id
-            """)){ps.setLong(1,orderId);ps.setInt(2,locationId);try(ResultSet rs=ps.executeQuery()){boolean header=false;int n=1;while(rs.next()){if(!header){b.append(rs.getString(1)).append('\n').append(rs.getString(2)).append(" - ").append(rs.getString(3)).append('\n').append("Status: ").append(rs.getString(4)).append("\nDue: ").append(rs.getDate(5)==null?"":rs.getDate(5)).append("\nAssigned: ").append(rs.getString(6)).append("\nPayment: ").append(rs.getString(7)).append(rs.getString(8).isBlank()?"":" / "+rs.getString(8)).append(rs.getString(9).isBlank()?"":"\nPayment Reference: "+rs.getString(9)).append("\nTotal: ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(10)))).append("\nPaid: ").append(fmt(rs.getBigDecimal(11))).append("\nBalance Due: ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(12))));if(!rs.getString(13).isBlank())b.append("\nNotes: ").append(rs.getString(13));b.append("\n\nItems\n");header=true;}if(rs.getString(14)!=null){b.append(n++).append(". ").append(rs.getString(14));if(!rs.getString(15).isBlank())b.append(" / ").append(rs.getString(15));b.append(" - ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(16)))).append(" [Production: ").append(rs.getString(17)).append("] [Delivery: ").append(rs.getString(18)).append("]");if(!"NONE".equals(rs.getString(19)))b.append(" [Return: ").append(rs.getString(19)).append(" ").append(fmt(rs.getBigDecimal(20))).append("]");b.append('\n');if(!rs.getString(21).isBlank())b.append(rs.getString(21)).append('\n');if(!rs.getString(22).isBlank())b.append("Notes: ").append(rs.getString(22)).append('\n');}}}}
+            SELECT o.order_number,o.customer_name,COALESCE(o.customer_phone,''),o.display_status,o.due_date,COALESCE(o.assigned_to_name,'Unassigned'),COALESCE(o.payment_method,''),COALESCE(o.payment_status,''),COALESCE(o.payment_reference,''),o.total_amount,o.amount_paid,o.balance_due,COALESCE(o.order_notes,''),l.item_name,CONCAT_WS(' / ',NULLIF(l.variant_name,''),CASE WHEN NULLIF(l.item_size,'') IS NULL THEN NULL ELSE 'Size: '||l.item_size END,CASE WHEN NULLIF(l.item_color,'') IS NULL THEN NULL ELSE 'Color: '||l.item_color END),l.line_total,COALESCE(l.production_status,'NOT_STARTED'),COALESCE(l.delivery_status,'PENDING'),COALESCE(l.return_status,'NONE'),COALESCE(l.returned_amount,0),CONCAT_WS(E'\\n',NULLIF(l.customization_details,''),(SELECT string_agg(CONCAT_WS(' | ',a.print_material_name,NULLIF(a.print_size_name,''),NULLIF(a.print_description,''),CASE WHEN o.pricing_state='PENDING' THEN 'Price pending' ELSE 'Price: $'||a.print_charge::text END),E'\\n' ORDER BY a.sort_order,a.custom_order_line_print_addon_id) FROM custom_order_line_print_addons a WHERE a.custom_order_line_id=l.custom_order_line_id)),COALESCE(l.order_instructions,''),o.pricing_state
+            FROM %s o LEFT JOIN custom_order_lines l ON l.custom_order_id=o.custom_order_id WHERE o.custom_order_id=? AND o.location_id=? ORDER BY l.sort_order,l.custom_order_line_id
+            """.formatted(ORDERS_WITH_DELIVERY_STATUS))){ps.setLong(1,orderId);ps.setInt(2,locationId);try(ResultSet rs=ps.executeQuery()){boolean header=false;int n=1;while(rs.next()){if(!header){b.append(rs.getString(1)).append('\n').append(rs.getString(2)).append(" - ").append(rs.getString(3)).append('\n').append("Status: ").append(rs.getString(4)).append("\nDue: ").append(rs.getDate(5)==null?"":rs.getDate(5)).append("\nAssigned: ").append(rs.getString(6)).append("\nPayment: ").append(rs.getString(7)).append(rs.getString(8).isBlank()?"":" / "+rs.getString(8)).append(rs.getString(9).isBlank()?"":"\nPayment Reference: "+rs.getString(9)).append("\nTotal: ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(10)))).append("\nPaid: ").append(fmt(rs.getBigDecimal(11))).append("\nBalance Due: ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(12))));if(!rs.getString(13).isBlank())b.append("\nNotes: ").append(rs.getString(13));b.append("\n\nItems\n");header=true;}if(rs.getString(14)!=null){b.append(n++).append(". ").append(rs.getString(14));if(!rs.getString(15).isBlank())b.append(" / ").append(rs.getString(15));b.append(" - ").append(("PENDING".equals(rs.getString(23))?"Price pending":fmt(rs.getBigDecimal(16)))).append(" [Production: ").append(rs.getString(17)).append("] [Delivery: ").append(rs.getString(18)).append("]");if(!"NONE".equals(rs.getString(19)))b.append(" [Return: ").append(rs.getString(19)).append(" ").append(fmt(rs.getBigDecimal(20))).append("]");b.append('\n');if(!rs.getString(21).isBlank())b.append(rs.getString(21)).append('\n');if(!rs.getString(22).isBlank())b.append("Notes: ").append(rs.getString(22)).append('\n');}}}}
         appendHistory(c,b,"Payments","SELECT p.created_at,COALESCE(p.payment_action,'PAYMENT'),p.payment_amount,CONCAT_WS(' / ',p.payment_method,l.name),COALESCE(p.payment_reference,''),COALESCE(p.taken_by_name,''),COALESCE(p.void_reason,'') FROM custom_order_payments p LEFT JOIN locations l ON l.location_id=p.payment_store_id WHERE p.custom_order_id=? ORDER BY p.created_at",orderId);
         appendHistory(c,b,"Line Returns","SELECT created_at,return_type,refund_amount,COALESCE(restock_action,''),COALESCE(item_name,''),COALESCE(created_by_name,''),COALESCE(reason,'') FROM custom_order_line_returns WHERE custom_order_id=? ORDER BY created_at",orderId);
         appendHistory(c,b,"Line Deliveries","SELECT d.delivered_at,'DELIVERED',0,CONCAT_WS(' / ',l.name,NULLIF(d.device_name,'')),COALESCE(d.item_name,''),COALESCE(d.delivered_by_name,''),COALESCE(d.delivery_notes,'') FROM custom_order_line_deliveries d LEFT JOIN locations l ON l.location_id=d.delivery_store_id WHERE d.custom_order_id=? ORDER BY d.delivered_at",orderId);
@@ -187,9 +206,56 @@ public final class LanCustomOrderWorkflowService {
         }
         reconcileSettledDelivery(c,orderId,locationId,actorId,actorName,deviceId,deviceName);
     }
+    static void requireDiscountAdmin(Connection c,int actor)throws SQLException {
+        try (var p=c.prepareStatement("""
+                SELECT 1 FROM users u JOIN roles r ON r.role_id=u.role_id
+                WHERE u.user_id=? AND u.is_active AND upper(r.role_name)='ADMIN'
+                """)) {
+            p.setInt(1,actor);
+            try (var rows=p.executeQuery()) {
+                if (!rows.next()) throw new SQLException("Only an administrator can discount the remaining balance.","42501");
+            }
+        }
+    }
+
+    static void discountBalance(Connection c,long id,int location,BigDecimal expectedBalance,BigDecimal expectedTotal,
+            String reason,int actor,String name,String device,String deviceName)throws SQLException {
+        requireDiscountAdmin(c,actor);
+        if (c.getAutoCommit()) throw new SQLException("A balance discount requires a transaction.");
+        if (blank(reason) || reason.trim().length()>500)
+            throw new SQLException("Balance discount requires a reason of up to 500 characters.","22023");
+        OrderFinancial order=lockFinancial(c,id,location);
+        if (CustomOrderPricingService.pending(c,id,location) || CustomOrderStoreExpense.METHOD.equals(order.method()))
+            throw new SQLException("Balance discount requires a finalized customer order.","22023");
+        BigDecimal amount=order.balance();
+        if (amount.signum()<=0 || expectedBalance==null || expectedTotal==null
+                || amount.compareTo(expectedBalance)!=0 || order.total().compareTo(expectedTotal)!=0
+                || order.paid().signum()<0 || order.total().subtract(amount).compareTo(order.paid())!=0)
+            throw new SQLException("The order changed or has no eligible balance. Reload it before discounting.","22023");
+        try (var p=c.prepareStatement("""
+                UPDATE custom_orders SET total_amount=amount_paid,balance_due=0,payment_status='PAID',
+                    updated_at=CURRENT_TIMESTAMP WHERE custom_order_id=? AND location_id=? AND order_type='CUSTOM'
+                """)) {
+            p.setLong(1,id);
+            p.setInt(2,location);
+            if (p.executeUpdate()!=1) throw new SQLException("Order was not found for this store.");
+        }
+        if (order.customerId()!=null && chargedToAccount(c,id)) {
+            PhoneMinutesService.lockCustomer(c,order.customerId(),false);
+            CustomerAccountLedgerService.repairCustomerBalance(c,order.customerId());
+        }
+        audit(c,id,"BALANCE_DISCOUNT","total_amount",order.total(),order.paid(),reason.trim(),actor,name,device,deviceName);
+        reconcileSettledDelivery(c,id,location,actor,name,device,deviceName);
+        SyncOutboxService.recordEvent(c,"CUSTOM_ORDER_BALANCE_DISCOUNT",
+                java.util.Map.of("custom_order_id",id,"discount_amount",amount,"total_amount",order.paid(),
+                        "balance_due",BigDecimal.ZERO),location,device,actor);
+    }
+
     static void reconcileSettledDelivery(Connection c,long orderId,int locationId,int actorId,String actorName,String deviceId,String deviceName)throws SQLException {
         OrderLock order=readOrderLock(c,orderId,locationId);
-        if(List.of("CANCELLED","DELIVERED").contains(order.status()) || order.balance().signum()>0)return;
+        if(List.of("CANCELLED","DELIVERED").contains(order.status()))return;
+        boolean outstanding = order.balance().signum() > 0;
+        if (outstanding && !chargedToAccount(c,orderId)) return;
         try(PreparedStatement ps=c.prepareStatement("""
                 UPDATE custom_orders o SET status='DELIVERED',
                     delivered_at=COALESCE(o.delivered_at,(SELECT MAX(l.delivered_at) FROM custom_order_lines l WHERE l.custom_order_id=o.custom_order_id)),
@@ -200,7 +266,10 @@ public final class LanCustomOrderWorkflowService {
                       AND COALESCE(l.delivery_status,'PENDING')<>'DELIVERED' AND COALESCE(l.return_status,'NONE')<>'FULL')
                 """)) {
             ps.setLong(1,orderId);ps.setInt(2,locationId);
-            if(ps.executeUpdate()>0)statusAudit(c,orderId,order.status(),"DELIVERED","All order lines delivered and final balance settled",actorId,actorName,deviceId,deviceName);
+            if(ps.executeUpdate()>0)statusAudit(c,orderId,order.status(),"DELIVERED",
+                    outstanding ? "All order lines delivered and balance charged to account"
+                                : "All order lines delivered and final balance settled",
+                    actorId,actorName,deviceId,deviceName);
         }
     }
 
@@ -321,7 +390,13 @@ public final class LanCustomOrderWorkflowService {
     }
     public static void deliver(Connection c,long orderId,List<Long>lineIds,String notes,int locationId,int actorId,String actorName,String deviceId,String deviceName)throws SQLException {deliver(c,orderId,lineIds,notes,locationId,actorId,actorName,deviceId,deviceName,false);}
     public static void deliver(Connection c,long orderId,List<Long>lineIds,String notes,int locationId,int actorId,String actorName,String deviceId,String deviceName,boolean unpricedApproved)throws SQLException {
-        deliverAtStore(c,orderId,lineIds,notes,locationId,locationId,actorId,actorName,deviceId,deviceName,unpricedApproved,false);
+        deliver(c,orderId,lineIds,notes,locationId,actorId,actorName,deviceId,deviceName,unpricedApproved,CustomOrderCredit::reject);
+    }
+
+    static <E extends Exception> void deliver(Connection c,long orderId,List<Long> lineIds,String notes,int locationId,
+            int actorId,String actorName,String deviceId,String deviceName,boolean unpricedApproved,
+            CustomOrderCredit.Approver<E> approver) throws SQLException,E {
+        deliverAtStore(c,orderId,lineIds,notes,locationId,locationId,actorId,actorName,deviceId,deviceName,unpricedApproved,false,approver);
     }
 
     static void deliverShared(Connection c,long orderId,List<Long> lineIds,String notes,int locationId,
@@ -337,12 +412,12 @@ public final class LanCustomOrderWorkflowService {
             }
         }
         deliverAtStore(c,orderId,lineIds.stream().distinct().toList(),notes,locationId,deliveryStore,
-                actorId,actorName,deviceId,deviceName,false,true);
+                actorId,actorName,deviceId,deviceName,false,true,CustomOrderCredit::reject);
     }
 
-    private static void deliverAtStore(Connection c,long orderId,List<Long> lineIds,String notes,int locationId,
+    private static <E extends Exception> void deliverAtStore(Connection c,long orderId,List<Long> lineIds,String notes,int locationId,
                                        int deliveryStore,int actorId,String actorName,String deviceId,
-                                       String deviceName,boolean unpricedApproved,boolean shared)throws SQLException {
+                                       String deviceName,boolean unpricedApproved,boolean shared,CustomOrderCredit.Approver<E> approver)throws SQLException,E {
         OrderLock order=lockOrder(c,orderId,locationId);
         requireDeliveryPricing(c,orderId,locationId,unpricedApproved);
         if(lineIds==null||lineIds.isEmpty())throw new SQLException("Select at least one order line.");
@@ -404,7 +479,8 @@ public final class LanCustomOrderWorkflowService {
             p.setLong(1,orderId);
             try(var rows=p.executeQuery()){rows.next();remaining=rows.getInt(1);}
         }
-        if(remaining==0&&(order.balance().signum()<=0||chargedToAccount(c,orderId))) {
+        if(remaining==0 && (order.balance().signum()<=0 ||
+                chargeOnDelivery(c,orderId,locationId,actorId,actorName,deviceId,deviceName,approver))) {
             try(var p=c.prepareStatement("""
                     UPDATE custom_orders SET status='DELIVERED',delivered_at=CURRENT_TIMESTAMP,
                            updated_at=CURRENT_TIMESTAMP WHERE custom_order_id=?
@@ -458,7 +534,27 @@ public final class LanCustomOrderWorkflowService {
         if (!pending.isEmpty()) production(c,orderId,pending,"READY","Automatically marked ready when delivered",locationId,actorId,actorName,deviceId,deviceName);
     }
     public static void markOrderDelivered(Connection c,long orderId,int locationId,int actorId,String actorName,String deviceId,String deviceName)throws SQLException {markOrderDelivered(c,orderId,locationId,actorId,actorName,deviceId,deviceName,false);}
-    public static void markOrderDelivered(Connection c,long orderId,int locationId,int actorId,String actorName,String deviceId,String deviceName,boolean unpricedApproved)throws SQLException{OrderLock o=lockOrder(c,orderId,locationId);requireDeliveryPricing(c,orderId,locationId,unpricedApproved);if(o.balance().signum()>0&&!chargedToAccount(c,orderId))throw new SQLException("This order still has a balance due.");readyForDelivery(c,orderId,null,locationId,actorId,actorName,deviceId,deviceName);try(PreparedStatement ps=c.prepareStatement("UPDATE custom_orders SET status='DELIVERED',delivered_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE custom_order_id=?")){ps.setLong(1,orderId);ps.executeUpdate();}if(!"DELIVERED".equals(o.status()))statusAudit(c,orderId,o.status(),"DELIVERED","Delivered from order lookup",actorId,actorName,deviceId,deviceName);}
+    public static void markOrderDelivered(Connection c,long orderId,int locationId,int actorId,String actorName,String deviceId,String deviceName,boolean unpricedApproved)throws SQLException{
+        markOrderDelivered(c,orderId,locationId,actorId,actorName,deviceId,deviceName,unpricedApproved,CustomOrderCredit::reject);
+    }
+    static <E extends Exception> void markOrderDelivered(Connection c,long orderId,int locationId,int actorId,
+            String actorName,String deviceId,String deviceName,boolean unpricedApproved,
+            CustomOrderCredit.Approver<E> approver)throws SQLException,E {
+        OrderLock o=lockOrder(c,orderId,locationId);
+        requireDeliveryPricing(c,orderId,locationId,unpricedApproved);
+        if (o.balance().signum()>0 && !chargeOnDelivery(c,orderId,locationId,actorId,actorName,deviceId,deviceName,approver))
+            throw new SQLException("This order still has a balance due.");
+        readyForDelivery(c,orderId,null,locationId,actorId,actorName,deviceId,deviceName);
+        try (var ps=c.prepareStatement("""
+                UPDATE custom_orders SET status='DELIVERED',delivered_at=CURRENT_TIMESTAMP,
+                    updated_at=CURRENT_TIMESTAMP WHERE custom_order_id=?
+                """)) {
+            ps.setLong(1,orderId);
+            ps.executeUpdate();
+        }
+        if (!"DELIVERED".equals(o.status())) statusAudit(c,orderId,o.status(),"DELIVERED",
+                "Delivered from order lookup",actorId,actorName,deviceId,deviceName);
+    }
     public static void lineReturn(Connection c,long orderId,List<ReturnRequest>requests,String method,String reference,String reason,int locationId,int actorId,String actorName,String deviceId,String deviceName)throws SQLException{
         if(requests==null||requests.isEmpty())throw new SQLException("Select at least one order line to return.");
         if(blank(reason))throw new SQLException("A return reason is required.");
@@ -517,16 +613,42 @@ public final class LanCustomOrderWorkflowService {
     static void insertPayment(Connection c,long order,BigDecimal amount,String method,String ref,String action,String reason,int uid,String user,String did,String dname,CashDrawerContext d)throws SQLException{Integer paymentStore=CrossStoreOrderTill.paymentStore();boolean separate=OverseasCashService.classify(c,order,method,d.sessionId(),amount,action);try(PreparedStatement ps=c.prepareStatement("INSERT INTO custom_order_payments(custom_order_id,payment_amount,payment_method,payment_reference,taken_by_user_id,taken_by_name,payment_action,void_reason,device_id,device_name,cash_drawer_id,cash_drawer_name,cash_drawer_session_id,overseas_cash_separate"+(paymentStore!=null?",payment_store_id":"")+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?"+(paymentStore!=null?",?":"")+")")){ps.setLong(1,order);ps.setBigDecimal(2,amount);ps.setString(3,method);ps.setString(4,nullIfBlank(ref));ps.setInt(5,uid);ps.setString(6,user);ps.setString(7,action);ps.setString(8,nullIfBlank(reason));ps.setString(9,did);ps.setString(10,dname);setLong(ps,11,d.cashDrawerId());ps.setString(12,d.drawerName());setLong(ps,13,d.sessionId());ps.setBoolean(14,separate);if(paymentStore!=null)ps.setInt(15,paymentStore);ps.executeUpdate();}CrossStoreOrderTill.recorded(amount,method,action,ref);}
     static void accountTransaction(Connection c,Integer customer,long order,BigDecimal amount,String type,String note,String user,String did,String dname,String method,String ref,CashDrawerContext d)throws SQLException{if(customer==null)return;try(PreparedStatement ps=c.prepareStatement("INSERT INTO customer_account_transactions(customer_id,custom_order_id,location_id,amount,transaction_type,note,user_name,device_id,device_name,payment_method,payment_reference,cash_drawer_id,cash_drawer_name,cash_drawer_session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")){ps.setInt(1,customer);ps.setLong(2,order);ps.setInt(3,locationForOrder(c,order));ps.setBigDecimal(4,amount);ps.setString(5,type);ps.setString(6,note);ps.setString(7,user);ps.setString(8,did);ps.setString(9,dname);ps.setString(10,method);ps.setString(11,nullIfBlank(ref));setLong(ps,12,d.cashDrawerId());ps.setString(13,d.drawerName());setLong(ps,14,d.sessionId());ps.executeUpdate();}}
     private static int locationForOrder(Connection c,long order)throws SQLException{try(PreparedStatement ps=c.prepareStatement("SELECT location_id FROM custom_orders WHERE custom_order_id=?")){ps.setLong(1,order);try(ResultSet rs=ps.executeQuery()){if(rs.next())return rs.getInt(1);}}throw new SQLException("Custom order location was not found.");}
+    private static <E extends Exception> boolean chargeOnDelivery(Connection c,long orderId,int locationId,
+            int actorId,String actorName,String deviceId,String deviceName,CustomOrderCredit.Approver<E> approver)
+            throws SQLException,E {
+        if (chargedToAccount(c,orderId)) return true;
+        // The order is locked. Only a final, directly billed balance can move to customer credit.
+        try (var p = c.prepareStatement("""
+                SELECT 1 FROM custom_orders o JOIN customer_accounts a ON a.customer_id=o.customer_id
+                WHERE o.custom_order_id=? AND o.location_id=? AND o.pricing_state='FINAL'
+                  AND NOT COALESCE(o.invoice_billed,false) AND COALESCE(o.payment_method,'')<>'STORE_EXPENSE'
+                  AND a.is_active AND a.credit_limit>0 FOR UPDATE OF a
+                """)) {
+            p.setLong(1,orderId);
+            p.setInt(2,locationId);
+            try (var rows=p.executeQuery()) { if (!rows.next()) return false; }
+        }
+        postAccountCharge(c,orderId,locationId,actorId,actorName,deviceId,deviceName,approver,true);
+        return true;
+    }
+
     static <E extends Exception> void chargeBalance(Connection c, long orderId, int locationId, int actorId,
             String actorName, String deviceId, String deviceName, CustomOrderCredit.Approver<E> approver)
             throws SQLException, E {
+        postAccountCharge(c,orderId,locationId,actorId,actorName,deviceId,deviceName,approver,false);
+        reconcileSettledDelivery(c,orderId,locationId,actorId,actorName,deviceId,deviceName);
+    }
+
+    private static <E extends Exception> void postAccountCharge(Connection c,long orderId,int locationId,int actorId,
+            String actorName,String deviceId,String deviceName,CustomOrderCredit.Approver<E> approver,boolean onDelivery)
+            throws SQLException,E {
         if (c.getAutoCommit()) throw new SQLException("Charging an order requires a transaction.");
         OrderFinancial order = lockFinancial(c,orderId,locationId);
         if (CustomOrderPricingService.pending(c,orderId,locationId) || order.balance().signum() <= 0) {
             throw new SQLException("Only a finalized order with an unpaid balance can be charged to credit.");
         }
         if (chargedToAccount(c, orderId)) return;
-        CustomOrderCredit.Charge charge = CustomOrderCredit.check(c,order.customerId(),locationId,order.balance(),false,approver);
+        CustomOrderCredit.Charge charge = CustomOrderCredit.check(c,order.customerId(),locationId,order.balance(),onDelivery,approver);
         if (charge == null) throw new SQLException("Select a linked business account with a positive credit limit.");
         if (CustomerChargeAuthorizationService.required(c,order.customerId())) {
             try (var p = c.prepareStatement("""

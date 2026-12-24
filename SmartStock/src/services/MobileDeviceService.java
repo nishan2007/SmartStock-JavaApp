@@ -263,7 +263,7 @@ public final class MobileDeviceService {
         if(r.startsWith("receiving/"))return List.of("RECEIVING");
         if(r.startsWith("spoils/"))return List.of("CUSTOM_ORDER_SPOILS");
         if(r.startsWith("design/"))return List.of("CUSTOM_ORDER_DESIGN");
-        if(Set.of("account/profile","account/nickname","account/password","account/device-info").contains(r))return APPS.stream().map(App::key).toList();
+        if(Set.of("account/profile","account/nickname","account/social","account/password","account/device-info").contains(r))return APPS.stream().map(App::key).toList();
         if(r.startsWith("auth/drive-"))return List.of("EMPLOYEE_WEB");
         if(r.startsWith("photo/"))return List.of("MOBILE_ITEMS","EDIT_ITEMS","IMAGE_STUDIO");
         if(r.startsWith("studio/"))return List.of("IMAGE_STUDIO");

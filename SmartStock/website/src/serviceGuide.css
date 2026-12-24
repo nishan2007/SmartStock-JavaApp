@@ -1,0 +1,163 @@
+/* Give techniques a direct route even when the store has a large item directory. */
+.technique-links {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:18px}
+.technique-link {
+  display:flex;align-items:center;gap:clamp(12px,1.25vw,20px);min-width:0;
+  border:1px solid var(--line);padding:10px 18px 10px 10px;border-radius:18px;
+}
+.technique-link img {flex:none;width:clamp(88px,8.2vw,132px);height:auto;aspect-ratio:1.15;object-fit:cover;border-radius:12px}
+.technique-link>div {flex:1;min-width:0}
+.technique-link h3 {display:flex;align-items:center;justify-content:space-between;gap:4px;margin:0 0 6px}
+.technique-link p {font-size:15px;color:var(--muted);line-height:1.4;margin:0}
+.technique-link:hover,.project-choices button:hover {border-color:var(--grape);color:var(--grape)}
+
+.create-page[data-guide] {padding-top:clamp(14px,1.6vw,28px)}
+.create-page[data-guide] .back {margin-bottom:10px}
+.service-heading.guided-heading {display:block;margin-bottom:32px}
+.guided-heading>div>p {max-width:none;text-wrap:pretty}
+.service-options {margin-top:24px}
+.project-choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.6vw,24px)}
+.project-choices button {
+  position:relative;display:flex;align-items:center;gap:clamp(12px,1.35vw,22px);text-align:left;
+  padding:9px 18px 9px 9px;border:1px solid #d3d2dd;border-radius:18px;
+  transition:border-color .16s,background .16s;
+}
+.project-choices button[aria-pressed=true] {color:var(--grape);border-color:var(--grape);box-shadow:inset 0 0 0 1.5px var(--grape)}
+.choice-label {flex:1;min-width:0}
+.choice-label strong {font:660 clamp(18px,1.65vw,25px)/1.14 var(--heading);letter-spacing:-.02em}
+.choice-label>span {display:block;margin-top:5px;font-size:15px;line-height:1.35;color:var(--muted)}
+.choice-indicator {display:grid;place-items:center;width:22px;height:22px;border:1.5px solid #9998a8;border-radius:50%;flex:none}
+[aria-pressed=true] .choice-indicator {background:var(--grape);border-color:var(--grape);color:white}
+/* The two rows of one editorial image illustrate the six paths. Leave a small bleed at each edge. */
+.choice-image {position:relative;width:clamp(82px,8vw,118px);aspect-ratio:1;flex:none;overflow:hidden;border-radius:11px;background:var(--soft)}
+.project-choices button:nth-child(2) {--image-x:50%}
+.project-choices button:nth-child(3) {--image-x:100%}
+[data-guide=laser-engraving] .choice-image {--image-y:75%}
+.guided-heading .choice-image img {
+  display:block;position:absolute;width:303%;height:auto;max-width:none;max-height:none;
+  top:50%;left:var(--image-x,0%);translate:calc(-1 * var(--image-x,0%)) calc(-1 * var(--image-y,25%));
+  border-radius:0;aspect-ratio:3/2;
+}
+.project-brief {
+  --brief-gap:clamp(22px,3vw,50px);
+  display:grid;grid-template-columns:1fr auto;align-items:center;
+  gap:12px var(--brief-gap);padding:clamp(20px,2vw,32px);margin-top:18px;border-radius:18px;background:var(--soft);
+}
+[data-guide=laser-engraving] .project-brief {background:#e8f9f5}
+.project-brief[data-catalogue=true] {padding:12px 16px 12px 20px}
+.project-instructions:not([hidden]) {display:grid;grid-template-columns:1.06fr 1fr;gap:var(--brief-gap)}
+.guide-toggle {display:flex;align-items:center;font-weight:700;justify-self:start;font-size:16px;min-height:44px;text-align:left}
+.guide-toggle span {white-space:pre}
+.guide-toggle svg {margin-right:9px}
+.guide-toggle[aria-expanded=true] svg {transform:rotate(180deg)}
+.guide-toggle:hover {color:var(--grape)}
+.guide-toggle+.project-instructions {grid-row:2;grid-column:1/-1;border-top:1px solid #18172f24;padding:20px 8px 12px}
+.project-brief h2,.project-brief h3 {font:660 clamp(19px,1.55vw,24px)/1.15 var(--heading);margin:0 0 9px}
+.project-brief p,.project-brief li {font-size:15px;line-height:1.5}
+.project-brief p+p {margin-top:6px;font-weight:650}
+.project-brief ul {list-style:none;margin:0;padding:0;display:grid;gap:5px}
+.project-brief li {display:flex;gap:9px;align-items:flex-start}
+.project-brief li svg {color:var(--grape);margin-top:3px}
+.project-brief .button-solid {gap:9px}
+[data-guide] .shirt-browser .service-catalog-bar {margin-bottom:4px}
+.shirt-filters-toggle {display:none}
+[data-guide] .shirt-browser .catalog-status {margin:6px 0 14px}
+[data-guide] .shirt-browser .product-card {display:flex;flex-direction:column;align-items:stretch;text-align:left;border:1px solid var(--line);border-radius:16px}
+[data-guide] .shirt-browser .product-open {width:100%}
+[data-guide] .shirt-browser .product-open:focus-visible {outline-offset:-4px}
+[data-guide] .shirt-browser .product-open~p {margin-block:0 7px}
+[data-guide] .shirt-browser .more-link {text-align:left}
+[data-guide] .service-catalog .service-catalog-bar {margin-bottom:16px}
+[data-guide] .plaque-gallery>h3 {margin:0 0 6px;font-size:20px}
+[data-guide] .plaque-gallery>p {margin:0 0 14px;font-size:15px}
+.service-detail-description .plaque-enquiry {display:flex;margin-top:6px}
+
+.direct-contact {margin-top:24px}
+.direct-contact summary {cursor:pointer;font-weight:700;color:var(--grape);padding-block:12px}
+.pricing-contact {grid-template-columns:1.2fr 1fr;align-items:start;gap:clamp(24px,5vw,75px);background:#f7f7fa}
+.pricing-contact h2 {margin-bottom:12px}
+.pricing-contact p {font-size:16px;line-height:1.5;margin:0}
+.pricing-contact button {margin:0}
+.pricing-contact:focus-visible {outline:2px solid var(--grape);outline-offset:4px}
+.enquiry-draft {background:white;border:1px solid #c8c7d5;border-radius:14px;padding:16px;margin:18px 0 4px}
+.enquiry-draft>div {display:flex;gap:10px;justify-content:space-between;align-items:center;margin-top:5px}
+.enquiry-draft button {display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:50%;background:var(--soft)}
+.pricing-contact textarea {display:block;width:100%;margin:12px 0 0;resize:vertical;line-height:1.5;font-size:16px}
+.enquiry-draft label {display:block;margin-top:12px;border-top:1px solid var(--line);padding-top:12px;font-size:14px;font-weight:670}
+.enquiry-draft label span {color:var(--muted);font-weight:450}
+.enquiry-draft textarea {margin-top:7px;border:0;padding:0;border-radius:0;font-weight:400}
+.enquiry-draft textarea::placeholder {color:#6b6c7a;opacity:1}
+.enquiry-tools {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 8px}
+.enquiry-tools .more-link {min-height:44px;gap:6px}
+.pricing-contact [role=status] {font-size:14px}
+.contact-stores {align-self:center}
+.contact-store:has(a,p) {margin-block:16px}
+.contact-store p {display:flex;gap:8px;margin-top:8px;align-items:baseline}
+.contact-store p svg {align-self:flex-start;margin-top:4px}
+.contact-store>div {display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+.contact-store small {display:block;font-size:14px;margin-top:9px;overflow-wrap:anywhere}
+@media (max-width:1100px) {
+  .technique-links {grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+  .technique-link {padding-right:12px}
+  .technique-link img {width:76px;aspect-ratio:.85}
+  .technique-link h3 {font-size:18px}
+  .technique-link p,.choice-label>span {font-size:14px}
+  .project-choices button {padding-right:12px}
+  .project-brief {--brief-gap:30px}
+  .project-brief[data-catalogue=false] {grid-template-columns:1fr}
+  .project-brief[data-catalogue=false] .button-solid {justify-self:start}
+}
+@media (max-width:930px) {
+  .technique-links {grid-template-columns:1fr;gap:10px}
+  .technique-link img {width:92px;aspect-ratio:1.25}
+  .choice-indicator {position:absolute;right:6px;top:6px;border:2px solid white}
+  [aria-pressed=false] .choice-indicator {display:none}
+  [aria-pressed=true] .choice-indicator {border-color:white}
+  .project-choices button {align-items:flex-start;flex-direction:column;padding:8px 8px 12px;gap:10px}
+  .choice-image {width:100%;aspect-ratio:1.8}
+  .choice-label {margin-inline:4px}
+}
+@media (min-width:741px) and (max-width:930px) {
+  [data-guide] .shirt-browser .service-catalog-bar {flex-wrap:nowrap;gap:8px}
+  [data-guide] .shirt-browser .service-catalog-bar h2 {flex:none;font-size:22px}
+  [data-guide] .shirt-browser .query-field {flex:1;min-width:140px;max-width:240px}
+  [data-guide] .shirt-browser .service-catalog-bar select {max-width:23%;padding-inline:8px}
+  .create-page[data-guide]>.shirt-browser .product-grid {grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+}
+@media (max-width:740px) {
+  .shirt-filters-toggle {display:inline-flex;align-items:center;gap:7px;font-weight:670;color:var(--grape);min-height:44px;font-size:14px}
+  .shirt-filters-toggle[aria-expanded=false]~:is(label,select) {display:none}
+  [data-guide] .shirt-browser .service-catalog-bar h2 {font-size:22px}
+  [data-guide] .shirt-browser .catalog-status {margin:0 0 8px}
+  .service-options {margin-top:18px}
+  .project-choices {gap:8px}
+  .project-choices button {align-items:center;padding:5px 5px 10px;gap:7px;border-radius:14px;text-align:center}
+  .choice-label {display:grid;place-items:center;margin:0}
+  .choice-label strong {font-size:clamp(14px,3.9vw,17px);text-wrap:balance}
+  .choice-label>span {display:none}
+  .choice-image {aspect-ratio:1.16;border-radius:9px}
+  .project-brief {margin-top:12px;gap:12px 6px;padding:18px;--brief-gap:16px}
+  .project-instructions:not([hidden]) {grid-template-columns:1fr}
+  .project-brief[data-catalogue=true] {padding:8px 9px 8px 12px;border-radius:14px}
+  .guide-toggle+.project-instructions {padding:16px 6px 10px}
+  .guide-toggle {font-size:14px}
+  .guide-toggle svg {margin-right:4px}
+  .project-brief .button-solid {padding:10px 14px;min-height:44px;gap:6px;font-size:14px}
+  .project-brief p,.project-brief li {font-size:14px}
+  .project-brief h2,.project-brief h3 {font-size:18px;margin-bottom:6px}
+  .pricing-contact {grid-template-columns:1fr;padding:20px}
+  .pricing-contact p {font-size:15px}
+  .contact-stores {border-top:1px solid #d8d3e2;padding-top:20px}
+  .enquiry-draft {padding:12px}
+}
+@media (max-width:520px) {
+  .guide-toggle span {display:none}
+}
+@media (max-width:380px) {
+  .technique-link img {width:68px;aspect-ratio:.85}
+  .technique-link h3 {font-size:17px}
+  .technique-link h3 svg {width:15px}
+  .pricing-contact {padding:16px}
+  .project-brief .button-solid {padding-inline:10px;font-size:13px}
+  .project-brief .button-solid svg {display:none}
+  .guide-toggle {font-size:13px}
+}
