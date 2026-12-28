@@ -28,7 +28,7 @@ function within(root, path) {
     return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
 }
 
-export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, minimumFreeBytes }) {
+export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, minimumFreeBytes, platform }) {
     const requireSpace = storageReserve(minimumFreeBytes);
     if (![stateRoot, recoveryRoot, ...Object.values(storeRoots)].every(isAbsolute) ||
         Object.values(storeRoots).some(root => within(root, stateRoot) || within(root, recoveryRoot))) {
@@ -36,6 +36,19 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
     }
     const jobs = join(stateRoot, 'versions');
     const snapshots = join(stateRoot, 'snapshots');
+    // Only the appliance has a known ext4 data volume with nanosecond
+    // inode change times. Never rely on a client-controlled mtime alone.
+    const stamps = platform === 'smartdrive-os' && process.platform === 'linux' ? new Map() : null;
+    function remember(id, stamp) {
+        if (!stamps) return;
+        if (stamps.size >= 50000) stamps.delete(stamps.keys().next().value);
+        stamps.set(id, stamp);
+    }
+    async function changeStamp(path) {
+        const info = await lstat(path, { bigint: true });
+        if (!info.isFile() || info.nlink !== 1n) throw new Error('Linked backup source.');
+        return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    }
     let running = false;
 
     async function initialize() {
@@ -56,7 +69,25 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
         return result;
     }
 
-    async function snapshot(store, parts) {
+    // Read the catalog once per walk. A folder can have thousands of files
+    // and each version has its own durable manifest.
+    async function captureIndex(store) {
+        const latest = new Map();
+        let sequence = 0;
+        for (const record of await versions()) {
+            sequence = Math.max(sequence, record.sequence ?? 0);
+            if (record.store !== store) continue;
+            const key = JSON.stringify(record.parts);
+            const other = latest.get(key);
+            if (!other || (record.sequence ?? 0) > (other.sequence ?? 0) ||
+                ((record.sequence ?? 0) === (other.sequence ?? 0) && record.createdAt > other.createdAt)) {
+                latest.set(key, record);
+            }
+        }
+        return { latest, sequence };
+    }
+
+    async function snapshot(store, parts, index) {
         const root = storeRoots[store];
         if (!root || !parts.length || !parts.every(part => typeof part === 'string' &&
             part !== '.' && part !== '..' && !/[\\/\x00-\x1f:]/u.test(part))) {
@@ -71,6 +102,19 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
         const before = await lstat(source);
         const fileIdentity = await readFileIdentity(source);
         if (!before.isFile()) throw new Error('Choose a file to back up.');
+        const key = JSON.stringify(parts);
+        const previous = index.latest.get(key);
+        const stamp = stamps && await changeStamp(source);
+        const sameIdentity = JSON.stringify(previous?.fileIdentity ?? null) === JSON.stringify(fileIdentity);
+        if (stamps && previous?.size === before.size && sameIdentity) {
+            if (stamps.get(previous.id) === stamp) return;
+            // After a reboot, restore or metadata change, hash once without
+            // copying the whole file onto the data disk again.
+            if (await digest(source) === previous.sha256 && stamp === await changeStamp(source)) {
+                remember(previous.id, stamp);
+                return;
+            }
+        }
         const id = randomUUID();
         const staged = join(snapshots, id + '.tmp');
         const path = join(snapshots, id);
@@ -82,20 +126,21 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
             if (JSON.stringify(fileIdentity) !== JSON.stringify(await readFileIdentity(source)) ||
                 before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
                 before.ino !== after.ino || after.isSymbolicLink() || after.nlink !== 1 ||
-                hash !== await digest(source)) throw new Error('Source changed during backup.');
-            const catalog = await versions();
-            const previous = catalog.filter(item => item.store === store &&
-                JSON.stringify(item.parts) === JSON.stringify(parts)).sort((a, b) =>
-                (b.sequence ?? 0) - (a.sequence ?? 0) || b.createdAt.localeCompare(a.createdAt))[0];
-            if (previous?.sha256 === hash && JSON.stringify(previous.fileIdentity ?? null) === JSON.stringify(fileIdentity)) return;
+                hash !== await digest(source) || (stamps && stamp !== await changeStamp(source))) {
+                throw new Error('Source changed during backup.');
+            }
+            if (previous?.sha256 === hash && sameIdentity) return;
             const handle = await open(staged, 'r+');
             try { await handle.sync(); } finally { await handle.close(); }
             await rename(staged, path);
             const record = { id, store, parts, size: before.size, sha256: hash,
-                sequence: catalog.reduce((value, item) => Math.max(value, item.sequence ?? 0), 0) + 1,
+                sequence: ++index.sequence,
                 createdAt: new Date().toISOString(), status: 'pending', attempts: 0 };
             if (fileIdentity) record.fileIdentity = fileIdentity;
             await durableJson(join(jobs, id + '.json'), record);
+            index.latest.set(key, record);
+            if (previous) stamps?.delete(previous.id);
+            remember(id, stamp);
             return record;
         } finally {
             await unlink(staged).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -140,7 +185,7 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
                     const check = join(snapshots, candidate.id + '.recovery-' + randomUUID());
                     try {
                         await requireSpace(snapshots, candidate.size);
-                        await cloud.download(candidate.id, check);
+                        await cloud.download(candidate.id, check, candidate.size);
                         const info = await lstat(check);
                         if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 ||
                             info.size !== candidate.size || await digest(check) !== candidate.sha256) {
@@ -164,10 +209,10 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
             await this.uploadPending(storeIds);
         },
         async captureFolder(store, parts) {
-            await initialize();
             if (!Object.hasOwn(storeRoots, store) || !Array.isArray(parts) || !parts.every(part =>
                 typeof part === 'string' && part.length && part !== '.' && part !== '..' &&
                 !/[\\/\x00-\x1f:]/u.test(part))) throw new Error('Invalid backup folder.');
+            const index = await captureIndex(store);
             let failed = 0;
             const failures = [];
             async function walk(path, names) {
@@ -175,7 +220,7 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
                 if (info.isSymbolicLink()) throw new Error('Linked backup folder.');
                 if (info.isFile()) {
                     if (info.nlink !== 1) throw new Error('Linked backup file.');
-                    await snapshot(store, names);
+                    await snapshot(store, names, index);
                     return;
                 }
                 if (!info.isDirectory()) return;
@@ -197,8 +242,7 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
             if (failed) throw new AggregateError(failures, failed + ' backup entries could not be captured; other files were queued.');
         },
         async capture(store, parts) {
-            await initialize();
-            return snapshot(store, parts);
+            return snapshot(store, parts, await captureIndex(store));
         },
         async uploadPending(retryStores = null) {
             if (running) return;
@@ -220,7 +264,7 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
                         if (await digest(source) !== record.sha256) throw new Error('Snapshot checksum changed.');
                         await requireSpace(snapshots, record.size);
                         await cloud.upload(record.id, source, record);
-                        await cloud.download(record.id, check);
+                        await cloud.download(record.id, check, record.size);
                         const info = await lstat(check);
                         if (info.size !== record.size || await digest(check) !== record.sha256) {
                             throw new Error('Backup verification failed.');
@@ -248,12 +292,14 @@ export function backupLibrary({ stateRoot, recoveryRoot, storeRoots, cloud, mini
             const destination = join(recoveryRoot, record.id + '-' + randomUUID());
             try {
                 await requireSpace(recoveryRoot, record.size);
-                await cloud.download(id, staged);
+                await cloud.download(id, staged, record.size);
                 const info = await lstat(staged);
                 if (info.size !== record.size || await digest(staged) !== record.sha256) {
                     throw new Error('Restored backup checksum does not match.');
                 }
-                if (record.fileIdentity) await writeFileIdentity(staged, record.fileIdentity);
+                // NTFS restores additionally re-create the alternate stream.
+                // The recovery manifest retains the identity on all platforms.
+                if (record.fileIdentity && process.platform === 'win32') await writeFileIdentity(staged, record.fileIdentity);
                 await link(staged, destination);
                 await durableJson(destination + '.json', { ...record, recoveredAt: new Date().toISOString() });
                 return { path: destination, originalPath: record.parts.join('/'), sha256: record.sha256 };

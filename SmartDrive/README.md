@@ -3,6 +3,14 @@
 SmartDrive is the Smart Suite file-sharing product. DeckersDrive is the
 configured company brand for the Deckers installation.
 
+For a new single-store Hyper-V server, see [SmartDrive OS setup](installer/setup/SETUP.md)
+and [bootable ISO and VHDX builds](os/README.md). The Windows server installer
+includes both appliance disks. The Linux guest provides encrypted SMB3 scanner
+intake, [optional isolated Canon SMB1 intake](installer/setup/SETUP.md#legacy-canon-copiers),
+DOCX/PPTX/XLSX previews, verified read-only store mirrors and selected
+folder OneDrive backup and recovery. Use the SmartDrive OS instructions for
+these features. The Windows guest procedures below describe the legacy path.
+
 Set `installationName` once to name the SMB share, data directory, and
 OneDrive backup folder. The staff-facing name defaults to the same value.
 Set `displayName` only if staff-facing labels need a different spelling.
@@ -84,9 +92,14 @@ send the employee cookies with their existing scope. SmartStock checks the
 session and current store assignments on every file request.
 
 Route the HTTPS hostname to the guest's loopback listener through the
-approved ingress and open `/employees/drive/`. Browser activation uses
-the existing employee activation token. Put it in the
-`/employees/drive/#activate=...` fragment. Login, MFA verification, and logout
+approved ingress and open `/employees/drive/`. If SmartStock requests device
+approval, use **Device Management → Mobile Management → Pair phone**.
+Assign **Employee History** (the current `EMPLOYEE_WEB` device grant for
+Drive), choose **Copy approval link**, and paste it into **Pair this browser**
+within ten minutes. The approval does not grant an employee permission.
+Sign in with the assigned employee account. Older servers that still use
+employee activation can use `/employees/drive/#activate=...`.
+Pairing, sign-in, MFA verification, and logout
 are forwarded only to the configured SmartStock employee service. Use
 the store files page for direct image previews and a separate PDF viewer tab.
 
@@ -162,6 +175,12 @@ transfer, restart and catch-up before enabling production use.
 
 ## Scanner intake
 
+On SmartDrive OS use **Drive Console → Scanners** to enroll the copier.
+Choose the isolated receiver at initial setup if any Canon requires
+SMB1. It needs a dedicated switch or separate VLAN and NTLMv2. See the
+[OS requirements and verification steps](installer/setup/SETUP.md#set-up-the-four-services).
+The following Defender setup is for a Windows guest.
+
 Configure `scanners` as records with a safe machine `id`, string `storeId`,
 and private absolute `intake` path. For the Canon, use `Canon-C5040` as its
 ID. Set `scanStateRoot` to a private directory outside the staff roots on the
@@ -206,6 +225,10 @@ the shortcut opens the dashboard URL. Use `-WhatIf` to review shortcut creation
 and VM setup before running them.
 
 ## Versioned OneDrive backup
+
+SmartDrive OS creates the private paths and supplies credentials during
+startup. Use the server wizard or `Set-DriveOSServices.ps1` for that guest.
+Both platforms use the same version capture and verified Graph upload flow.
 
 Configure `backupStateRoot` and `recoveryRoot` outside staff storage.
 `backupSelections` is an array of objects with string `store` and `parts`
@@ -537,6 +560,11 @@ desktop shortcut still require live guest verification.
 
 ## Store shares and Canon intake
 
+For SmartDrive OS follow [Legacy Canon copiers](installer/setup/SETUP.md#legacy-canon-copiers).
+The isolated receiver enforces each device's reserved IPv4 address and
+short share. The Windows guest procedures below use the existing Windows
+account broker and firewall.
+
 Scanner setup records accept optional `displayName`, `model` and
 `reservedAddress` fields. The address must be an IP address, and records remain
 scoped to the manager's assigned stores. The Scanners tab derives SMB2/3 server,
@@ -719,7 +747,13 @@ The shell extraction smoke test covers both native formats. Installed Windows
 thumbnail caching, Preview pane rendering, and refresh after a network save
 remain live verification steps.
 
-## Word and PowerPoint web previews
+## Office web previews
+
+SmartDrive OS includes Writer, Impress and Calc for DOCX, PPTX and XLSX
+previews. The appliance runs the converter without network access and
+gives each job a private profile. See [appliance services](os/README.md#appliance-services).
+
+### Windows guest Word and PowerPoint previews
 
 Install LibreOffice in the guest and configure office.converter with its
 soffice.bin path and office.cacheRoot with a private cache folder. The service

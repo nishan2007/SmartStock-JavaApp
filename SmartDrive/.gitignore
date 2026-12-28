@@ -1,0 +1,13 @@
+# Local VM images and per-installation setup media may contain private settings.
+*.iso
+*.vhdx
+*.avhdx
+*.sqfs
+*.cvd
+*.cld
+DRIVE.JSN
+drive.jsn
+OPTIONS.JSN
+options.jsn
+Setup.json
+services.json

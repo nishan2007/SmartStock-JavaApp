@@ -1,6 +1,8 @@
 import {spawn} from 'node:child_process';
 import {readFile,stat} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {join,resolve} from 'node:path';
+import {retainPublished} from './local-release-retention.mjs';
+import {retainUpdate} from './hosted-release-retention.mjs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {fileHash,publishInstaller} from './publish-installer.mjs';
 import {verifyAppUpdate,verifyHostedModelCatalogue} from './verify-app-update.mjs';
@@ -65,6 +67,14 @@ async function main([artifact,version,build,kind,notes,encodedOptions]) {
         Number(result[0].build_number)!==Number(build)||result[0].published!==true)
       throw Error('Published release did not match verified artifact');
     console.log(`Published ${kind} ${version}: ${manifest.size} bytes, SHA-256 ${manifest.sha256}`);
+    await retainUpdate(row);
+    if (process.env.LOCALAPPDATA) {
+      try {
+        await retainPublished(join(process.env.LOCALAPPDATA,'SmartStock'),kind,version,artifact,manifest.sha256);
+      } catch (error) {
+        console.warn('Published successfully. Local retention stopped:',error.message);
+      }
+    }
   });
 }
 

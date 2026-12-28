@@ -2,11 +2,21 @@
 
 This is the runbook for a separately authorized rollout. The checked-in production Worker keeps accounts and uploads off, has no upload domain or production bucket bound, and contains no verified store inventory. Building these projects does not activate a store.
 
+## Keeping uploads within the free allowance
+
+Use Workers Free and a private R2 Standard bucket. Before enabling uploads, verify the [R2 free allowance](https://developers.cloudflare.com/r2/pricing/) and remaining capacity across the account. Start with an empty bucket and no pending submissions. Drain older uploads before upgrading because existing objects have no reservations. Keep uploads disabled if billing exposure is unacceptable or the account has insufficient free capacity.
+
+Both stores share a ceiling of 3 GB and 1,000 active submissions. The first valid part reserves the entire submission until cleanup deletes its files. Offline stores and abandoned transfers can keep capacity occupied. Preserve the shared DocumentInbox state across deployments. Never reset reservations to clear a capacity error.
+
+Each UTC day allows 8,000 part writes or completion attempts and 100,000 download attempts. Each write attempt uses at most three R2 Class A operations, or 744,000 in a 31-day month. Downloads have a separate counter so staff can drain the queue when writes pause. A full budget returns HTTP 429. Retry after cleanup or the next UTC day, subject to session and draft expiry.
+
+These limits cover this uploader only. Other buckets, external operations, paid plans and other Cloudflare services can still incur charges. The provider does not enforce this application budget across the account.
+
 ## At the counter
 
 1. In SmartStudio sign in on a paired, approved computer for the receiving store. Open **Document Queue**. Use **Guest QR** to display the current store’s code. Anyone who can see the code can use it, including visitors on mobile data. It changes every minute and each link expires after two minutes. Keep the display in the store.
 2. Walk-ins scan the QR, confirm that store, enter a name and optionally add a phone. They can start submissions for 30 minutes. Other customers use **My account → Upload documents** or sign in from `upload.deckers.gy`, then choose Skeldon or Rose Hall.
-3. Add up to 100 files, 2 GB each and 5 GB combined (decimal units). Add up to 2,000 characters of instructions. The page supports a file picker, drag and drop, photos and camera. Keep it open during transfer. If interrupted, retry or return in the same browser and reselect the same files. An expired customer session needs a fresh sign-in. A fresh guest code starts a separate session.
+3. Add up to 100 files, 2 GB each and 3 GB combined (decimal units). Add up to 2,000 characters of instructions. The page supports a file picker, drag and drop, photos and camera. Keep it open during transfer. If interrupted, retry or return in the same browser and reselect the same files. An expired customer session needs a fresh sign-in. A fresh guest code starts a separate session.
 4. A receipt confirms online submission. It shows the reference, chosen store, file count, submission time and expiry. The customer can print or copy it. Signed-in customers also see the last 100 receipts in their account. There are no customer file downloads or staff workflow details. An upload can still be waiting for its store or blocked by scanning.
 5. Search the queue by reference, name, phone, file or date. Select one submission, then select one or several files. Use **View / edit** for native editors, **Open with app** for a temporary copy in the associated application, or **Print** for a batch of supported PDFs, Word files and photos. In other apps, use their print command and **Save As** to keep edits. Never enable active content. Blocked files cannot be read, printed or saved.
 6. Select several images together and choose **Send to workspace → Large Format Printing**. The queue previews up to six selected images together if their combined size is at most 64 MiB. Larger selections can still be sent to a workspace. Place the images on a current or new banner, rearrange the individual layers, then save the project. Compatible editors also have a Document Queue picker. Save the project before the working files expire or you sign out. **Picture Print** is a disabled home tile only.
@@ -38,7 +48,7 @@ This is the runbook for a separately authorized rollout. The checked-in producti
 
 ## Verification
 
-Run the website and gateway test suites in their respective folders. In the gateway directory, `node test/documents-local.mjs` runs the bundled Worker on local workerd, SQLite Durable Objects and emulated R2, with outbound requests disabled. Set `DECKERS_TEST_LARGE=1` for a complete 5 GB upload and verified readback with at least 12 GB of temporary space. The optional `node test/accounts-browser.mjs` and `node test/documents-browser.mjs` tests use Playwright with Chromium and intercepted traffic. Set `STOREFRONT_BROWSER` to a local Chromium executable if needed.
+Run the website and gateway test suites in their respective folders. In the gateway directory, `node test/documents-local.mjs` runs the bundled Worker on local workerd, SQLite Durable Objects and emulated R2, with outbound requests disabled. Set `DECKERS_TEST_LARGE=1` for a complete 3 GB upload and verified readback with at least 12 GB of temporary space. The optional `node test/accounts-browser.mjs` and `node test/documents-browser.mjs` tests use Playwright with Chromium and intercepted traffic. Set `STOREFRONT_BROWSER` to a local Chromium executable if needed.
 
 The PostgreSQL integration tests require a dedicated empty disposable PostgreSQL 17 cluster on loopback port 55439 with the local test role `storefront_test`. Never point this suite at a store. From the root run
 

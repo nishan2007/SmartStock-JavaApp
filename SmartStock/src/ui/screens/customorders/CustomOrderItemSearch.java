@@ -163,7 +163,8 @@ public final class CustomOrderItemSearch {
     void acceptResults(long request, String query, List<ItemSearchOption> options) {
         if (!current(request, query)) return;
         model.clear();
-        options.forEach(model::addElement);
+        var orders=CustomOrders.ownerOf(field);
+        options.stream().filter(o->orders==null || orders.allowsOption(o)).forEach(model::addElement);
         if (!cart && model.size()==1 && !services.BarcodeNormalizer.reusedLabel(field.getText())) list.setSelectedIndex(0);
         showPopup(model.isEmpty() ? "No matching items or variants." : "");
     }

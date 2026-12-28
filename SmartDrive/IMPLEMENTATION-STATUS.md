@@ -1,8 +1,27 @@
 # SmartDrive implementation and acceptance status
 
-Reviewed against the agreed plan and implementation-report source on 9 November
-2026. This is an incomplete implementation, not a production acceptance record.
-Source tests do not establish installed Windows or physical-device behavior.
+The Windows implementation review below dates from 9 November 2026.
+The SmartDrive OS pilot adds a Linux guest and a Windows provisioning path.
+Production acceptance still requires the target network and equipment.
+
+## SmartDrive OS pilot
+
+The Windows server installer provisions encrypted SMB3 and HTTPS on a new
+Hyper-V VM. No Windows guest license or guest-side Windows service installation
+is required for scanner intake, Office conversion, cross-store sync or company
+OneDrive backup. Follow [setup](installer/setup/SETUP.md) and the
+[appliance build and test guide](os/README.md).
+
+| Area | Pilot checks | Check at the store |
+| --- | --- | --- |
+| Boot and provisioning | QEMU Secure Boot from ISO and VHDX, storage expansion, IMAPI setup media, isolated Windows provisioning fixtures | Hyper-V on the target host, vTPM, DHCP, connector certificate trust and heartbeat |
+| Scanning | Encrypted SMB3 uploads, credential rotation, ClamAV decisions, private quarantine and staff publication | Real definition refresh, device delivery and print-room workflow |
+| Optional Canon receiver | Dedicated switch and VLAN setup fixtures, reversed NIC order, mismatched MAC rejection, SMB1 over TCP 445 and 139, per-device source and credential enforcement, reboot and delivery to SMB3 | Physical network isolation, installed firmware, NTLMv2 support and a test scan from each machine |
+| Office | Sample DOCX, PPTX and XLSX documents rendered by sandboxed LibreOffice and checked for expected PDF text | Font substitution, complex print layouts and browser display |
+| Remote stores | Two isolated SmartDrive servers, HTTPS transfers in both directions, scoped export and read-only verified mirror | Live Access rules, real employee scope, WAN outage and reconnect at both stores |
+| OneDrive | Simulated Microsoft authentication and Graph transfers, hash verification and scoped restore | Company application permissions, retention, real upload and independent recovery drill |
+
+## Earlier Windows review
 
 Local production-library rehearsal completed on 8 November: 201 designs from the
 one store present here (87 badges, 72 business cards, 42 labels; 160,300,033
@@ -43,7 +62,7 @@ inventory still returns an authorization error on POS-SERVER02.
 | Requirement | Current evidence | Remaining work / acceptance |
 | --- | --- | --- |
 | Separate SmartDrive app with company branding | Branding/setup generator; installed rebrand planner and maintenance tool; ACL-preserving share recreation, protected journal, compatibility alias and workstation mapping/shortcut helper; Windows rename/hash/ACL/identity-stream fixture checks | Review rendered desktop/mobile screens; verify installed shortcut, native rebrand/share/service flow and workstation updates in the VM. Hostname/DNS changes are separate infrastructure operations. |
-| Dedicated VM/network device | VM/storage scripts and inventory; Gen2 Secure Boot/local-key-protector/vTPM setup with readback verification; host-management external-switch preflight and failure fixtures | Create/install the licensed guest; verify actual TPM/Secure Boot and boot, assign hostname/IP and check discovery. Current session lacks Hyper-V permission; ISO path is missing. |
+| Dedicated VM/network device | VM and storage scripts, Gen2 firmware checks and host switch preflight | Verify real hardware, hostname, IP and discovery. The legacy Windows guest option also requires licensed Windows media. |
 | 300 GB pilot and later 4 TB mirror | Storage readiness/planning/migration scripts; optional verified-copy expansion with shrink/space/health policy checks | D: rechecked with about 713 GB free. Create the VHDX, install the VM, and verify full migration/guest partition expansion on actual disks when available. No pilot VM has been deployed. |
 | Persistent workstation drive login | Credential Manager/enrollment tools, durable enrollment/revocation, typed account broker; scoped SMB connection/activity observation with persistent last-observed timestamps and failure handling | Verify installed service/session observation, two-client enrollment, reboot reconnect and employee handoff. |
 | Native apps and shared saves | SmartStudio file associations, native picker/paths, revision/save/rename tests | Install current artifacts and verify SmartStudio, Word and PowerPoint on two workstations, including disconnect recovery. |
@@ -71,7 +90,9 @@ acceptance are complete.
 
 ## Deployment inputs still needed
 
-The licensed Windows ISO path, an administrator-run Hyper-V setup, approved LAN
+The Windows guest option needs licensed Windows media. The [SmartDrive OS pilot](os/README.md)
+boots without Windows guest media and still needs real Hyper-V and client acceptance.
+Deployment inputs include an administrator-run Hyper-V setup, approved LAN
 network/switch/IP information, real HTTPS origins and Tunnel configuration, actual
 store IDs/library sources, the company OneDrive backup destination and server-only
 credentials, and access to two Windows clients plus the copier for acceptance.

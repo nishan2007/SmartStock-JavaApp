@@ -30,7 +30,8 @@ final class CustomOrderInventorySearch {
                 String text=query.getText().trim();if(text.isEmpty()){status.setText("Enter a name, SKU or barcode.");return;}
                 search.setEnabled(false);add.setEnabled(false);status.setText("Searching inventory…");
                 UiTaskRunner.submit(dialog,"custom-orders.inventory-search",()->LanApiClient.searchCatalog(text,quickPickPart ? "INVENTORY" : null),results->{
-                    products=results.stream().filter(CustomOrderInventoryBatch::supported).toList();model.setRowCount(0);
+                    var orders=CustomOrders.ownerOf(owner);
+                    products=results.stream().filter(p->orders==null || orders.allowsProduct(p.productId())).filter(CustomOrderInventoryBatch::supported).toList();model.setRowCount(0);
                     for(var p:products)model.addRow(new Object[]{CustomOrderInventoryBatch.displayName(p),p.size(),p.color(),p.sku(),p.price(),CustomOrderInventoryBatch.tracksStock(p) ? p.quantityOnHand() : CustomOrderInventoryBatch.typeLabel(p.productType())});
                     if(!products.isEmpty())table.setRowSelectionInterval(0,0);
                     search.setEnabled(true);add.setEnabled(!products.isEmpty());status.setText(products.isEmpty()?"No inventory items found.":quickPickPart?"Select a part to set its quantity.":"Selling price plus your print add-ons will be charged.");

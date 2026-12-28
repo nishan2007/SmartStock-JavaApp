@@ -28,6 +28,19 @@ public final class ProductVariantsDialog extends JDialog {
     private final JTable table=new JTable(model);
     private List<String> optionNames=new ArrayList<>(List.of("Color","Size","Flavor"));
     private LanApiClient.ProductGroup group;
+    private final Map<Object,ui.components.CustomerAccessButton> accessByRow=new IdentityHashMap<>();
+    private void editAccess() {
+        stopEditing();
+        int row=table.getSelectedRow();
+        if(row<0){JOptionPane.showMessageDialog(this,"Select a variant first.");return;}
+        int index=table.convertRowIndexToModel(row);
+        var button=accessByRow.computeIfAbsent(model.getDataVector().get(index),key->{
+            var picker=new ui.components.CustomerAccessButton("product");
+            picker.reset((Number)model.getValueAt(index,0));
+            return picker;
+        });
+        button.open(this);
+    }
     private final Runnable changed;
     private final JButton save=new JButton("Save variants");
     private String pendingKey,pendingFingerprint;
@@ -65,7 +78,9 @@ public final class ProductVariantsDialog extends JDialog {
         apply.addActionListener(e->applyOptions());generate.addActionListener(e->generate());attach.addActionListener(e->attach());
         remove.addActionListener(e->{stopEditing();int[] rows=table.getSelectedRows();for(int i=rows.length-1;i>=0;i--)model.removeRow(rows[i]);});
         picture.addActionListener(e->choosePicture());save.addActionListener(e->save());cancel.addActionListener(e->dispose());
-        for(JButton button:List.of(apply,generate,attach,remove,picture,cancel,save))actions.add(button);
+        JButton access=new JButton("Customer access…");
+        access.addActionListener(e->editAccess());
+        for(JButton button:List.of(apply,generate,attach,remove,picture,access,cancel,save))actions.add(button);
         add(actions,BorderLayout.SOUTH);Rectangle screen=getGraphicsConfiguration().getBounds();setSize(Math.min(1250,screen.width-60),Math.min(720,screen.height-80));setLocationRelativeTo(owner);
         load(selectedIds);
     }
@@ -133,7 +148,10 @@ public final class ProductVariantsDialog extends JDialog {
         request.add("additionalBarcodes",new Gson().toJsonTree(additionalBarcodes.getText().lines().map(String::trim).filter(value->!value.isEmpty()).toList()));
         for(int r=0;r<model.getRowCount();r++){JsonObject member=new JsonObject(),options=new JsonObject();boolean hasSeparator=false;for(int i=0;i<optionNames.size();i++){String option=optionNames.get(i),value=text(r,10+i);if(value.isBlank()&&!isStandardSeparator(option))throw new IllegalArgumentException("Fill every custom option value before saving.");if(isStandardSeparator(option)&&!value.isBlank())hasSeparator=true;options.addProperty(option,value);}if(optionNames.stream().anyMatch(ProductVariantsDialog::isStandardSeparator)&&!hasSeparator)throw new IllegalArgumentException("Each variant needs at least one Size, Color, or Flavor value.");member.add("options",options);
             if(model.getValueAt(r,0)!=null)member.addProperty("productId",((Number)model.getValueAt(r,0)).intValue());
-            else {JsonObject product=new JsonObject();if(department.getSelectedIndex()<0)throw new IllegalArgumentException("Choose a department for new variants.");product.addProperty("categoryId",departments.get(department.getSelectedIndex()).id());product.addProperty("itemTypeName",itemType.getText().trim());product.addProperty("brandName",brand.getText().trim());product.addProperty("shelfName",shelf.getText().trim());product.addProperty("sku",text(r,2));product.addProperty("barcode",text(r,3));product.addProperty("costPrice",new BigDecimal(text(r,4)));product.addProperty("price",new BigDecimal(text(r,5)));product.addProperty("quantity",Integer.parseInt(text(r,6)));product.addProperty("reorderLevel",Integer.parseInt(text(r,7)));product.addProperty("imageUrl",text(r,8));product.addProperty("description",text(r,9));product.add("additionalBarcodes",new JsonArray());member.add("product",product);}members.add(member);
+            else {JsonObject product=new JsonObject();if(department.getSelectedIndex()<0)throw new IllegalArgumentException("Choose a department for new variants.");product.addProperty("categoryId",departments.get(department.getSelectedIndex()).id());product.addProperty("itemTypeName",itemType.getText().trim());product.addProperty("brandName",brand.getText().trim());product.addProperty("shelfName",shelf.getText().trim());product.addProperty("sku",text(r,2));product.addProperty("barcode",text(r,3));product.addProperty("costPrice",new BigDecimal(text(r,4)));product.addProperty("price",new BigDecimal(text(r,5)));product.addProperty("quantity",Integer.parseInt(text(r,6)));product.addProperty("reorderLevel",Integer.parseInt(text(r,7)));product.addProperty("imageUrl",text(r,8));product.addProperty("description",text(r,9));product.add("additionalBarcodes",new JsonArray());member.add("product",product);}
+            var picker=accessByRow.get(model.getDataVector().get(r));
+            if(picker!=null && picker.change()!=null)member.add("customerAccess",new Gson().toJsonTree(picker.change()));
+            members.add(member);
         }request.add("members",members);if(members.isEmpty()&&group==null)throw new IllegalArgumentException("Keep at least one variant in the group.");save.setEnabled(false);
         String fingerprint=request.toString();if(!fingerprint.equals(pendingFingerprint)){pendingFingerprint=fingerprint;pendingKey=UUID.randomUUID().toString();pendingRequest=request;}String key=pendingKey;JsonObject payload=pendingRequest;
         new SwingWorker<Void,Void>(){

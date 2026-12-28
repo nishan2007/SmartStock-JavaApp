@@ -40,6 +40,7 @@ public final class CloudRowMirrorService {
             "product_merges", "product_merge_applications",
             "product_stock_commands", "product_stock_command_results",
             "product_tag_definitions", "product_groups", "products", "product_lifecycle_audit", "product_barcodes", "product_tags", "custom_order_items",
+            "item_customer_rules", "item_customer_accounts", "item_customer_types",
             "custom_order_item_barcodes", "custom_order_item_variants", "custom_order_item_variant_barcodes",
             "custom_order_print_materials", "custom_order_print_size_presets",
             "custom_order_design_placements", "employee_payroll_settings",

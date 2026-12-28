@@ -1,0 +1,3 @@
+SmartStudio 0.1.158
+
+Update SmartStock servers to 1.1.229 first. This update includes the matching SmartStock client library for the customer-specific item access release.

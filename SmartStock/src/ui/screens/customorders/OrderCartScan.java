@@ -184,6 +184,11 @@ final class OrderCartScan extends JPanel {
                 ItemSearchOption choice=null;
                 try{
                     var result=get();
+                    var owner=CustomOrders.ownerOf(OrderCartScan.this);
+                    if(owner!=null) result=new Result(result.options().stream().filter(m->m.stock()!=null
+                            ?owner.allowsProduct(m.stock().productId())
+                            :owner.allowsOption(new ItemSearchOption(m.item().customItemId(),m.variant()==null?null:m.variant().variantId(),"")))
+                            .toList(),result.choose(),result.suggestions().stream().filter(owner::allowsOption).toList());
                     if(!result.suggestions().isEmpty()){
                         var choices=result.suggestions();
                         choice=(ItemSearchOption)JOptionPane.showInputDialog(OrderCartScan.this,

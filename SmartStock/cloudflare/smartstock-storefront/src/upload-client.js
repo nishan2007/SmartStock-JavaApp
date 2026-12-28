@@ -60,7 +60,7 @@ function add(selected){
     if(!f.name.includes('.')||!account.extensions.split(' ').includes(f.name.split('.').pop().toLowerCase()))return message('Unsupported file. Check the supported formats below the file picker.');
     if(!f.size||f.size>2e9)return message('Select non-empty files of 2 GB or less.');
     size+=f.size;
-    if(size>5e9)return message('This would exceed 5 GB. Send the remaining files separately.');
+    if(size>3e9)return message('This would exceed 3 GB. Send the remaining files separately.');
   }
   message('');files.push(...next);render();
 }

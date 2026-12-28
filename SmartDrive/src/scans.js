@@ -25,7 +25,7 @@ function validContent(bytes, extension) {
     return ['49492a00', '4d4d002a'].includes(bytes.subarray(0, 4).toString('hex'));
 }
 
-export function scanIntake({ scanners, storeRoots, stateRoot, copyClosed, malwareCheck, resetAcl,
+export function scanIntake({ scanners, storeRoots, stateRoot, copyClosed, malwareCheck, resetAcl, prepareDestination, isClosed,
     isEnabled = async () => true, maxBytes = 50 * 1024 * 1024 }) {
     if (!isAbsolute(stateRoot) || Object.values(storeRoots).some(root => inside(root, stateRoot))) {
         throw new Error('Scanner state must be an absolute directory outside staff storage.');
@@ -53,6 +53,7 @@ export function scanIntake({ scanners, storeRoots, stateRoot, copyClosed, malwar
 
     async function handle(scanner, job) {
         const source = join(scanner.work, job);
+        if (isClosed && !await isClosed(scanner, job)) return;
         const original = await lstat(source);
         if (!original.isFile() || original.isSymbolicLink() || original.nlink !== 1) {
             throw new Error('Invalid scanner upload.');
@@ -107,6 +108,7 @@ export function scanIntake({ scanners, storeRoots, stateRoot, copyClosed, malwar
         await plainDirectory(scans);
         await mkdir(destination, { recursive: true });
         const destinationVolume = await plainDirectory(destination);
+        if (prepareDestination) await prepareDestination(destination);
         if (sourceVolume.dev !== workVolume.dev || workVolume.dev !== destinationVolume.dev) {
             throw new Error('Scanner intake, state and publishing folders must share a volume.');
         }

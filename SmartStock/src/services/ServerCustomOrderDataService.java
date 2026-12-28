@@ -370,6 +370,8 @@ public final class ServerCustomOrderDataService {
                  PreparedStatement accountTransactionPs = conn.prepareStatement(accountTransactionSql)) {
                 if (!webIntake) DeviceContextService.requireOrdersAllowed(conn);
                 lockInventoryForOrder(conn,request);
+                ItemCustomerAccess.checkLines(conn, oneTimeCustomer || expenseAuthorization != null ||
+                        request.selectedCustomer() == null ? null : request.selectedCustomer().customerId(), request.lines());
                 boolean storeExpense = CustomOrderStoreExpense.METHOD.equals(request.paymentMethod());
                 if (storeExpense != (expenseAuthorization != null)) throw new SQLException("Store expense authorization is required.");
                 if (storeExpense && (conn.getAutoCommit() || oneTimeCustomer || !"FINAL".equals(request.pricingState())

@@ -6,7 +6,8 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { storageReserve } from './storage-reserve.js';
 
-export function officePreviews({ cacheRoot, convert, maxCacheBytes = 1024 * 1024 * 1024, minimumFreeBytes }) {
+export function officePreviews({ cacheRoot, convert, maxCacheBytes = 1024 * 1024 * 1024, minimumFreeBytes, spreadsheets = false }) {
+    const formats = new Set(spreadsheets ? ['.docx', '.pptx', '.xlsx'] : ['.docx', '.pptx']);
     const requireSpace = storageReserve(minimumFreeBytes);
     if (!isAbsolute(cacheRoot)) throw new Error('Office preview cache requires a private absolute path.');
     if (!Number.isSafeInteger(maxCacheBytes) || maxCacheBytes < 32 * 1024 * 1024) {
@@ -25,7 +26,7 @@ export function officePreviews({ cacheRoot, convert, maxCacheBytes = 1024 * 1024
         const entries = [];
         let total = 0;
         for (const name of await readdir(cacheRoot)) {
-            if (!/^[a-f0-9]{64}\.(?:docx|pptx)\.pdf$/u.test(name)) continue;
+            if (!/^[a-f0-9]{64}\.(?:docx|pptx|xlsx)\.pdf$/u.test(name)) continue;
             const path = join(cacheRoot, name);
             const info = await lstat(path);
             if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error('Invalid Office preview cache.');
@@ -42,7 +43,7 @@ export function officePreviews({ cacheRoot, convert, maxCacheBytes = 1024 * 1024
         if (total + required > maxCacheBytes) throw new Error('Office preview cache is busy or full. Try again.');
     }
     const preview = async (handle, extension, size) => {
-        if (!['.docx', '.pptx'].includes(extension) || size < 1 || size > 64 * 1024 * 1024) {
+        if (!formats.has(extension) || size < 1 || size > 64 * 1024 * 1024) {
             throw new Error('Document exceeds the Office preview limit.');
         }
         if (captures >= 2) throw new Error('Office preview conversion is busy. Try again.');
@@ -131,6 +132,7 @@ export function officePreviews({ cacheRoot, convert, maxCacheBytes = 1024 * 1024
             }
         }
     };
+    preview.supports = extension => formats.has(extension);
     preview.status = () => ({
         state: converting ? 'converting' : active.size ? 'queued' : lastResult?.result === 'failed' ? 'needs-attention' : 'idle',
         active: converting, queued: Math.max(0, active.size - converting), captures,

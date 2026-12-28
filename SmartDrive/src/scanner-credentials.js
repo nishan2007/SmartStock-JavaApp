@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { scannerPassword } from './scanner-enrollment.js';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
@@ -52,9 +53,10 @@ export function scannerCredentials({ root, scanners, broker }) {
             const rotate = action === 'rotate';
             const disabled = rotate ? previous.disabled : action === 'disable';
             await save(id, { disabled, status: rotate ? 'rotating' : disabled ? 'disabling' : 'enabling' });
-            const password = rotate ? 'Sd!9' + randomBytes(24).toString('base64url') : undefined;
+            const password = rotate ? scannerPassword(scanner) : undefined;
             try {
                 await broker({ action: 'scanner-' + action, account: scanner.account,
+                    ...(rotate && scanner.smb1 ? { copierIp: scanner.reservedAddress } : {}),
                     ...(rotate ? { password, disabled } : {}) });
                 await save(id, { disabled, status: disabled ? 'disabled' : 'active' });
                 return rotate ? { account: scanner.account, password, disabled } : { disabled };

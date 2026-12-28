@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {validUpload} from '../cloudflare/smartstock-installer-portal/src/releases.js';
+import {retainInstaller} from './hosted-release-retention.mjs';
 
 export async function fileHash(path) {
   const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex');
@@ -72,6 +73,10 @@ export async function publishInstaller({artifact,version,buildNumber,platform,en
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   const [artifact,version,build,platform]=process.argv.slice(2);
   if(!artifact||!version||!build||!platform){console.error('Usage: node publish-installer.mjs <installer> <version> <build-number> <windows|mac>');process.exitCode=2;}
-  else try{await publishInstaller({artifact,version,buildNumber:Number(build),platform,endpoint:process.env.SMARTSTOCK_INSTALLER_PORTAL_URL||'https://downloads.deckers.gy',secret:process.env.SMARTSTOCK_INSTALLER_PUBLISH_KEY});}
+  else try{
+    const endpoint=process.env.SMARTSTOCK_INSTALLER_PORTAL_URL||'https://downloads.deckers.gy';
+    const published=await publishInstaller({artifact,version,buildNumber:Number(build),platform,endpoint,secret:process.env.SMARTSTOCK_INSTALLER_PUBLISH_KEY});
+    if(new URL(endpoint).origin==='https://downloads.deckers.gy')await retainInstaller(published);
+  }
   catch(error){console.error(error.message);process.exitCode=1;}
 }

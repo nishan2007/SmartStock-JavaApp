@@ -1,0 +1,5 @@
+hv_vmbus hv_storvsc hv_netvsc hyperv_drm hyperv-keyboard
+virtio_net virtio_blk virtio_scsi sd_mod sr_mod ahci ata_piix isofs ext4
+nvme e1000 e1000e igc r8169 xhci_pci usbhid usb_storage nls_utf8
+crc32c_generic crc32c_intel efivarfs loop squashfs
+nf_tables nft_ct

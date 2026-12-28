@@ -56,6 +56,22 @@ acceptance can leave a staged, unlisted ZIP. Omit `-Publish` for a local-only
 acceptance run. This workflow covers the Windows updater and desktop launch.
 Live server, store hardware, and platform-specific checks still apply.
 
+### Local Windows disk usage
+
+After verified publication, the Windows publisher tracks update ZIPs and
+SmartStudio update EXEs separately under `%LOCALAPPDATA%/SmartStock/release-retention`.
+Use the default `release-runs` root and a separate output folder per version.
+The publisher keeps the two highest recorded versions per app. It checks the
+package hashes before removing older recorded packages and generated binaries
+in their dedicated build and test directories. Logs and sidecars remain.
+If a retained package changes or goes missing, inspect the warning before
+the next release. Cleanup failures do not undo a successful publication.
+
+This applies to managed local release runs and recognized scratch paths only.
+Custom archives, hosted downloads, installed apps, macOS packages, unpublished
+builds and unrecorded packages are outside automatic cleanup. Keep any long-term
+copies outside the working folders using `-ArchiveDirectory`.
+
 On macOS, run `bash SmartStock/tools/package-macos-release.sh`. Inspect the app
 bundle, update ZIP, and DMG. Build/install validation must take place on macOS;
 a Windows build or Bash syntax check does not validate a Mac release. If signing
@@ -170,5 +186,30 @@ Verify published metadata against exact size, SHA-256, version, build and object
 path. The app ZIP and permanent first-install selection are separate publications.
 If installer publication fails after the app row succeeds, retry only the
 installer publisher. Never rebuild different bytes under a published version.
+
+### Latest-only hosted downloads
+
+The repository's verified Windows publisher and full Bash publisher retire older
+SmartStock or SmartStudio update rows for the same product and platform after
+the verified replacement is published. They keep the metadata as unpublished
+history, confirm there are no remaining published references, then remove the
+superseded objects from R2. The production SmartStock installer CLI separately
+checks the selected manifest before removing older installers for that platform.
+Models, register setup and separately pinned SmartStudio setup are independent.
+Local build retention is unchanged. Old hosted links stop working after cleanup.
+
+Use the release operator's existing Wrangler login with the update-download
+Worker dependencies installed, or configure CLOUDFLARE_ACCOUNT_ID and
+CLOUDFLARE_API_TOKEN for R2 object read and write. Keep credentials off registers.
+If cleanup fails after publication, check the live selection before retrying.
+The next successful run also checks orphaned objects from retired update rows.
+Do not publish the same version again just to repeat cleanup.
+
+Stage-only uploads and manual SQL or dashboard changes do not invoke the hooks.
+For a manually published update, after full verification and readback, pass the
+verified single release JSON object on stdin to
+`node SmartStock/tools/hosted-release-retention.mjs` with the same protected
+publisher environment. Keep first-install packages available independently.
+
 Update the store server first, then registers. Publishing does not update or
 restart running installations.

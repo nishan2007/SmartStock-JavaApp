@@ -1,10 +1,43 @@
 import assert from 'node:assert/strict';
-import { copyFile, link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { backupLibrary } from '../src/backup.js';
 import { createHash } from 'node:crypto';
+
+test('appliance captures changes with preserved file times and skips unchanged copies after reboot',
+    { skip: process.platform !== 'linux' }, async t => {
+        const base = await mkdtemp(join(tmpdir(), 'drive-appliance-walk-'));
+        t.after(() => rm(base, { recursive: true, force: true }));
+        const root = join(base, 'local');
+        await mkdir(root);
+        const config = { platform: 'smartdrive-os', storeRoots: { 1: root },
+            stateRoot: join(base, 'private'), recoveryRoot: join(base, 'recovery'), minimumFreeBytes: 0 };
+        const file = join(root, 'note.txt');
+        const savedTime = new Date('2025-04-01T10:00:00Z');
+        await writeFile(file, 'first');
+        await utimes(file, savedTime, savedTime);
+        await writeFile(join(root, 'other.txt'), 'other');
+        const backup = backupLibrary(config);
+        await backup.captureFolder('1', []);
+        await backup.captureFolder('1', []);
+        assert.equal((await backup.versions()).length, 2);
+        await writeFile(file, 'later');
+        await utimes(file, savedTime, savedTime);
+        await backup.captureFolder('1', []);
+        const catalog = (await backup.versions()).sort((a, b) => a.sequence - b.sequence);
+        assert.deepEqual(catalog.map(version => version.sequence), [1, 2, 3]);
+        assert.equal(catalog[2].sha256, createHash('sha256').update('later').digest('hex'));
+        // An unchanged tree can be checked without allocating new snapshots.
+        const restarted = backupLibrary({ ...config, minimumFreeBytes: Number.MAX_SAFE_INTEGER });
+        await restarted.captureFolder('1', []);
+        await writeFile(file, 'first');
+        await utimes(file, savedTime, savedTime);
+        await assert.rejects(restarted.captureFolder('1', []), AggregateError);
+        await backup.captureFolder('1', []);
+        assert.equal((await backup.versions()).length, 4);
+    });
 
 test('queues healthy files when another entry fails and succeeds after the failing entry is removed', async t => {
     const root = await mkdtemp(join(tmpdir(), 'smartdrive-partial-backup-'));

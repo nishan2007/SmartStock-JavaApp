@@ -67,10 +67,15 @@ final class CustomOrderWebIntake {
         try {
             return switch (text(body, "action", 30)) {
                 case "SEARCH" -> Map.of("items", search(c, store, text(body, "query", 150),
-                        flag(body,"inventoryOnly"), flag(body,"scanned")));
+                        flag(body,"inventoryOnly"), flag(body,"scanned"), access(c,body)));
                 case "VARIANTS" -> variants(c, store, body);
                 case "PRINT" -> printCatalog(c, text(body, "materialId", 20));
-                case "QUICK_PICKS" -> Map.of("quickPicks", CustomOrderQuickPicks.options(c));
+                case "QUICK_PICKS" -> {
+                    var filter=access(c,body);
+                    yield Map.of("quickPicks", CustomOrderQuickPicks.options(c).stream()
+                            .filter(option -> filter.quick(option.quote())).toList());
+                }
+                case "CHECK_ITEMS" -> checkItems(c,readDraft(body));
                 case "CUSTOMERS" -> Map.of("customers", searchCustomers(c, text(body, "query", 150)));
                 case "EXPENSE_ACCOUNT" -> {
                     requireExpensePermission(permissions);
@@ -97,6 +102,32 @@ final class CustomOrderWebIntake {
         }
     }
 
+    private static ItemCustomerAccess.Filter access(Connection c,JsonObject body)throws SQLException {
+        return ItemCustomerAccess.filter(c,JSON.fromJson(body.get("customerId"),Integer.class));
+    }
+
+    private static Integer account(Draft draft) {
+        return draft.storeExpense()!=null || draft.customer()==null ? null : draft.customer().id();
+    }
+
+    private static List<Boolean> checkItems(Connection c,Draft draft)throws SQLException {
+        var filter=ItemCustomerAccess.filter(c,account(draft));
+        var result=new ArrayList<Boolean>();
+        var picks=new HashMap<Long,Boolean>();
+        if(draft.units().stream().anyMatch(u->"QUICK".equals(u.source())))
+            for(var pick:CustomOrderQuickPicks.options(c))
+                picks.put(pick.id(),pick.quote()!=null && filter.quick(pick.quote()));
+        for(var unit:draft.units()) {
+            result.add(switch(unit.source()) {
+                case "INVENTORY" -> filter.product(positiveId(unit.itemId()));
+                case "CATALOG" -> filter.custom(unit.itemId(),unit.variantId());
+                case "QUICK" -> picks.getOrDefault(unit.itemId(),false);
+                default -> true;
+            });
+        }
+        return result;
+    }
+
     private static Draft readDraft(JsonObject body) {
         Draft draft = JSON.fromJson(body.get("draft"), Draft.class);
         if (draft == null || draft.units() == null || draft.units().isEmpty() || draft.units().size() > MAX_UNITS)
@@ -105,7 +136,7 @@ final class CustomOrderWebIntake {
     }
 
     private static List<CatalogItem> search(Connection c, int location, String query, boolean inventoryOnly,
-                                            boolean scanned) throws SQLException {
+                                            boolean scanned, ItemCustomerAccess.Filter filter) throws SQLException {
         var found = new LinkedHashMap<String, CatalogItem>();
         try (var p = c.prepareStatement("""
                 SELECT p.product_id,p.group_id,COALESCE(g.name,p.name),p.sku,p.size,p.color,
@@ -130,6 +161,7 @@ final class CustomOrderWebIntake {
             try (var rows=p.executeQuery()) {
                 while (rows.next()) {
                     long id=rows.getLong(1);
+                    if (!filter.product(id)) continue;
                     Object group=rows.getObject(2);
                     found.putIfAbsent("inventory:"+(group==null?id:group), new CatalogItem("INVENTORY",id,
                             rows.getString(3),group==null?describe(rows.getString(5),rows.getString(6),rows.getString(4)):"Choose variants",
@@ -139,10 +171,10 @@ final class CustomOrderWebIntake {
         }
         if (!inventoryOnly && !query.isBlank()) {
             var items = new HashMap<Long, CustomItemOption>();
-            for (var item : listActiveItems(c)) items.put(item.customItemId(),item);
+            for (var item : listActiveItems(c)) if(filter.visible(item.customItemId(),item.hasVariants())) items.put(item.customItemId(),item);
             if (scanned) {
                 var match=lookupCustomItem(c,query);
-                if (match!=null && items.containsKey(match.customItemId())) {
+                if (match!=null && filter.custom(null,match.customVariantId()) && items.containsKey(match.customItemId())) {
                     var item=items.get(match.customItemId());
                     found.putIfAbsent("custom:"+item.customItemId(), new CatalogItem("CATALOG",item.customItemId(),
                             item.name(),describe(item.size(),item.color(),item.sku()),match.customVariantId()));
@@ -150,7 +182,7 @@ final class CustomOrderWebIntake {
             } else {
                 for (var match:searchCustomItems(c,query)) {
                     var item=items.get(match.customItemId());
-                    if (item!=null) found.putIfAbsent("custom:"+item.customItemId(), new CatalogItem("CATALOG",item.customItemId(),
+                    if (item!=null && filter.custom(null,match.customVariantId())) found.putIfAbsent("custom:"+item.customItemId(), new CatalogItem("CATALOG",item.customItemId(),
                             item.name(),describe(item.size(),item.color(),item.sku()),match.customVariantId()));
                 }
             }
@@ -160,18 +192,21 @@ final class CustomOrderWebIntake {
 
     private static Object variants(Connection c,int store,JsonObject body) throws SQLException {
         long id=Long.parseLong(text(body,"itemId",20));
+        var filter=access(c,body);
         if ("INVENTORY".equals(text(body,"source",20))) {
+            if(!filter.product(id)) throw ItemCustomerAccess.denied("inventory item");
             Product item=product(c,store,id,false);
             if (item.group()==null) return Map.of("variants",List.of(toVariant(item)));
             try (var p=c.prepareStatement(PRODUCT_SQL+" AND p.group_id=? ORDER BY p.size,p.color,p.product_id LIMIT 200")) {
                 p.setInt(1,store);p.setObject(2,item.group());
                 var variants=new ArrayList<Variant>();
-                try (var rows=p.executeQuery()) { while(rows.next()) variants.add(toVariant(readProduct(rows))); }
+                try (var rows=p.executeQuery()) { while(rows.next()) { var entry=readProduct(rows); if(filter.product(entry.id())) variants.add(toVariant(entry)); } }
                 return Map.of("variants",variants);
             }
         }
         var item=customItem(c,id);
-        return Map.of("item",item,"variants",listActiveVariants(c,id).stream().map(v->new Variant(v.variantId(),
+        if(!filter.visible(id,item.hasVariants())) throw ItemCustomerAccess.denied("custom item");
+        return Map.of("item",item,"variants",listActiveVariants(c,id).stream().filter(v->filter.custom(id,v.variantId())).map(v->new Variant(v.variantId(),
                 describe(v.name(),v.effectiveSize(),v.effectiveColor()),v.effectiveSize(),v.effectiveColor(),
                 v.fixedPrice()==null?item.fixedPrice():v.fixedPrice(),null)).toList());
     }
@@ -260,6 +295,7 @@ final class CustomOrderWebIntake {
             p.setInt(1,store);try(var r=p.executeQuery()){if(r.next())round=r.getBoolean(1);}
         }
         total=CurrencyFormatter.customOrderTotal(total,round);
+        ItemCustomerAccess.checkLines(c,account(draft),lines);
         return new Quote(List.copyOf(lines),amount(total,"order total",false));
     }
 

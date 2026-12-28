@@ -1,0 +1,4 @@
+::sysinit:/opt/drive/os/guest/boot
+::respawn:/opt/drive/os/guest/start
+::ctrlaltdel:/sbin/reboot
+::shutdown:/opt/drive/os/guest/stop

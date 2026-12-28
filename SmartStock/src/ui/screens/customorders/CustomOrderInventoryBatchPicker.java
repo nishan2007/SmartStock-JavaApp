@@ -156,6 +156,9 @@ final class CustomOrderInventoryBatchPicker {
         query.selectAll();
         UiTaskRunner.submit(dialog, "custom-orders.inventory-batch-search",
                 () -> lookup(term), matches -> {
+                    var orders=CustomOrders.ownerOf(dialog);
+                    if(orders!=null) matches=new Results(matches.products().stream()
+                            .filter(p->orders.allowsProduct(p.productId())).toList(),matches.exact());
                     if(!term.equals(query.getText().trim())){
                         search.setEnabled(true);
                         status.setText("Press Enter to search the new code.");
@@ -181,7 +184,7 @@ final class CustomOrderInventoryBatchPicker {
                             resultsTable.setRowSelectionInterval(index,index);
                             selectResult(true);
                         }
-                    } else if(enter&&matches.exact())selectResult(true);
+                    } else if(enter&&matches.exact()&&!results.rows.isEmpty())selectResult(true);
                 }, failure -> {
                     search.setEnabled(true);
                     status.setText("Search failed. " + failure.getMessage());

@@ -61,6 +61,7 @@ public final class CustomOrderItems extends JFrame {
 
     private final LoadingStatePanel loadingState=new LoadingStatePanel();
 
+    private final ui.components.CustomerAccessButton itemAccess=new ui.components.CustomerAccessButton("item");
     private final DefaultTableModel itemModel=model("ID","Item","Size","Color","SKU","Department","Item Type","Brand","Pricing","Price","Variants","Qty","Reorder","Active","Sell in POS");
     private final JTable itemTable=new JTable(itemModel);private final TableRowSorter<DefaultTableModel>itemSorter=new TableRowSorter<>(itemModel);private final JTextField search=new JTextField();
     private final JTextField name=new JTextField(),size=new JTextField(),color=new JTextField(),sku=new JTextField(),barcode=new JTextField(),price=new JTextField(),quantity=new JTextField("0"),reorder=new JTextField("0"),maxWidth=new JTextField(),maxLength=new JTextField(),templateWidth=new JTextField(),templateHeight=new JTextField();
@@ -295,6 +296,7 @@ public final class CustomOrderItems extends JFrame {
         row(stock,1,"Reorder level",reorder);
         row(stock,2,"",variants);
         row(stock,3,"",active);
+        row(stock,4,"Customer access",itemAccess);
         JPanel template = fields();
         row(template,0,"Template width",templateWidth);
         row(template,1,"Template height",templateHeight);
@@ -309,7 +311,7 @@ public final class CustomOrderItems extends JFrame {
     }
 
     private List<?> itemDraft() {
-        return java.util.Arrays.asList(name.getText(), size.getText(), color.getText(), barcode.getText(),
+        return java.util.Arrays.asList(itemAccess.change(), name.getText(), size.getText(), color.getText(), barcode.getText(),
                 extraBarcodes.getText(), description.getText(), department.getSelectedDepartmentName(),
                 classification.itemTypeName(), classification.brandName(), serviceCategory.getSelectedItem(), printTypes.selection(),
                 productType.getSelectedItem(), pricingType.getSelectedItem(), price.getText(), areaUnit.getSelectedItem(),
@@ -446,6 +448,7 @@ public final class CustomOrderItems extends JFrame {
     private void renderPresets(Long id){presetModel.setRowCount(0);if(id==null)return;for(var x:state.presets())if(x.materialId()==id)presetModel.addRow(new Object[]{x.presetId(),x.name(),x.pricingMode(),money(x.price()),x.active(),x.widthIn(),x.heightIn()});}
 
     private void loadItem(LanCustomOrderCatalogAdminService.Item x){
+        itemAccess.reset(x.itemId());
         printTypes.setSelection(new PrintTypePicker.Selection(new java.util.HashSet<>(state.methods(x.itemId()))));
         itemId=x.itemId();sellInPos.setSelected(x.sellInPos());serviceCategory.setSelectedItem(services.CustomItemCategories.choice(GSON.toJsonTree(x).getAsJsonObject(),state.customCategories()));loadHeatingPresets(x.heatingPresets(), x.heatingSettings());name.setText(x.name());size.setText(x.size());color.setText(x.color());sku.setText(x.sku());barcode.setText(x.barcode());description.setText(x.description());department.setSelectedDepartment(x.categoryId(),x.categoryName());classification.setValues(x.categoryId(),x.itemType(),x.brand());image.setFallbackPictures(ui.helpers.CustomItemPictures.variants(x));image.setImageUrl(x.imageUrl());image.setAdditionalImageUrls(x.additionalImageUrls());shirtConfig=x.shirtDesignerConfig().deepCopy();loadShirtFields();productType.setSelectedItem(x.productType());pricingType.setSelectedItem(x.pricingType());price.setText(money(x.fixedPrice()));areaUnit.setSelectedItem(x.areaPriceUnit());dimensionUnit.setSelectedItem(x.dimensionUnit());maxWidth.setText(money(x.maxWidth()));maxLength.setText(money(x.maxLength()));templateWidth.setText(money(x.templateWidth()));templateHeight.setText(money(x.templateHeight()));templateUnit.setSelectedItem(x.templateUnit());templateUsesOrderArea.setSelected(x.templateUsesOrderArea());quantity.setText(money(x.quantity()));reorder.setText(money(x.reorderLevel()));variants.setSelected(x.hasVariants());active.setSelected(x.active());extraBarcodes.setText(String.join("\n",x.extraBarcodes()));fieldState();}
     private void saveItem(Editor dialog, Runnable updateActions){
@@ -485,6 +488,7 @@ public final class CustomOrderItems extends JFrame {
             String customCategoryId=serviceCategory.getSelectedItem() instanceof services.CustomItemCategories.Choice choice?choice.id():"";
             var heating = isSublimation ? readHeatingPresets() : null;
             var methods = printTypes.selection().types();
+            var accessChange=itemAccess.change();
             boolean saveMethods = printTypes.isEnabled() && (targetId == null ||
                     !methods.equals(new java.util.HashSet<>(state.methods(targetId))));
             JsonObject shirtSetup=currentShirtConfig();String canvasUnit=(String)templateUnit.getSelectedItem();
@@ -497,11 +501,13 @@ public final class CustomOrderItems extends JFrame {
                 List<String> extras=ProductImageHelper.uploadAdditionalImages(sourceExtras,new ProductImageHelper.ProductImageNaming(itemName,brand,itemType,itemSize,""),"CUSTOM_ITEM");
                 var request=new LanCustomOrderCatalogAdminService.ItemSave(targetId,itemName,itemSize,itemColor,primaryBarcode,itemDescription,imageUrl,selectedProductType,selectedPricingType,itemPrice,selectedAreaUnit,selectedDimensionUnit,width,length,hasVariants,itemQuantity,reorderLevel,isActive,categoryId,itemType,brand,allowPos,codes,extras,canvasWidth,canvasHeight,canvasUnit,orderArea,isShirt,shirtSetup,isSublimation,isBusinessCards,isLargeFormatPrinting,isLaser,customCategoryId,null,heating);
                 var payload = GSON.toJsonTree(request).getAsJsonObject();
+                if(accessChange!=null) payload.add("customerAccess",GSON.toJsonTree(accessChange));
                 if (saveMethods) payload.add("printTypes", GSON.toJsonTree(methods));
                 return new ItemMutationResult(mutate(saveMethods ? "SAVE_ITEM_WITH_PRINT_TYPES" : "SAVE_ITEM",
                         "item",payload),imageUrl,extras);
             }, result -> reloadAfterSaved(dialog, () -> {
                 itemId = result.id();
+                itemAccess.reset(itemId);
                 if (!isSublimation) loadHeatingPresets(null, null);
                 image.setImageUrl(result.imageUrl());
                 image.setAdditionalImageUrls(result.additionalImageUrls());
@@ -555,6 +561,7 @@ public final class CustomOrderItems extends JFrame {
     }
 
     private void clearItem(){
+        itemAccess.reset(null);
         printTypes.setSelection(new PrintTypePicker.Selection(java.util.Set.of()));
         serviceCategory.setSelectedItem(services.CustomItemCategory.NONE);loadHeatingPresets(null, null);image.setFallbackPictures(List.of());shirtConfig=new JsonObject();loadShirtFields();itemId=null;name.setText("");size.setText("");color.setText("");sku.setText("");barcode.setText("");description.setText("");extraBarcodes.setText("");department.setSelectedDepartmentByName("Custom");classification.clearSelection();image.setImageUrl("");image.setAdditionalImageUrls(List.of());productType.setSelectedItem("INVENTORY");pricingType.setSelectedItem("VARIABLE");price.setText("");areaUnit.setSelectedIndex(0);dimensionUnit.setSelectedIndex(0);maxWidth.setText("");maxLength.setText("");templateWidth.setText("");templateHeight.setText("");templateUnit.setSelectedItem("IN");templateUsesOrderArea.setSelected(false);quantity.setText("0");reorder.setText("0");variants.setSelected(false);sellInPos.setSelected(false);active.setSelected(true);fieldState();}
     private void fieldState(){boolean inventory="INVENTORY".equals(productType.getSelectedItem()),has=variants.isSelected(),area="AREA".equals(pricingType.getSelectedItem()),priced=!"VARIABLE".equals(pricingType.getSelectedItem())&&!has;price.setEnabled(priced);quantity.setEnabled(inventory&&!has);reorder.setEnabled(inventory&&!has);areaUnit.setEnabled(area);dimensionUnit.setEnabled(area);maxWidth.setEnabled(area);maxLength.setEnabled(area);templateUsesOrderArea.setEnabled(area);if(!area)templateUsesOrderArea.setSelected(false);image.setEnabled(true);}
@@ -787,6 +794,7 @@ public final class CustomOrderItems extends JFrame {
         private final JButton save, deactivate, photo;
         private Long variantId;
 
+        private final ui.components.CustomerAccessButton variantAccess=new ui.components.CustomerAccessButton("variant");
         VariantEditor(Window owner, LanCustomOrderCatalogAdminService.Item parent,
                       LanCustomOrderCatalogAdminService.Variant variant, Runnable reload) {
             this.parent = parent;
@@ -833,6 +841,7 @@ public final class CustomOrderItems extends JFrame {
             row(stock,1,"Reorder",reorder);
             JPanel status = fields();
             row(status,0,"",active);
+            row(status,1,"Customer access",variantAccess);
 
             JPanel template = fields();
             row(template,0,"Template width",templateWidth);
@@ -855,6 +864,7 @@ public final class CustomOrderItems extends JFrame {
 
         private void load(LanCustomOrderCatalogAdminService.Variant variant) {
             variantId = variant.variantId();
+            variantAccess.reset(variantId);
             variantName.setText(variant.name());
             variantSize.setText(variant.size());
             variantColor.setText(variant.color());
@@ -877,6 +887,7 @@ public final class CustomOrderItems extends JFrame {
 
         private void reset() {
             variantId = null;
+            variantAccess.reset(null);
             for (JTextField field : List.of(variantName, variantSize, variantColor, variantBrand, barcode,
                     price, templateWidth, templateHeight)) field.setText("");
             extraBarcodes.setText("");
@@ -895,7 +906,7 @@ public final class CustomOrderItems extends JFrame {
         }
 
         private List<?> draft() {
-            return java.util.Arrays.asList(variantName.getText(), variantSize.getText(), variantColor.getText(), variantBrand.getText(),
+            return java.util.Arrays.asList(variantAccess.change(), variantName.getText(), variantSize.getText(), variantColor.getText(), variantBrand.getText(),
                     barcode.getText(), extraBarcodes.getText(), price.getText(), quantity.getText(), reorder.getText(),
                     templateWidth.getText(), templateHeight.getText(), templateUnit.getSelectedIndex(),
                     areaSizing(), active.isSelected(), image.getImageUrl(), image.getAdditionalImageUrls());
@@ -925,6 +936,7 @@ public final class CustomOrderItems extends JFrame {
         private void save() {
             try {
                 Long id = variantId;
+                var accessChange=variantAccess.change();
                 String variantName = this.variantName.getText(), size = variantSize.getText(), color = variantColor.getText(),
                         brand = variantBrand.getText(), primaryBarcode = barcode.getText(), sourceImage = image.getImageUrl();
                 List<String> sourceExtras = image.getAdditionalImageUrls();
@@ -946,7 +958,9 @@ public final class CustomOrderItems extends JFrame {
                     var request = new LanCustomOrderCatalogAdminService.VariantSave(id, parent.itemId(), variantName,
                             size, color, brand, primaryBarcode, url, amount, qty, reorderLevel, enabled, extraCodes,
                             extras, width, height, unit, useArea);
-                    return mutate("SAVE_VARIANT", "variant", request);
+                    var payload=GSON.toJsonTree(request).getAsJsonObject();
+                    if(accessChange!=null) payload.add("customerAccess",GSON.toJsonTree(accessChange));
+                    return mutate("SAVE_VARIANT", "variant", payload);
                 }, saved -> reloadAfterSaved(dialog, () -> {
                     reload.run();
                     dialog.setBusy(false);

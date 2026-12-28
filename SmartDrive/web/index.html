@@ -20,8 +20,13 @@
         </div>
         <div class="account-form">
             <h2>Employee sign in</h2>
-            <p class="muted">Use your existing staff account.</p>
+            <p id="signInHint" class="muted">Use your existing staff account.</p>
             <button id="activate" hidden>Activate this browser</button>
+            <form id="pairBrowser" hidden>
+                <p class="muted">In SmartStock, open Device Management → Mobile Management → Pair phone. Choose Employee History for this browser and use the link within 10 minutes.</p>
+                <label>Single-use pairing link<input id="pairLink" type="password" autocomplete="off" maxlength="2048" required></label>
+                <button>Pair this browser</button>
+            </form>
             <form id="login" hidden>
                 <label>Employee email or username<input id="identifier" autocomplete="username" required></label>
                 <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
@@ -68,19 +73,43 @@
             <h2>Scanners</h2><p class="muted">Manage copier access and processing of received documents.</p>
             <form id="enrollScanner">
                 <h3>Add a copier</h3>
-                <label>Machine ID <input id="scannerId" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,47}" placeholder="Canon-C5040"></label>
+                <label>Machine ID <input id="scannerId" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_\x2D]{0,47}" placeholder="Canon-C5040"></label>
                 <label>Display name <input id="scannerName" required maxlength="80" placeholder="Front office copier"></label>
-                <label>Model <input id="scannerModel" maxlength="120" placeholder="Canon imageRUNNER ADVANCE C5040"></label>
-                <label>Store <select id="scannerStore" required></select></label>
-                <label>Reserved IP address (optional) <input id="scannerAddress" maxlength="45" placeholder="192.168.1.50"></label>
-                <p class="muted">Creates a dedicated copier account and scan folder. Confirm that its network is approved and the copier supports SMB2/3.</p>
-                <button>Add copier</button>
+                <label>Model <input id="scannerModel" maxlength="120" placeholder="Canon C5040"></label>
+                <label>Store <select id="scannerStore" required disabled aria-describedby="scannerLoadStatus"></select></label>
+                <label id="scannerNetwork" hidden>Connection
+                    <select id="scannerProtocol">
+                        <option value="modern">SMB3 with encryption and signing</option>
+                        <option value="smb1">Canon SMB1 · isolated network</option>
+                    </select>
+                </label>
+                <label><span id="scannerIpLabel">Reserved IP address (optional)</span>
+                    <input id="scannerAddress" maxlength="45" placeholder="192.168.1.50" aria-describedby="scannerHint scannerFeedback">
+                </label>
+                <p class="muted" id="scannerHint">Creates a dedicated copier account and scan folder.</p>
+                <p id="scannerLoadStatus" role="status"></p>
+                <p id="scannerFeedback" role="alert"></p>
+                <button disabled>Add copier</button>
             </form>
-            <button id="loadScannerControls">Scanner processing controls</button>
+            <button id="loadScannerControls">Refresh scanners and stores</button>
             <div id="scannerControls"></div>
-            <dialog id="scannerCredential"><h3>New scanner credential</h3><p id="scannerCredentialAccount"></p>
-                <p>Copy this password into the copier configuration. It is shown once.</p>
-                <input id="scannerPassword" type="password" readonly aria-label="New scanner password" autocomplete="off">
+            <dialog id="scannerCredential" aria-labelledby="scannerCredentialTitle">
+                <h3 id="scannerCredentialTitle">Scanner login</h3>
+                <div id="scannerCredentialAddress" hidden>
+                    <p class="muted">Canon · Windows (SMB) · NTLMv2</p>
+                    <strong>Host Name</strong><code id="scannerHostName"></code>
+                    <details id="scannerIpFallback" hidden>
+                        <summary>If the copier cannot find the name</summary>
+                        <p>Use this Host Name instead. Keep the other fields the same.</p>
+                        <code id="scannerIpHostName"></code>
+                    </details>
+                    <strong>Folder Path</strong><code id="scannerFolderPath"></code>
+                </div>
+                <strong>User Name</strong><code id="scannerCredentialAccount"></code>
+                <label for="scannerPassword"><strong>Password</strong></label>
+                <input id="scannerPassword" type="password" readonly autocomplete="off" spellcheck="false" autocapitalize="none">
+                <p id="scannerLoginDisabled" hidden>Access remains disabled.</p>
+                <p class="muted">Save the password on the copier before closing. It is shown only once.</p>
                 <button type="button" id="revealScannerPassword">Show password</button>
                 <button type="button" id="closeScannerCredential">Close and clear</button></dialog>
             </section>
@@ -90,6 +119,9 @@
             <button id="loadVersions">View backup versions</button>
             <button id="retryBackups">Retry pending uploads</button>
             <button id="loadSelections">View selected folders</button>
+            <button id="recoverCatalog" hidden>Recover backup catalog</button>
+            <button id="refreshBackups" hidden>Refresh backup status</button>
+            <p id="catalogStatus" class="muted" aria-live="polite" hidden></p>
             <div id="selectedFolders"></div>
             <div id="backupVersions"></div>
             </section>

@@ -9,10 +9,11 @@ export function serviceHealth(checks, { timeoutMs = 3500, cacheMs = 5000 } = {})
             pending = Promise.all(Object.entries(checks).map(async ([name, check]) => {
                 let timer;
                 try {
-                    await Promise.race([Promise.resolve().then(check), new Promise((_, reject) => {
+                    const result = await Promise.race([Promise.resolve().then(check), new Promise((_, reject) => {
                         timer = setTimeout(() => reject(new Error('Health check timeout.')), timeoutMs);
                     })]);
-                    return [name, { state: 'ready', checkedAt: new Date().toISOString() }];
+                    // Only publish known states. A successful probe may also return private details.
+                    return [name, { state: result === 'idle' ? 'idle' : 'ready', checkedAt: new Date().toISOString() }];
                 } catch { return [name, { state: 'unavailable', checkedAt: new Date().toISOString() }]; }
                 finally { clearTimeout(timer); }
             })).then(entries => { cached = Object.fromEntries(entries);expires = Date.now() + cacheMs;return cached; })

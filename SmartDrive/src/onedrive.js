@@ -161,7 +161,10 @@ export function oneDriveBackup({ tenantId, clientId, clientSecret, driveId, fold
             if (!metadata.ok) throw new Error('OneDrive could not save the recovery manifest.');
             await uploadState?.remove(id);
         },
-        async download(id, destination) {
+        async download(id, destination, expectedSize) {
+            if (expectedSize !== undefined && (!Number.isSafeInteger(expectedSize) || expectedSize < 0)) {
+                throw new Error('Expected a backup size.');
+            }
             let response = await graph(objectUrl(id, '.bin') + '/content');
             if (response.status === 302) {
                 response = await request(transferUrl(response.headers.get('Location')), {
@@ -169,7 +172,17 @@ export function oneDriveBackup({ tenantId, clientId, clientSecret, driveId, fold
                 });
             }
             if (!response.ok || !response.body) throw new Error('OneDrive backup download failed.');
-            await pipeline(Readable.fromWeb(response.body), createWriteStream(destination, { flags: 'wx' }));
+            // Never write beyond the space reserved for this version, even
+            // if Graph redirects to a different or incorrectly sized object.
+            await pipeline(Readable.fromWeb(response.body), async function* (source) {
+                let remaining = expectedSize ?? Number.MAX_SAFE_INTEGER;
+                for await (const chunk of source) {
+                    remaining -= chunk.length;
+                    if (remaining < 0) throw new Error('OneDrive backup exceeds the expected size.');
+                    yield chunk;
+                }
+                if (expectedSize !== undefined && remaining) throw new Error('OneDrive backup is incomplete.');
+            }, createWriteStream(destination, { flags: 'wx' }));
         }
     };
 }

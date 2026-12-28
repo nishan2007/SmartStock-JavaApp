@@ -1,0 +1,3 @@
+SmartStock 1.1.229
+
+Update both store servers first, then registers. You can now restrict products and custom items to selected customer accounts or customer types. Sales and custom orders check item access for the selected customer.

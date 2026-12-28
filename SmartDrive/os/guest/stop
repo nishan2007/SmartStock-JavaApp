@@ -1,0 +1,12 @@
+#!/bin/sh
+if [ -s /run/supervisor.pid ]; then
+    kill -TERM "$(cat /run/supervisor.pid)" 2>/dev/null || :
+fi
+sync
+if mountpoint -q /data; then
+    for attempt in $(seq 1 10); do
+        umount /data 2>/dev/null && exit 0
+        sleep 1
+    done
+    mount -o remount,ro /data
+fi

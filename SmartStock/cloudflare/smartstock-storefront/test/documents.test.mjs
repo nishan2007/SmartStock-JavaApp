@@ -7,10 +7,10 @@ import {customerUpload} from '../src/document-routes.js';
 import {dashboard} from '../src/customer-dashboard.js';
 
 const draft=(storeId=1)=>({storeId,id:crypto.randomUUID(),notes:'Print two',name:'Visitor',files:[{name:'Photo.HEIC',size:3}]});
-test('decimal 2 GB and 5 GB boundaries and dangerous filenames',()=>{
+test('decimal 2 GB and 3 GB boundaries and dangerous filenames',()=>{
   const f=size=>({name:'a.pdf',size});
-  assert.equal(validateFiles([f(2e9),f(2e9),f(1e9)]),undefined);
-  for(const parts of [[f(2e9+1)],[f(2e9),f(2e9),f(1e9+1)],[f(0)],[],Array(101).fill(f(1))])assert.ok(validateFiles(parts));
+  assert.equal(validateFiles([f(2e9),f(1e9)]),undefined);
+  for(const parts of [[f(2e9+1)],[f(2e9),f(1e9+1)],[f(0)],[],Array(101).fill(f(1))])assert.ok(validateFiles(parts));
   for(const name of ['a.exe','a.js.pdf','a.exe.JPG','../a.pdf','NUL.pdf','x.pdf:bad.jpg','x.docm'])assert.ok(validateFiles([{name,size:1}]));
 });
 test('dedicated host denies shop, internal paths, untrusted origin and anonymous transfers',async()=>{
@@ -49,6 +49,48 @@ test('a full failed page cannot starve later submissions at that store',async()=
   assert.deepEqual((await (await internal(1,{action:'pending'})).json()).jobs,[200]);
   assert.equal((await (await internal(1,{action:'pending'})).json()).jobs[0],100);
 });
+test('shared capacity blocks excess writes before R2, resets daily counters and preserves pending bytes',async()=>{
+  const {env,qr,redeem,upload}=fixture(),cookie=await redeem(await qr(2)),data=draft(2);
+  const ledger=env.DOCUMENTS.get('shared-upload-budget').obj.storage;
+  const bytes=new Uint8Array([1,2,3]),digest=await hash(bytes);
+  const send=()=>upload('part?id='+data.id+'&index=0&part=0',bytes,cookie,digest);
+  assert.equal((await upload('begin',data,cookie)).status,200);
+  const state={day:Math.floor(Date.now()/DAY),reads:0,writes:0,held:{other:2_999_999_998}};
+  await ledger.put('usage',state);
+  assert.equal((await send()).status,429);
+  state.held.other--;state.writes=8000;
+  await ledger.put('usage',state);
+  assert.equal((await send()).status,429);
+  assert.equal(env.UPLOADS.uploads.size+env.UPLOADS.files.size,0);
+  state.day--;
+  await ledger.put('usage',state);
+  assert.equal((await send()).status,200);
+  assert.deepEqual((await ledger.get('usage')).held,{other:2_999_999_997,[data.id]:3});
+});
+test('concurrent stores cannot double-book capacity and failed cleanup keeps its reservation',async()=>{
+  const {env,qr,redeem,upload}=fixture();
+  const bytes=new Uint8Array([1,2,3]),digest=await hash(bytes);
+  const jobs=[];
+  for(const store of [1,2]){
+    const cookie=await redeem(await qr(store)),data=draft(store);
+    data.files.push({name:'video.mp4',size:1_500_000_000});
+    assert.equal((await upload('begin',data,cookie)).status,200);
+    jobs.push({obj:env.DOCUMENTS.get('job:'+data.id).obj,
+      send:()=>upload('part?id='+data.id+'&index=0&part=0',bytes,cookie,digest)});
+  }
+  const statuses=await Promise.all(jobs.map(async job=>(await job.send()).status));
+  assert.deepEqual([...statuses].sort(),[200,429]);
+  const {obj}=jobs[statuses.indexOf(200)],waiting=jobs[statuses.indexOf(429)];
+  const state=await obj.storage.get('job');
+  await obj.storage.put('job',{...state,expiresAt:Date.now()-1});
+  const remove=env.UPLOADS.delete;
+  env.UPLOADS.delete=async()=>{throw Error('bucket offline');};
+  await assert.rejects(obj.alarm(),/bucket offline/);
+  assert.equal((await waiting.send()).status,429);
+  env.UPLOADS.delete=remove;
+  await obj.alarm();
+  assert.equal((await waiting.send()).status,200);
+});
 test('multipart verification, idempotent retry, offline delivery, acknowledgement and cleanup',async()=>{
   const {env,qr,redeem,upload,internal}=fixture(),cookie=await redeem(await qr(1)),data=draft();
   data.files[0].size=CHUNK+3;
@@ -77,6 +119,10 @@ test('multipart verification, idempotent retry, offline delivery, acknowledgemen
   assert.deepEqual(new Uint8Array(await (await internal(1,{action:'download',id,index:0,part:1})).arrayBuffer()),last);
   assert.equal((await internal(1,{action:'received',id})).status,200);
   await job.alarm();
+  const usage=await env.DOCUMENTS.get('shared-upload-budget').obj.storage.get('usage');
+  assert.deepEqual(usage.held,{});
+  assert.equal(usage.writes,2);
+  assert.equal(usage.reads,1);
   assert.equal(env.UPLOADS.files.size,0);assert.ok(!JSON.stringify(await job.storage.get('job')).includes('Visitor'));
   assert.equal((await internal(1,{action:'download',id,index:0,part:1})).status,410);
   assert.deepEqual((await (await internal(1,{action:'pending'})).json()).jobs,[]);

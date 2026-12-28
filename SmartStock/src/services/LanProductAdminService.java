@@ -249,6 +249,7 @@ final class LanProductAdminService {
             }
         } catch (SQLException ex) { throw friendlyConstraint(ex); }
         saveColor(connection,productId,body);
+        ItemCustomerAccess.save(connection,"product",productId,body);
         saveFlavor(connection,productId,body);
         CatalogPhotoGalleryService.save(connection,"products","product_id",productId,product.imageUrl(),request.additionalImageUrls());
         if (product.inventoryItem()) {
@@ -293,6 +294,7 @@ final class LanProductAdminService {
         ValidatedProduct product = validate(connection, request, locationId);
         ProductVariantService.validateItemEdit(connection,request.productId(),product.size(),product.productType());
         saveColor(connection,request.productId(),body);
+        ItemCustomerAccess.save(connection,"product",request.productId(),body);
         saveFlavor(connection,request.productId(),body);
         if(body.has("additionalImageUrls"))
             CatalogPhotoGalleryService.save(connection,"products","product_id",request.productId(),product.imageUrl(),request.additionalImageUrls());

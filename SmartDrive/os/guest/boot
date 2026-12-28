@@ -1,0 +1,67 @@
+#!/bin/sh
+set -eu
+cd /opt/drive
+trap 'echo "SmartDrive OS setup stopped. Check the runtime, data disk, setup media and DHCP. No service started."' EXIT
+for module in $(cat os/guest/modules); do modprobe "$module" 2>/dev/null || :; done
+mount -t squashfs -o loop,ro,nosuid,nodev /opt/runtime.sqfs /opt/runtime
+if mount -t efivarfs -o ro efivarfs /sys/firmware/efi/efivars; then
+    if [ "$(cat /sys/firmware/efi/efivars/SecureBoot-* | od -An -j4 -N1 -tu1 | tr -d ' ')" = 1 ]; then
+        touch /run/secure-boot
+    fi
+fi
+if [ -d /sys/bus/vmbus ] && [ ! -f /run/secure-boot ]; then
+    echo "Hyper-V requires Secure Boot. Verify the Microsoft UEFI CA template."
+    exit 1
+fi
+ip link set lo up
+# Only accept a single, explicitly prepared ext4 volume. Never mkfs a device.
+for attempt in $(seq 1 30); do
+    if blkid -t LABEL=SMARTDRIVE -o device >/dev/null && [ -d /sys/class/net/eth0 ]; then break; fi
+    sleep 1
+done
+sleep 2
+set -- $(blkid -t LABEL=SMARTDRIVE -o device || :)
+if [ "$#" != 1 ] || [ "$(blkid -p -s TYPE -o value "$1")" != ext4 ]; then
+    echo "Attach one SmartDrive-Data.vhdx copy or a prepared SMARTDRIVE ext4 volume."
+    exit 1
+fi
+disk=$1
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$disk" /data
+test -f /data/.smartdrive-volume-v1
+grow=no
+if [ -f /data/.expand-once ] && [ ! -d /data/state ]; then grow=yes; fi
+set -- $(blkid -t LABEL=SDSETUP -o device || :)
+if [ "$#" = 1 ]; then
+    # IMAPI uses ISO 9660 names. Ignore Rock Ridge/Joliet case and symlinks
+    # on manually authored media so both methods have the same file names.
+    mount -t iso9660 -o ro,nosuid,nodev,noexec,norock,nojoliet "$1" /seed
+    test -f /seed/drive.jsn || { echo "DRIVE.JSN missing from the SDSETUP DVD."; exit 1; }
+elif [ "$#" != 0 ] || [ ! -f /data/state/store.json ]; then
+    echo "Attach one SDSETUP ISO containing DRIVE.JSN for first boot."
+    exit 1
+fi
+set -- $(blkid -t LABEL=SDAUTH -o device || :)
+if [ "$#" = 1 ]; then
+    mount -t iso9660 -o ro,nosuid,nodev,noexec,norock,nojoliet "$1" /auth
+    test -f /auth/options.jsn || { echo "OPTIONS.JSN missing from the SDAUTH DVD."; exit 1; }
+elif [ "$#" != 0 ]; then
+    echo "Attach at most one private services DVD."
+    exit 1
+fi
+umount /data
+if [ "$grow" = yes ]; then
+    echo "Expanding the empty SmartDrive data volume..."
+    e2fsck -fp "$disk" || [ "$?" = 1 ]
+    tune2fs -U random "$disk"
+    resize2fs "$disk"
+fi
+mount -t ext4 -o nodev,nosuid,noexec "$disk" /data
+if [ "$grow" = yes ]; then rm /data/.expand-once; fi
+# Identify the NICs before DHCP. A failed match must never put the staff
+# listener or a DHCP request on the dedicated scanner port.
+node os/guest/network.mjs
+ip link set eth0 up
+touch /etc/resolv.conf
+udhcpc -i eth0 -p /run/dhcp.pid -b -t 6 -x "hostname:$(hostname)"
+touch /run/drive-mounted
+trap - EXIT

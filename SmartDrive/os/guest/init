@@ -1,0 +1,23 @@
+#!/bin/sh
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# Linux cannot pivot_root from the initial rootfs. Switch to a regular
+# memory-backed mount before starting any services so the unprivileged
+# converter and scanner can each enter their isolated filesystem.
+if [ "${1:-}" != 'from-ram' ]; then
+    set -e
+    mkdir /newroot
+    mount -t tmpfs -o mode=0755,size=512m tmpfs /newroot
+    for entry in /*; do
+        if [ "$entry" != /newroot ]; then cp -a "$entry" /newroot/; fi
+    done
+    exec /sbin/switch_root /newroot /init from-ram
+fi
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm /run /seed /auth /data
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,noexec tmpfs /dev/shm
+exec </dev/console >/dev/console 2>&1
+cat /etc/drive-version
+exec /sbin/init

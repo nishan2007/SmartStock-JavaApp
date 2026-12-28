@@ -8,12 +8,20 @@ export function smartStockEmployees({ employeeOrigin, employeeServer, publicOrig
         throw new Error('Employee session settings require an HTTPS server and origin.');
     }
     function cookies(request) {
-        return (request.headers.cookie ?? '').split(';').map(value => value.trim()).filter(
-            value => /^ss_employee(?:_browser)?=[A-Za-z0-9_-]{16,256}$/u.test(value)
+        const values = (request.headers.cookie ?? '').split(';').map(value => value.trim()).filter(
+            value => /^(?:ss_employee(?:_browser)?=[A-Za-z0-9_-]{16,256}|ss_mobile_device=[A-Za-z0-9_-]{32,128})$/u.test(value)
         );
+        if (new Set(values.map(cookie => cookie.split('=')[0])).size !== values.length) return [];
+        // Current SmartStock binds the browser to its managed device. Do not
+        // forward an obsolete activation alongside that device's credential.
+        return values.some(value => value.startsWith('ss_mobile_device='))
+            ? values.filter(value => !value.startsWith('ss_employee_browser=')) : values;
     }
     function send(request, route, body) {
-        const headers = { Origin: origin.origin, Cookie: cookies(request).join('; '), 'Content-Type': 'application/json' };
+        const values = cookies(request);
+        const pairing = route === '/employees/mobile-management/pair';
+        const headers = { Origin: origin.origin, Cookie: (pairing
+            ? values.filter(value => value.startsWith('ss_mobile_device=')) : values).join('; '), 'Content-Type': 'application/json' };
         if (typeof request.headers['x-csrf-token'] === 'string') {
             headers['X-CSRF-Token'] = request.headers['x-csrf-token'];
         }
@@ -24,7 +32,7 @@ export function smartStockEmployees({ employeeOrigin, employeeServer, publicOrig
     async function session(request, write = false) {
         if (write && request.headers.origin !== browserOrigin.origin) return null;
         const values = cookies(request);
-        if (values.length !== 2 || new Set(values.map(cookie => cookie.split('=')[0])).size !== 2) {
+        if (values.length !== 2 || !values.some(cookie => cookie.startsWith('ss_employee='))) {
             return null;
         }
         const response = await send(request, write ? 'auth/drive-authorize' : 'auth/drive-session', '{}');
@@ -42,6 +50,15 @@ export function smartStockEmployees({ employeeOrigin, employeeServer, publicOrig
         async auth(request, route, body) {
             if (request.headers.origin !== browserOrigin.origin) {
                 return Response.json({ error: { message: 'Sign-in origin is not allowed.' } }, { status: 403 });
+            }
+            if (route === 'pair') {
+                let token;
+                try { token = JSON.parse(body.toString()).token; } catch {}
+                if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(token)) {
+                    return Response.json({ error: { message: 'Use a new Mobile Management pairing link.' } }, { status: 400 });
+                }
+                // Never follow a pasted link or relay arbitrary approval operations.
+                return send(request, '/employees/mobile-management/pair', JSON.stringify({ token }));
             }
             if (!['activate', 'auth/login', 'auth/verify', 'auth/session', 'auth/logout'].includes(route)) {
                 return Response.json({ error: { message: 'Not found.' } }, { status: 404 });

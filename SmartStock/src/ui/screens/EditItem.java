@@ -40,6 +40,7 @@ public class EditItem extends JFrame {
     private JTextField searchField;
     private JButton searchBtn;
 
+    private final ui.components.CustomerAccessButton accessButton=new ui.components.CustomerAccessButton("product");
     private JTextField nameField;
     private JTextField sizeField;
     private JTextField colorField;
@@ -235,6 +236,7 @@ public class EditItem extends JFrame {
         addField(fields, 1, 1, "SKU", skuField, "The product's permanent stock identifier.", true, 1);
         addField(fields, 0, 2, "Color", colorField, "Optional. For grouped Color options, use Manage variants.", false, 1);
         addField(fields, 1, 2, "Flavor", flavorField, "Optional. For grouped Flavor options, use Manage variants.", false, 1);
+        addField(fields, 0, 4, "Customer access", accessButton, "Choose who can buy this item.", false, 2);
         addField(fields, 0, 3, "Description", createTextAreaScroll(descriptionArea, 76),
                 "Optional product notes or customer-facing details.", false, 2);
         return createSectionCard("1", "Item details", "Review the product identity and searchable information.", DeckersPalette.ORANGE, fields);
@@ -527,6 +529,7 @@ public class EditItem extends JFrame {
                     .filter(candidate -> candidate.productId() == productId).findFirst()
                     .orElseThrow(() -> new IllegalStateException("Selected item is no longer in the search result."));
             selectedProductId = product.productId();
+            accessButton.reset(selectedProductId);
             selectedProductActive = product.active();
             nameField.setText(product.name());
             sizeField.setText(product.size()); colorField.setText(product.color()); flavorField.setText(product.flavor());
@@ -727,13 +730,14 @@ public class EditItem extends JFrame {
                     inventoryItem && canManualAdjustment, colorField.getText().trim(), flavorField.getText().trim(),
                     imageSelector.getAdditionalImageUrls()
             );
-            String fingerprint = draft.toString();
+            var accessChange=accessButton.change();
+            String fingerprint = draft.toString()+accessChange;
             if (!fingerprint.equals(pendingSaveFingerprint) || pendingSaveKey == null) {
                 pendingSaveFingerprint = fingerprint;
                 pendingSaveKey = UUID.randomUUID().toString();
             }
             String mutationKey=pendingSaveKey;Integer productId=selectedProductId;Integer originalQuantity=selectedOriginalQuantity;int requestedQuantity=quantity,requestedReorderLevel=reorderLevel;boolean adjust=inventoryItem&&canManualAdjustment;
-            UiTaskRunner.submit(this,"items.update",()->{var naming=new ProductImageHelper.ProductImageNaming(name,brandName,itemTypeName,size,"");String uploaded=ProductImageHelper.uploadLocalImageIfNeeded(imageInput,naming);List<String> extras=ProductImageHelper.uploadAdditionalImages(draft.additionalImageUrls(),naming,"PRODUCT");LanApiClient.ProductSaveRequest request=new LanApiClient.ProductSaveRequest(productId,name,size,sku,barcode,description,BigDecimal.valueOf(costPrice),BigDecimal.valueOf(price),productType,categoryId,vendorId,uploaded,itemTypeName,brandName,shelfName,storageShelfName,List.copyOf(extraBarcodes),requestedQuantity,requestedReorderLevel,originalQuantity,adjust,draft.color(),draft.flavor(),extras);return new ProductSaveOutcome(LanApiClient.updateProduct(request,mutationKey),uploaded);},outcome->{pendingSaveKey=null;pendingSaveFingerprint=null;SessionDataCache.invalidate("inventory-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);imageSelector.setImageUrl(outcome.imageUrl());selectedOriginalQuantity=outcome.saved().quantity();JOptionPane.showMessageDialog(this,"Item updated successfully.");clearSelection();},ex->JOptionPane.showMessageDialog(this,"Failed to update item: "+ex.getMessage()));
+            UiTaskRunner.submit(this,"items.update",()->{var naming=new ProductImageHelper.ProductImageNaming(name,brandName,itemTypeName,size,"");String uploaded=ProductImageHelper.uploadLocalImageIfNeeded(imageInput,naming);List<String> extras=ProductImageHelper.uploadAdditionalImages(draft.additionalImageUrls(),naming,"PRODUCT");LanApiClient.ProductSaveRequest request=new LanApiClient.ProductSaveRequest(productId,name,size,sku,barcode,description,BigDecimal.valueOf(costPrice),BigDecimal.valueOf(price),productType,categoryId,vendorId,uploaded,itemTypeName,brandName,shelfName,storageShelfName,List.copyOf(extraBarcodes),requestedQuantity,requestedReorderLevel,originalQuantity,adjust,draft.color(),draft.flavor(),extras);return new ProductSaveOutcome(LanApiClient.saveProductWithAccess(request,mutationKey,accessChange),uploaded);},outcome->{pendingSaveKey=null;pendingSaveFingerprint=null;SessionDataCache.invalidate("inventory-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);imageSelector.setImageUrl(outcome.imageUrl());selectedOriginalQuantity=outcome.saved().quantity();JOptionPane.showMessageDialog(this,"Item updated successfully.");clearSelection();},ex->JOptionPane.showMessageDialog(this,"Failed to update item: "+ex.getMessage()));
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Failed to update item: " + ex.getMessage());
         }
@@ -776,6 +780,7 @@ public class EditItem extends JFrame {
     }
 
     private void clearSelection() {
+        accessButton.reset(null);
         selectedProductId = -1;
         selectedOriginalQuantity = 0;
         selectedProductType = "INVENTORY";

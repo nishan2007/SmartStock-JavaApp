@@ -22,6 +22,8 @@ export const safeName = name => typeof name === 'string' && name.length > 0 &&
 export class FileUnavailable extends Error {}
 
 export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolders = [], migrationRecords = [], mirrors = {} }) {
+    const officeFormat = extension => !!officePreview &&
+        (officePreview.supports?.(extension) ?? ['.docx', '.pptx'].includes(extension));
     if (!Buffer.isBuffer(fileIdKey) || fileIdKey.length < 32) {
         throw new Error('fileIdKey must contain at least 32 bytes.');
     }
@@ -198,7 +200,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
                     return { name: entry.name, id: encode(store, [...parts, entry.name]), folder: info.isDirectory(),
                         fileType: info.isDirectory() ? 'Folder' : extension.slice(1).toUpperCase() || 'File',
                         sizeBytes: info.isFile() ? info.size : null, modifiedAt: info.mtime.toISOString(),
-                        preview: info.isFile() && (types.has(extension) || !!officePreview && ['.docx', '.pptx'].includes(extension)) };
+                        preview: info.isFile() && (types.has(extension) || officeFormat(extension)) };
                 } catch (error) {
                     if (!strict && (error instanceof FileUnavailable || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code))) return null;
                     throw error;
@@ -212,7 +214,7 @@ export function fileLibrary({ storeRoots, fileIdKey, officePreview, sharedFolder
             if (original && !identity.storeIds.includes(entry[0])) throw new FileUnavailable();
             if (original === 'mirror' && !mirrors[entry[0]]) throw new FileUnavailable();
             const path = await locate(identity, entry);
-            const office = ['.docx', '.pptx'].includes(extname(path).toLowerCase()) && officePreview;
+            const office = officeFormat(extname(path).toLowerCase());
             const contentType = office ? 'application/pdf' : types.get(extname(path).toLowerCase());
             if (!original && !contentType) throw new FileUnavailable('Preview unavailable.');
             const expected = await lstat(path);

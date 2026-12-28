@@ -381,6 +381,7 @@ public final class LanApiServer implements AutoCloseable {
         server.createContext("/v1/products/groups/items", exchange -> handle(exchange, this::variantSetupItems));
         server.createContext("/v1/products/groups/list", exchange -> handle(exchange, this::productGroups));
         server.createContext("/v1/products/groups/save", exchange -> handle(exchange, this::saveProductGroup));
+        server.createContext("/v1/items/customer-access", exchange -> handle(exchange, this::itemCustomerAccess));
         server.createContext("/v1/products/create", exchange -> handle(exchange, this::createProduct));
         server.createContext("/v1/products/tags/state", exchange -> handle(exchange, this::productTagsState));
         server.createContext("/v1/products/tags/update", exchange -> handle(exchange, this::productTagsUpdate));
@@ -4138,6 +4139,7 @@ public final class LanApiServer implements AutoCloseable {
     }
 
     private ApiException customOrderSqlException(SQLException failure) {
+        if(failure instanceof ItemCustomerAccess.Denied) return new ApiException(409,"CUSTOM_ORDER_REJECTED",failure.getMessage(),false);
         if (failure instanceof CustomerCreditHold.Rejected hold) return creditHoldRejection(hold);
         if (failure instanceof CustomOrderInventoryService.InsufficientStock)
             return new ApiException(409,"CUSTOM_ORDER_REJECTED",failure.getMessage(),false);
@@ -6390,6 +6392,24 @@ public final class LanApiServer implements AutoCloseable {
             catch(LanProductAdminService.RuleViolation e) { throw apiException(e); }
         }
     }
+    private ApiResult itemCustomerAccess(RequestContext x) throws Exception {
+        requireMethod(x.exchange(),"POST");
+        var device=authenticateDevice(x.exchange());
+        var session=authenticateSession(x.exchange(),device,true);
+        var body=x.body();
+        try(var c=DB.getConnection()) {
+            if(body.has("kind")) {
+                String kind=required(body,"kind",16);
+                long id=body.get("id").getAsLong();
+                if("product".equals(kind)) requireAnyPermission(c,session.userId(),id==0?"NEW_ITEM":"EDIT_ITEM");
+                else requireAnyPermission(c,session.userId(),"MANAGE_CUSTOM_ORDER_ITEMS","CUSTOM_ORDER_ITEMS","MANAGE_CUSTOM_ORDERS");
+                return ApiResult.ok(Map.of("editor",ItemCustomerAccess.editor(c,kind,id)));
+            }
+            Integer customer=body.has("customerId")?body.get("customerId").getAsInt():null;
+            return ApiResult.ok(Map.of("filter",ItemCustomerAccess.filter(c,customer)));
+        }
+    }
+
     private ApiResult saveProductGroup(RequestContext x) throws Exception {
         requireMethod(x.exchange(),"POST"); DevicePrincipal d=authenticateDevice(x.exchange());
         SessionPrincipal session=authenticateSession(x.exchange(),d,true);

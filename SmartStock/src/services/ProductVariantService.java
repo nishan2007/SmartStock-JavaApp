@@ -189,6 +189,7 @@ final class ProductVariantService {
                 id=((Number)LanProductAdminService.create(c,product,device,user,userName,location).get("productId")).intValue();
                 affected.add(id);
             }
+            ItemCustomerAccess.save(c,"product",id,body.getAsJsonArray("members").get(index-1).getAsJsonObject());
             String size=null;for(String option:names)if(option.equalsIgnoreCase("Size"))size=values.get(option);
             for(String option:names)if(option.equalsIgnoreCase("Color")) {
                 try(PreparedStatement ps=c.prepareStatement("UPDATE products SET color=? WHERE product_id=?")) {

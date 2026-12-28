@@ -1,13 +1,13 @@
 const prefix = '/employees/drive';
 const reads = new Set([
     '/', '/app.js', '/navigation.js', '/app.css', '/storage-icon.png', '/api/branding', '/api/session', '/api/stores',
-    '/api/files', '/api/template', '/api/preview', '/api/download', '/api/management/status', '/api/management/versions',
+    '/api/files', '/api/template', '/api/preview', '/api/download', '/api/management/status', '/api/management/versions', '/api/management/recovery',
     '/api/management/selections', '/api/management/activity', '/api/management/scanners', '/api/management/workstations', '/api/management/settings'
 ]);
 const writes = new Set([
-    '/api/account/activate', '/api/account/auth/login', '/api/account/auth/verify',
+    '/api/account/activate', '/api/account/pair', '/api/account/auth/login', '/api/account/auth/verify',
     '/api/account/auth/session', '/api/account/auth/logout', '/api/management/retry',
-    '/api/management/restore', '/api/management/select', '/api/management/scanner-processing',
+    '/api/management/restore', '/api/management/recover-catalog', '/api/management/select', '/api/management/scanner-processing',
     '/api/management/scanner-disable', '/api/management/scanner-enable', '/api/management/scanner-rotate', '/api/management/scanner-enroll',
     '/api/management/workstations/enroll', '/api/management/workstations/revoke', '/api/enroll'
 ]);
@@ -17,7 +17,7 @@ function secure(response) {
     const cookies = response.headers.getSetCookie?.() ?? response.headers.getAll?.('Set-Cookie') ?? [];
     result.headers.delete('Set-Cookie');
     for (const cookie of cookies) {
-        if (/^ss_employee(?:_browser)?=/u.test(cookie)) result.headers.append('Set-Cookie', cookie);
+        if (/^(?:ss_employee(?:_browser)?|ss_mobile_device)=/u.test(cookie)) result.headers.append('Set-Cookie', cookie);
     }
     result.headers.set('Cache-Control', 'private, no-store');
     result.headers.set('X-Content-Type-Options', 'nosniff');
@@ -62,7 +62,7 @@ export function gateway(requestOrigin = fetch) {
                 if (value) {
                     if (name === 'Cookie') {
                         headers.set(name, value.split(';').map(part => part.trim())
-                            .filter(part => /^ss_employee(?:_browser)?=/u.test(part)).join('; '));
+                            .filter(part => /^(?:ss_employee(?:_browser)?|ss_mobile_device)=/u.test(part)).join('; '));
                     } else headers.set(name, value);
                 }
             }

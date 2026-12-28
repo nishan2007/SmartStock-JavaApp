@@ -93,10 +93,12 @@ final class OrderCatalogPicker extends JPanel {
     List<Choice> showDialog(Component parent,List<CustomItemOption> catalog){
         var dialog=new JDialog(SwingUtilities.getWindowAncestor(parent),"Custom items",Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        var search=new OrderProductSearch(catalog,CustomOrderDataService::searchCustomItems,(item,variantId,scan)->{
+        var orders=CustomOrders.ownerOf(parent);
+        var search=new OrderProductSearch(catalog,term->CustomOrderDataService.searchCustomItems(term).stream()
+                .filter(o->orders==null || orders.allowsOption(o)).toList(),(item,variantId,scan)->{
             boolean loaded=choices.stream().anyMatch(c->c.item().customItemId().equals(item.customItemId()));
             List<VariantOption> variants=loaded?List.of():item.hasVariants()?ResponsiveTask.await(this,"Loading sizes…",
-                    ()->CustomOrderDataService.listActiveVariants(item.customItemId())):Collections.singletonList(null);
+                    ()->CustomOrderDataService.listActiveVariants(item.customItemId()).stream().filter(v->orders==null || orders.allowsVariant(v.variantId())).toList()):Collections.singletonList(null);
             select(OrderItemPicker.addProduct(choices,model,item,variants,variantId,scan));
         });
         if(!catalog.isEmpty())add(search,BorderLayout.NORTH);

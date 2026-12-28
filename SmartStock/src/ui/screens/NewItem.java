@@ -38,6 +38,7 @@ import java.util.UUID;
 
 public class NewItem extends JFrame {
 
+    private final ui.components.CustomerAccessButton accessButton=new ui.components.CustomerAccessButton("product");
     private JTextField nameField;
     private JTextField sizeField;
     private JTextField colorField;
@@ -185,6 +186,7 @@ public class NewItem extends JFrame {
         JScrollPane descriptionScroll = createTextAreaScroll(descriptionArea, 76);
         addField(fields, 0, 2, "Color", colorField, "Optional. For grouped Color options, use Manage variants.", false, 1);
         addField(fields, 1, 2, "Flavor", flavorField, "Optional. For grouped Flavor options, use Manage variants.", false, 1);
+        addField(fields, 0, 4, "Customer access", accessButton, "Choose who can buy this item.", false, 2);
         addField(fields, 0, 3, "Description", descriptionScroll, "Optional product notes or customer-facing details.", false, 2);
         return createSectionCard("1", "Item details", "Identify the product so staff can find and scan it quickly.", DeckersPalette.ORANGE, fields);
     }
@@ -536,13 +538,14 @@ public class NewItem extends JFrame {
                     quantity, 0, null, true, colorField.getText().trim(), flavorField.getText().trim(),
                     imageSelector.getAdditionalImageUrls()
             );
-            String fingerprint = draft.toString();
+            var accessChange=accessButton.change();
+            String fingerprint = draft.toString()+accessChange;
             if (!fingerprint.equals(pendingSaveFingerprint) || pendingSaveKey == null) {
                 pendingSaveFingerprint = fingerprint;
                 pendingSaveKey = UUID.randomUUID().toString();
             }
             String mutationKey=pendingSaveKey;
-            UiTaskRunner.submit(this,"items.create",()->{var naming=new ProductImageHelper.ProductImageNaming(draft.name(),draft.brandName(),draft.itemTypeName(),draft.size(),"");String uploaded=ProductImageHelper.uploadLocalImageIfNeeded(imageInput,naming);List<String> extras=ProductImageHelper.uploadAdditionalImages(draft.additionalImageUrls(),naming,"PRODUCT");LanApiClient.ProductSaveRequest request=new LanApiClient.ProductSaveRequest(draft.productId(),draft.name(),draft.size(),draft.sku(),draft.barcode(),draft.description(),draft.costPrice(),draft.price(),draft.productType(),draft.categoryId(),draft.vendorId(),uploaded,draft.itemTypeName(),draft.brandName(),draft.shelfName(),draft.storageShelfName(),draft.additionalBarcodes(),draft.quantity(),draft.reorderLevel(),draft.expectedQuantity(),draft.adjustQuantity(),draft.color(),draft.flavor(),extras);return new ProductSaveOutcome(LanApiClient.createProduct(request,mutationKey),uploaded);},outcome->{pendingSaveKey=null;pendingSaveFingerprint=null;SessionDataCache.invalidate("inventory-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);imageSelector.setImageUrl(outcome.imageUrl());JOptionPane.showMessageDialog(this,"Item added successfully. SKU: "+outcome.saved().sku());clearFields(false);if(addTagsAfterSave.isSelected())new ProductTagsDialog(this,java.util.List.of(outcome.saved().productId()),null).setVisible(true);},ex->JOptionPane.showMessageDialog(this,"Failed to save item: "+ex.getMessage()));
+            UiTaskRunner.submit(this,"items.create",()->{var naming=new ProductImageHelper.ProductImageNaming(draft.name(),draft.brandName(),draft.itemTypeName(),draft.size(),"");String uploaded=ProductImageHelper.uploadLocalImageIfNeeded(imageInput,naming);List<String> extras=ProductImageHelper.uploadAdditionalImages(draft.additionalImageUrls(),naming,"PRODUCT");LanApiClient.ProductSaveRequest request=new LanApiClient.ProductSaveRequest(draft.productId(),draft.name(),draft.size(),draft.sku(),draft.barcode(),draft.description(),draft.costPrice(),draft.price(),draft.productType(),draft.categoryId(),draft.vendorId(),uploaded,draft.itemTypeName(),draft.brandName(),draft.shelfName(),draft.storageShelfName(),draft.additionalBarcodes(),draft.quantity(),draft.reorderLevel(),draft.expectedQuantity(),draft.adjustQuantity(),draft.color(),draft.flavor(),extras);return new ProductSaveOutcome(LanApiClient.saveProductWithAccess(request,mutationKey,accessChange),uploaded);},outcome->{pendingSaveKey=null;pendingSaveFingerprint=null;SessionDataCache.invalidate("inventory-");InventoryCatalogCache.refreshAfterMutation().exceptionally(failure->null);imageSelector.setImageUrl(outcome.imageUrl());JOptionPane.showMessageDialog(this,"Item added successfully. SKU: "+outcome.saved().sku());clearFields(false);if(addTagsAfterSave.isSelected())new ProductTagsDialog(this,java.util.List.of(outcome.saved().productId()),null).setVisible(true);},ex->JOptionPane.showMessageDialog(this,"Failed to save item: "+ex.getMessage()));
         } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Failed to save item: " + ex.getMessage());
         }
@@ -583,6 +586,7 @@ public class NewItem extends JFrame {
                 return;
             }
         }
+        accessButton.reset(null);
         nameField.setText("");
         sizeField.setText(""); colorField.setText(""); flavorField.setText("");
         skuField.setText("");
@@ -618,7 +622,7 @@ public class NewItem extends JFrame {
     }
 
     private boolean isFormDirty() {
-        return !nameField.getText().isBlank()
+        return accessButton.change()!=null || !nameField.getText().isBlank()
                 || !sizeField.getText().isBlank() || !colorField.getText().isBlank() || !flavorField.getText().isBlank()
                 || !skuField.getText().isBlank()
                 || !barcodeField.getText().isBlank()

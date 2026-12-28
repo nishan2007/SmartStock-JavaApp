@@ -2,17 +2,31 @@ param([switch]$PlanOnly)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $PSScriptRoot 'tools'
 $installer = Join-Path $PSScriptRoot 'installer\windows'
-if ($env:SD_Mode -eq 'Host') {
+$appliance = $env:SD_Mode -eq 'Appliance'
+if ($appliance -or $env:SD_Mode -eq 'Host') {
     $name = $env:SD_VM
     $switch = $env:SD_Switch
     $iso = $env:SD_ISO
     $parent = $env:SD_Root
     if ($name -notmatch '^[A-Za-z][A-Za-z0-9-]{0,39}$' -or $parent -notmatch '^[A-Za-z]:\\' -or
         $env:SD_GB -notmatch '^[1-9]\d{0,4}$' -or [int]$env:SD_GB -gt 64000) { throw 'Check VM name, local storage folder and data disk capacity (1 to 64000 GB).' }
-    if ($iso -notmatch '^[A-Za-z]:\\.+\.iso$' -or !(Test-Path -LiteralPath $iso -PathType Leaf)) { throw 'Select an existing local Windows installation ISO.' }
+    if ($appliance) {
+        . "$tools\SmartDrive-OS.ps1"
+        $seed = Get-DriveApplianceSeed
+        try { $services = Get-DriveApplianceServices $seed } finally {
+            foreach ($key in 'Publish','Token','ClientSecret','ClientId','AppSecret') {
+                [Environment]::SetEnvironmentVariable('SD_' + $key,$null,'Process')
+            }
+        }
+        if ([int]$env:SD_GB -lt 8) { throw 'Allow at least 8 GB for SmartDrive OS data.' }
+        if ($parent -match '[*?\[\]]' -or $parent.Substring(2).Contains(':') -or [IO.Path]::GetFullPath($parent) -ne $parent) {
+            throw 'Specify a local folder without wildcards or relative path segments.'
+        }
+    } elseif ($iso -notmatch '^[A-Za-z]:\\.+\.iso$' -or !(Test-Path -LiteralPath $iso -PathType Leaf)) { throw 'Select an existing local Windows installation ISO.' }
     $folder = Join-Path $parent $name
     $vmPath = Join-Path $folder 'VM'
     $data = Join-Path $folder 'Data.vhdx'
+    if ($appliance) { $data = Join-Path $folder 'SmartDrive-Data.vhdx' }
     if (Test-Path -LiteralPath $folder) { throw 'The VM storage folder already exists. Review it before proceeding with a new name or location.' }
     if (Get-VM | Where-Object Name -EQ $name) { throw 'This virtual machine already exists.' }
     . "$tools\Host-Switches.ps1"
@@ -31,6 +45,21 @@ if ($env:SD_Mode -eq 'Host') {
     $capacity = [int]$env:SD_GB
     $plan = & "$tools\Manage-Storage.ps1" -Action Plan -PilotPath $data -PilotGB $capacity
     if ($plan.HostFileSystem -notin 'NTFS','ReFS') { throw 'Use an NTFS or ReFS host volume.' }
+    if ($appliance) {
+        $copierPlan = $null
+        if ($env:SD_Canon -eq 'yes') { $copierPlan = Get-DriveCopierPlan $seed $switch -CreatingSwitch:$createSwitch }
+        foreach ($command in 'Resize-VHD','Get-VHD','Set-VHD','Test-VHD','Set-VM','Set-VMProcessor','Get-VMFirmware',
+            'Get-VMHardDiskDrive','Add-VMHardDiskDrive','Add-VMDvdDrive','Set-VMDvdDrive','Start-VM','Wait-VM') {
+            Get-Command $command -ErrorAction Stop | Out-Null
+        }
+        if ($plan.HostFreeBytes -lt ($plan.MaximumBytes + 5GB)) { throw 'Allow space for the data capacity plus 5 GiB for SmartDrive OS and headroom.' }
+        $manifest = Join-Path $PSScriptRoot 'images.json'
+        Test-DriveApplianceImages $PSScriptRoot $manifest
+        if ($PlanOnly) { return $plan }
+        if ($createSwitch) { New-SmartDriveHostSwitch @selection }
+        Initialize-DriveAppliance $name $folder $switch $plan.MaximumBytes $PSScriptRoot $manifest $seed $services $copierPlan
+        return
+    }
     if ($plan.HostFreeBytes -lt ($plan.MaximumBytes + 85GB)) { throw 'Allow space for the selected data capacity plus 85 GiB for Windows and headroom.' }
     if ($iso -eq $env:SD_MediaPath) {
         & "$tools\Verify-WindowsMedia.ps1" -Path $iso

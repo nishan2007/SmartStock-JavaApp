@@ -36,6 +36,7 @@ $web = Start-Job -ArgumentList $stock,(Join-Path $run 'web-tests.log') -ScriptBl
         Select-Object -ExpandProperty FullName)
     if (!$files.Count) { throw 'No web tests found.' }
     $files += Join-Path $Stock 'tools/publish-verified-release.test.mjs'
+    $files += Join-Path $Stock 'tools/hosted-release-retention.test.mjs'
     & node --test @files *> $Log
     if ($LASTEXITCODE) { throw 'Web tests failed.' }
 }

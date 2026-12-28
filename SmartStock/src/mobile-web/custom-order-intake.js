@@ -95,6 +95,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
     switch (page) {
       case 'add':
         screen.innerHTML = back(canLookup ? 'orders' : null, 'Orders') + heading('Add item') +
+          button(useExpense ? 'Store expense' : customer?.name || 'Select customer', 'customer') +
           '<div class="intake-search">' + field('Search items', 'intakeQuery', '', 'type="search" placeholder="Name, SKU or barcode"') +
           button('Scan', 'scan') + '</div>' + results +
           '<div class="intake-section">' + list([
@@ -145,7 +146,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
         if (cart.length) footer(button('Continue · Due date & account', 'customer', '', true));
         break;
       case 'customer':
-        screen.innerHTML = back('cart') + heading('Due date & account') +
+        screen.innerHTML = back(cart.length?'cart':'add') + heading('Due date & account') +
           field('Due date', 'intakeDue', due, 'type="date" required') +
           (canChargeExpense ? '<div class="intake-section">' + (useExpense
             ? button('Use a customer account', 'toggle-expense')
@@ -157,7 +158,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
           '<div id="intakeMissingPhone"></div>' +
           '<details><summary>Order notes (optional)</summary><label>Notes<textarea id="intakeNotes" maxlength="1000" rows="3">' + escape(notes) + '</textarea></label></details>';
         renderCustomer();
-        footer(button('Review order', 'review', '', true));
+        footer(button('Add items','go','add'), customer && !useExpense ? button('Clear account','clear-account') : '', cart.length ? button('Review order', 'review', '', true) : '');
         break;
       case 'new-customer':
         screen.innerHTML = back('customer') + heading('New customer account', 'The account is created when you place the order.') +
@@ -365,7 +366,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
     if (!query && !inventoryOnly) { host.replaceChildren(); return; }
     host.textContent = 'Searching store catalog…';
     try {
-      const data = await api('SEARCH',{query,inventoryOnly,scanned});
+      const data = await api('SEARCH',{query,inventoryOnly,scanned,customerId:accountId()});
       if (searchVersion !== version) return;
       catalog = data.items;
       if (scanned && catalog.length === 1) return await selectItem(catalog[0]);
@@ -395,7 +396,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
     if (item.source === 'QUICK') {
       variants = [{id:0,label:'Set',price:item.quote.parts.reduce((n,p)=>n+p.price*p.quantity,0),count:1}];
     } else {
-      const data = await api('VARIANTS',{source:item.source,itemId:String(item.id)});
+      const data = await api('VARIANTS',{customerId:accountId(),source:item.source,itemId:String(item.id)});
       product = data.item;
       variants = data.variants.map(variant=>({...variant,count:variant.available !== 0 &&
         (data.variants.length === 1 || variant.id === item.matchedVariant) ? 1 : 0}));
@@ -455,6 +456,45 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
     show('addons',false);
   }
 
+  const accountId = () => useExpense ? null : customer?.id ?? null;
+
+  async function changeAccount(next, expense) {
+    const nextId = expense ? null : next?.id ?? null;
+    if (nextId !== accountId() && cart.length) {
+      const data = orderDraft();
+      data.customer = expense ? null : next;
+      const allowed = await api('CHECK_ITEMS',{draft:data});
+      if (!Array.isArray(allowed) || allowed.length !== data.units.length)
+        throw new Error('Could not verify item access.');
+      let offset=0;
+      const removed=new Set();
+      for (const line of cart) {
+        for (const variant of line.variants) {
+          const start=offset;
+          offset+=variant.count;
+          if (variant.count && !allowed[start]) {
+            removed.add(line.name + (variant.label ? ' · '+variant.label : ''));
+            variant.count=0;
+          }
+        }
+        line.variants=line.variants.filter(v=>v.count>0);
+      }
+      cart=cart.filter(count);
+      cartQuote=null;
+      total=null;
+      if (removed.size) window.alert('Removed for this customer: '+[...removed].join(', '));
+    }
+    customer=next;
+    useExpense=expense;
+    searchVersion++;
+    catalog=[];
+    editing=null;
+    draft=null;
+    if (cart.length) {
+      cartQuote=await api('QUOTE',{draft:orderDraft()});
+    }
+  }
+
   function orderDraft(attachments = new Map()) {
     // A cart entry can expand into several production lines. Store its shared files once.
     const units = cart.flatMap(line=>line.variants.flatMap(variant=>Array.from({length:variant.count},(_,i)=>({
@@ -485,7 +525,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
       const account = await api('EXPENSE_ACCOUNT');
       expenseAccount = account.name;
     }
-    useExpense = true;
+    await changeAccount(customer,true);
     show('customer');
   }
 
@@ -563,7 +603,7 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
       case 'select-item': await selectItem(catalog[Number(value)]);break;
       case 'quick': {
         show('quick');
-        const response = await api('QUICK_PICKS');
+        const response = await api('QUICK_PICKS',{customerId:accountId()});
         catalog = response.quickPicks.map(p=>({...p,source:'QUICK'}));
         $('intakeResults').innerHTML = catalog.length ? list(catalog.map((item,i)=>item.quote ?
           row(item.name,item.quote.parts.map(p=>p.quantity + ' × ' + p.name).join(', '),'select-item',i) :
@@ -651,19 +691,25 @@ function initializeCustomOrderIntake({permissions, canLookup, request, scan, ref
       case 'toggle-expense':
         customers=[];
         if (useExpense) {
-          useExpense=false;
+          await changeAccount(customer,false);
           show('customer');
         } else await selectExpense();
         break;
+      case 'clear-account':
+        await changeAccount(null,false);
+        customers=[];
+        show('customer');
+        break;
       case 'select-customer': {
         const person=customers[Number(value)];
-        customer={id:person.customerId,name:person.name,phone:person.phone,needsPhone:!person.phone?.trim()};
+        await changeAccount({id:person.customerId,name:person.name,phone:person.phone,needsPhone:!person.phone?.trim()},false);
+        show('customer');
         $('intakeMissingPhone').replaceChildren();renderCustomer();break;
       }
       case 'new-account':
         if(!val('intakeCustomerName').trim()||!val('intakeCustomerPhone').trim()||!$('intakeEmail').validity.valid)
           throw new Error('Enter a customer name, phone and a valid email if provided.');
-        customer={name:val('intakeCustomerName').trim(),phone:val('intakeCustomerPhone').trim(),email:val('intakeEmail').trim(),address:val('intakeAddress').trim()};
+        await changeAccount({name:val('intakeCustomerName').trim(),phone:val('intakeCustomerPhone').trim(),email:val('intakeEmail').trim(),address:val('intakeAddress').trim()},false);
         customers=[];show('customer');break;
       case 'review':
         if (!due) throw new Error('Choose a due date.');

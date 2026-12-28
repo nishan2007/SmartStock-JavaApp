@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd /opt/drive
+while [ ! -f /run/drive-mounted ]; do sleep 60; done
+while ! ip -4 addr show dev eth0 | grep -q 'inet '; do sleep 3; done
+ulimit -c 0
+node os/guest/supervisor.mjs &
+pid=$!
+echo "$pid" > /run/supervisor.pid
+wait "$pid" || echo "SmartDrive OS service stopped. Retrying in 10 seconds."
+rm -f /run/supervisor.pid
+sleep 10

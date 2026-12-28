@@ -278,6 +278,74 @@ public class CustomOrders extends JFrame {
         requestedLookupOrder=row.id();orderTabs.setSelectedComponent(lookup);lookup.searchField.setText(row.number());lookup.load(handler());
     }
 
+    private final ui.helpers.SaleItemAccess access=new ui.helpers.SaleItemAccess();
+    private List<CustomItemOption> allOrderItems=List.of();
+
+    static CustomOrders ownerOf(Component component) {
+        Window w=component instanceof Window window?window:SwingUtilities.getWindowAncestor(component);
+        while(w!=null && !(w instanceof CustomOrders)) w=w.getOwner();
+        return (CustomOrders)w;
+    }
+
+    boolean allowsProduct(long product){return access.product(product);}
+    boolean allowsOption(CustomOrderDataService.ItemSearchOption option){
+        if(option.stock()!=null)return access.product(option.stock().productId());
+        if(option.customVariantId()!=null)return allowsVariant(option.customVariantId());
+        return availableOrderItems.stream().anyMatch(i->java.util.Objects.equals(i.customItemId(),option.customItemId()));
+    }
+    boolean allowsVariant(Long variant){
+        var filter=access.current();
+        return filter!=null && filter.custom(null,variant);
+    }
+
+    private void refreshAccess(boolean restore) {
+        if(guidedOrder==null)return;
+        var customer=guidedOrder.customerInfoPanel.getSelectedCustomer();
+        Integer id=customer==null || storeExpenseSelected()?null:customer.customerId();
+        access.load(this,id,restore,changed->{
+            var filter=access.current();
+            var removed=new java.util.LinkedHashSet<String>();
+            if(changed && !orderSubmission.unresolved()){
+                lines.removeIf(line->{
+                    var r=line.request();
+                    if(filter.line(r.inventoryProductId(),r.customItemId(),r.customVariantId(),r.quickPick()))return false;
+                    removed.add(r.itemName());
+                    return true;
+                });
+                if(!removed.isEmpty() && editingLine>=0)clearLine();
+                if(!filter.quick(quickPick))clearQuickPick();
+                if(inventoryProductId!=null && !filter.product(inventoryProductId))clearLine();
+                if(!inventoryBatch.isEmpty()){
+                    inventoryBatch=inventoryBatch.stream().filter(s->filter.product(s.product().productId())).toList();
+                    if(inventoryBatch.isEmpty())clearLine();
+                }
+            }
+            refreshVisibleCatalog();
+            updateTotal();
+            if(!removed.isEmpty())JOptionPane.showMessageDialog(this,"Removed for this customer: "+String.join(", ",removed));
+        });
+        if(access.current()==null){
+            availableOrderItems=List.of();
+            guidedOrder.resetItemSearch();
+        }
+    }
+
+    private void refreshVisibleCatalog(){
+        var filter=access.current();
+        if(filter==null)return;
+        availableOrderItems=allOrderItems.stream().filter(item->filter.visible(item.customItemId(),item.hasVariants())).toList();
+        var selected=(CustomItemOption)guidedOrder.orderItemBox.getSelectedItem();
+        loadingCatalog=true;
+        try {
+            guidedOrder.orderItemBox.removeAllItems();
+            availableOrderItems.forEach(guidedOrder.orderItemBox::addItem);
+            if(quickPickItem!=null)guidedOrder.orderItemBox.addItem(quickPickItem);
+            inventoryOptions.keySet().stream().filter(i->filter.product(inventoryOptions.get(i))).forEach(guidedOrder.orderItemBox::addItem);
+            if(selected!=null)guidedOrder.orderItemBox.setSelectedItem(selected);
+        } finally {loadingCatalog=false;}
+        if(amendment==null && !hasItemBatch())loadVariants();
+    }
+
     private volatile List<CustomItemOption> availableOrderItems=List.of();
 
     private void addScannedItem(OrderCartScan.Match match){
@@ -593,7 +661,12 @@ public class CustomOrders extends JFrame {
             public void removeOrderLine(){removeLine();}
             public void editLineDiscount(){editDiscount();}
             public void cartSelectionChanged(){}
-            public void customerChanged(){if(guidedOrder!=null)updateTotal();}
+            public void customerChanged(){
+                if(guidedOrder==null)return;
+                // restoreDraft clears and repopulates the form in one Swing event.
+                SwingUtilities.invokeLater(()->refreshAccess(false));
+                updateTotal();
+            }
             public void fillPayment(boolean full){
                 guidedOrder.upfrontPaymentField.setText((full?total():minimumDeposit()).toPlainString());
             }
@@ -612,6 +685,7 @@ public class CustomOrders extends JFrame {
         });
         guidedOrder.storeExpenseBox.addActionListener(e -> {
             guidedOrder.setStoreExpenseSelected(storeExpenseSelected());
+            refreshAccess(false);
             updateTotal();
         });
         guidedOrder.sizeSetEditor.onChanged(() -> {
@@ -666,6 +740,9 @@ public class CustomOrders extends JFrame {
             return;
         }
         UiTaskRunner.submit(this,"custom-orders.quick-picks",LanApiClient::loadCustomOrderQuickPicks,options -> {
+            var filter=access.current();
+            if(filter==null)return;
+            options=options.stream().filter(o->filter.quick(o.quote())).toList();
             if (options.isEmpty()) {
                 JOptionPane.showMessageDialog(this,"No active Quick Picks. Add them in Custom Items.");
                 return;
@@ -1108,12 +1185,13 @@ public class CustomOrders extends JFrame {
     private record ShirtImport(CustomerOption customer,List<CartLine> lines,JsonObject quote){}
     private void loadCatalog(){
         if(guidedOrder==null)return;
-        CachedUiLoader.load(this,"custom-orders:catalog",Catalog.class,SessionDataCache.REFERENCE_TTL,loadingState,CustomOrders::fetchCatalog,c->{loadingCatalog=true;try{availableOrderItems=c.items();
+        refreshAccess(true);
+        CachedUiLoader.load(this,"custom-orders:catalog",Catalog.class,SessionDataCache.REFERENCE_TTL,loadingState,CustomOrders::fetchCatalog,c->{loadingCatalog=true;try{allOrderItems=c.items();
             guidedOrder.cartCatalog(c.materials(),c.placements());
-            minimumDepositPercent=c.minimumDepositPercent();customOrderFileLimitBytes=c.fileLimitBytes();roundToNearestTwenty=c.roundToNearestTwenty();alwaysPrintOrderSlip=c.alwaysPrintOrderSlip();variantsByItem=new ConcurrentHashMap<>();presetsByMaterial=new ConcurrentHashMap<>();guidedOrder.customerInfoPanel.preloadCustomers(c.initialCustomers());loadExpenseAccount(c.expenseAccount());guidedOrder.setAlwaysPrintOrderSlip(alwaysPrintOrderSlip);guidedOrder.orderItemBox.removeAllItems();c.items().forEach(guidedOrder.orderItemBox::addItem);if(quickPickItem!=null){guidedOrder.orderItemBox.addItem(quickPickItem);guidedOrder.orderItemBox.setSelectedItem(quickPickItem);}guidedOrder.printMaterialBox.removeAllItems();guidedOrder.printMaterialBox.addItem(new PrintMaterialOption(null,"No Print"));c.materials().forEach(guidedOrder.printMaterialBox::addItem);guidedOrder.designPlacementBox.removeAllItems();c.placements().forEach(guidedOrder.designPlacementBox::addItem);if(guidedOrder.designPlacementBox.getItemCount()==0)for(String x:List.of("Front","Back","Left Chest","Right Chest","Left Sleeve","Right Sleeve"))guidedOrder.designPlacementBox.addItem(x);}finally{loadingCatalog=false;}if(amendment==null)loadVariants();loadPresets();prefetchFirstAddOn(c.materials());applyPrice();updateTotal();if(amendment!=null)restoreAmendmentLines();});
+            minimumDepositPercent=c.minimumDepositPercent();customOrderFileLimitBytes=c.fileLimitBytes();roundToNearestTwenty=c.roundToNearestTwenty();alwaysPrintOrderSlip=c.alwaysPrintOrderSlip();variantsByItem=new ConcurrentHashMap<>();presetsByMaterial=new ConcurrentHashMap<>();guidedOrder.customerInfoPanel.preloadCustomers(c.initialCustomers());loadExpenseAccount(c.expenseAccount());guidedOrder.setAlwaysPrintOrderSlip(alwaysPrintOrderSlip);guidedOrder.orderItemBox.removeAllItems();refreshVisibleCatalog();loadingCatalog=true;guidedOrder.printMaterialBox.removeAllItems();guidedOrder.printMaterialBox.addItem(new PrintMaterialOption(null,"No Print"));c.materials().forEach(guidedOrder.printMaterialBox::addItem);guidedOrder.designPlacementBox.removeAllItems();c.placements().forEach(guidedOrder.designPlacementBox::addItem);if(guidedOrder.designPlacementBox.getItemCount()==0)for(String x:List.of("Front","Back","Left Chest","Right Chest","Left Sleeve","Right Sleeve"))guidedOrder.designPlacementBox.addItem(x);}finally{loadingCatalog=false;}if(amendment==null)loadVariants();loadPresets();prefetchFirstAddOn(c.materials());applyPrice();updateTotal();if(amendment!=null)restoreAmendmentLines();});
     }
     private void loadVariants(){if(guidedOrder==null||hasItemBatch())return;CustomItemOption item=(CustomItemOption)guidedOrder.orderItemBox.getSelectedItem();guidedOrder.variantBox.removeAllItems();if(item==null||item.customItemId()==null)return;long itemId=item.customItemId();if(variantsByItem.containsKey(itemId)){renderVariants(itemId,variantsByItem.get(itemId));return;}CachedUiLoader.loadIfStale(this,"custom-orders.variants","custom-orders:variants:"+itemId,VariantSnapshot.class,SessionDataCache.REFERENCE_TTL,loadingState,()->new VariantSnapshot(itemId,CustomOrderDataService.listActiveVariants(itemId)),snapshot->{variantsByItem.put(snapshot.itemId(),snapshot.variants());renderVariants(snapshot.itemId(),snapshot.variants());});}
-    private void renderVariants(long itemId,List<VariantOption>variants){if(hasItemBatch())return;CustomItemOption current=(CustomItemOption)guidedOrder.orderItemBox.getSelectedItem();if(current==null||!java.util.Objects.equals(current.customItemId(),itemId))return;loadingCatalog=true;try{guidedOrder.variantBox.removeAllItems();variants.forEach(guidedOrder.variantBox::addItem);guidedOrder.variantBox.setEnabled(current.hasVariants());if(pendingVariantSelectionId!=null){selectVariant(guidedOrder.variantBox,pendingVariantSelectionId);pendingVariantSelectionId=null;}}finally{loadingCatalog=false;}applyPrice();}
+    private void renderVariants(long itemId,List<VariantOption>variants){if(hasItemBatch())return;CustomItemOption current=(CustomItemOption)guidedOrder.orderItemBox.getSelectedItem();if(current==null||!java.util.Objects.equals(current.customItemId(),itemId))return;loadingCatalog=true;try{guidedOrder.variantBox.removeAllItems();variants.stream().filter(v->allowsVariant(v.variantId())).forEach(guidedOrder.variantBox::addItem);guidedOrder.variantBox.setEnabled(current.hasVariants());if(pendingVariantSelectionId!=null){selectVariant(guidedOrder.variantBox,pendingVariantSelectionId);pendingVariantSelectionId=null;}}finally{loadingCatalog=false;}applyPrice();}
     private void loadPresets(){if(guidedOrder==null)return;guidedOrder.printSizePresetBox.removeAllItems();guidedOrder.printSizePresetBox.addItem(new PrintSizePresetOption(null,null,"Custom Print Price","FIXED_PRESET",null));PrintMaterialOption m=(PrintMaterialOption)guidedOrder.printMaterialBox.getSelectedItem();boolean active=m!=null&&m.printMaterialId()!=null;guidedOrder.printSizePresetBox.setEnabled(active);guidedOrder.printChargeField.setEnabled(active);if(!active){guidedOrder.printChargeField.setText("0");return;}long materialId=m.printMaterialId();if(presetsByMaterial.containsKey(materialId)){renderPresets(materialId,presetsByMaterial.get(materialId));return;}CachedUiLoader.loadIfStale(this,"custom-orders.presets","custom-orders:presets:"+materialId,PresetSnapshot.class,SessionDataCache.REFERENCE_TTL,loadingState,()->new PresetSnapshot(materialId,CustomOrderDataService.listActivePrintSizePresets(materialId)),snapshot->{presetsByMaterial.put(snapshot.materialId(),snapshot.presets());renderPresets(snapshot.materialId(),snapshot.presets());});}
     private void renderPresets(long materialId,List<PrintSizePresetOption>presets){PrintMaterialOption current=(PrintMaterialOption)guidedOrder.printMaterialBox.getSelectedItem();if(current==null||!java.util.Objects.equals(current.printMaterialId(),materialId))return;loadingCatalog=true;try{guidedOrder.printSizePresetBox.removeAllItems();guidedOrder.printSizePresetBox.addItem(new PrintSizePresetOption(null,null,"Custom Print Price","FIXED_PRESET",null));presets.forEach(guidedOrder.printSizePresetBox::addItem);}finally{loadingCatalog=false;}applyPrintPresetPrice();}
     private void prefetchFirstAddOn(List<PrintMaterialOption>materials){if(materials==null||materials.isEmpty())return;long materialId=materials.get(0).printMaterialId();UiTaskRunner.submit(this,"custom-orders.prefetch-addon",()->new PresetSnapshot(materialId,CustomOrderDataService.listActivePrintSizePresets(materialId)),snapshot->{presetsByMaterial.put(snapshot.materialId(),snapshot.presets());SessionDataCache.put("custom-orders:presets:"+snapshot.materialId(),snapshot);},failure->{});}
@@ -1121,6 +1199,7 @@ public class CustomOrders extends JFrame {
     private void lookupOrderItem(){
         String search=guidedOrder.itemLookupField.getText().trim();
         UiTaskRunner.submit(this,"custom-orders.item-lookup",()->CustomOrderDataService.searchCustomItems(search),matches->{
+            matches=matches.stream().filter(this::allowsOption).toList();
             if(!search.equals(guidedOrder.itemLookupField.getText().trim()))return;
             if(matches.isEmpty()){
                 JOptionPane.showMessageDialog(this,"No custom item or variant matched that search.");
@@ -1131,7 +1210,7 @@ public class CustomOrders extends JFrame {
         },failure->JOptionPane.showMessageDialog(this,failure.getMessage()));
     }
     private void selectOrderItem(Long itemId,Long variantId){
-        if(itemId==null||hasItemBatch())return;
+        if(itemId==null||hasItemBatch()||!allowsVariant(variantId)||availableOrderItems.stream().noneMatch(i->itemId.equals(i.customItemId())))return;
         boolean available=false;
         for(int i=0;i<guidedOrder.orderItemBox.getItemCount();i++)
             if(java.util.Objects.equals(itemId,guidedOrder.orderItemBox.getItemAt(i).customItemId())){available=true;break;}
@@ -1256,7 +1335,7 @@ public class CustomOrders extends JFrame {
         VariantOption selected=(VariantOption)guidedOrder.variantBox.getSelectedItem();
         if(customerItem!=null){guidedOrder.sizeSetEditor.configureCustomer(customerItem.color(),this::sizeUnitPrice);return;}
         guidedOrder.sizeSetEditor.configure(item,
-            item==null||item.customItemId()==null?List.of():variantsByItem.getOrDefault(item.customItemId(),List.of()),selected,this::sizeUnitPrice);
+            item==null||item.customItemId()==null?List.of():variantsByItem.getOrDefault(item.customItemId(),List.of()).stream().filter(v->allowsVariant(v.variantId())).toList(),selected,this::sizeUnitPrice);
     }
     private void refreshItemPictures(){
         if(guidedOrder==null||buildingSet)return;
@@ -2263,7 +2342,7 @@ editingSetId=null;guidedOrder.sizeSetEditor.reset();editingLine=-1;guidedOrder.s
         if(pendingResumeId!=null){lockHeldDraft(guidedOrder);for(var entry:holdEnabled.entrySet())if(entry.getKey() instanceof JButton button&&"Resume Held Cart".equals(button.getText()))button.setEnabled(true);setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);}
     }
     private void restoreHeldDraft(CustomOrderHoldTransfer.Restored restored){
-        var draft=restored.draft();guidedOrder.pricePendingBox.setSelected(draft.pricePending());guidedOrder.customerInfoPanel.restoreDraft(draft.customer());guidedOrder.dueDateEnabledBox.setSelected(draft.dueEnabled());guidedOrder.dueDateField.setText(draft.dueDate());guidedOrder.dueDateField.setEnabled(draft.dueEnabled());guidedOrder.orderNotesArea.setText(draft.notes());guidedOrder.upfrontPaymentField.setText(draft.deposit());guidedOrder.depositOverrideReasonField.setText(draft.depositOverrideReason());selectedPaymentMethod=draft.paymentMethod();guidedOrder.paymentMethodGroup.clearSelection();
+        var draft=restored.draft();guidedOrder.pricePendingBox.setSelected(draft.pricePending());guidedOrder.customerInfoPanel.restoreDraft(draft.customer());refreshAccess(true);guidedOrder.dueDateEnabledBox.setSelected(draft.dueEnabled());guidedOrder.dueDateField.setText(draft.dueDate());guidedOrder.dueDateField.setEnabled(draft.dueEnabled());guidedOrder.orderNotesArea.setText(draft.notes());guidedOrder.upfrontPaymentField.setText(draft.deposit());guidedOrder.depositOverrideReasonField.setText(draft.depositOverrideReason());selectedPaymentMethod=draft.paymentMethod();guidedOrder.paymentMethodGroup.clearSelection();
         if(selectedPaymentMethod!=null)switch(selectedPaymentMethod){case "CASH"->guidedOrder.cashPaymentButton.setSelected(true);case "CARD"->guidedOrder.cardPaymentButton.setSelected(true);case "CHEQUE"->guidedOrder.chequePaymentButton.setSelected(true);case "MMG"->guidedOrder.mmgPaymentButton.setSelected(true);case "ACCOUNT"->guidedOrder.accountPaymentButton.setSelected(true);default->{}}
         if(requiresPaymentReference(selectedPaymentMethod))guidedOrder.paymentReferenceField.setText(draft.paymentReference());
         lines.clear();guidedOrder.orderLineModel.setRowCount(0);for(var line:draft.lines()){CartLine cart=new CartLine(line.request(),new ArrayList<>(line.files().stream().map(restored.files()::get).toList()),line.item(),line.variant(),line.setId(),line.personalization(),line.identity()!=null?line.identity():OrderPieces.Identity.create(line.request(),line.personalization()));lines.add(cart);guidedOrder.orderLineModel.addRow(cartRow(cart));}clearLine();updateTotal();guidedOrder.showLinesStep();

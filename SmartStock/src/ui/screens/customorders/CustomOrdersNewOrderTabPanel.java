@@ -45,6 +45,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
 
     final JCheckBox pricePendingBox = new JCheckBox("Price pending — calculate after production");
     final CustomerInfoPanel customerInfoPanel;
+    private final JButton accountShortcut=new JButton("Select account…");
     final JCheckBox storeExpenseBox = new JCheckBox();
     private final JPanel paymentFields = new JPanel(new GridBagLayout());
     final JLabel paymentTotalLabel = new JLabel();
@@ -531,7 +532,23 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         title.setOpaque(false);
         title.add(header,BorderLayout.WEST);
         title.add(cartScan);
-        title.add(cartCount,BorderLayout.EAST);
+        var accountTools=new JPanel(new FlowLayout(FlowLayout.TRAILING,6,0));
+        accountTools.setOpaque(false);
+        styleButton(accountShortcut,PANEL_ALT);
+        accountShortcut.addActionListener(event->{
+            // Searching for a replacement must not clear the current customer's cart.
+            var picker=new CustomerInfoPanel();
+            if(customerInfoPanel.getSelectedCustomer()!=null || !customerInfoPanel.getCustomerName().isBlank())
+                picker.restoreDraft(customerInfoPanel.draft());
+            int result=JOptionPane.showOptionDialog(this,picker,"Customer information",
+                    JOptionPane.DEFAULT_OPTION,JOptionPane.PLAIN_MESSAGE,null,
+                    new String[]{"Use customer","Clear account","Cancel"},"Use customer");
+            if(result==0)customerInfoPanel.restoreDraft(picker.draft());
+            else if(result==1)customerInfoPanel.clear();
+        });
+        accountTools.add(accountShortcut);
+        accountTools.add(cartCount);
+        title.add(accountTools,BorderLayout.EAST);
         left.add(title,BorderLayout.NORTH);
         return new OrderWorkspaceLayout(left,printing,.61,950).scrolling();
     }
@@ -670,7 +687,12 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
                 paymentRow(new JLabel("Print add-ons"),paymentPrint),adjustmentRow,
                 paymentTotalLabel,paymentMinimumDepositLabel,paymentFields,balanceDueLabel);
         upfrontPaymentField.getDocument().addDocumentListener(simpleDocumentListener(handler.upfrontChanged()));
-        customerInfoPanel.onCustomerChanged(handler::customerChanged);
+        customerInfoPanel.onCustomerChanged(()->{
+            var account=customerInfoPanel.getSelectedCustomer();
+            accountShortcut.setText(account==null?"Select account…":"Change account…");
+            accountShortcut.setToolTipText(account==null?null:account.name());
+            handler.customerChanged();
+        });
         return new OrderWorkspaceLayout(OrderWorkspaceLayout.stack(customer,OrderWorkspaceLayout.grow(schedule)),
                 payment,.53,970).scrolling();
     }
@@ -688,6 +710,7 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
     void setStoreExpenseSelected(boolean selected) {
         customerSummaryLabel.setVisible(selected);
         customerInfoPanel.setVisible(!selected);
+        accountShortcut.setEnabled(!selected);
         paymentFields.setVisible(!selected);
     }
 
@@ -854,6 +877,10 @@ class CustomOrdersNewOrderTabPanel extends JPanel {
         customerInfoPanel.refreshConflictingPhone();
     }
 
+    void resetItemSearch(){
+        if(cartScan!=null)cartScan.reset();
+        if(itemSearch!=null)itemSearch.dismiss();
+    }
     boolean scanPending(){return cartScan.pending();}
 
     void showLinesStep() {

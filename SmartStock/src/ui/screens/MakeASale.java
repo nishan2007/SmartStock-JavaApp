@@ -81,6 +81,38 @@ public class MakeASale extends JFrame {
 
     private JTextField searchField;
     private JTable cartTable;
+    private final ui.helpers.SaleItemAccess itemAccess=new ui.helpers.SaleItemAccess();
+
+    private void refreshItemAccess(boolean restore) {
+        var selected=getSelectedCustomerAccount();
+        Integer id=selected==null || selected.expenseStoreId!=null ? null : selected.customerId;
+        itemAccess.load(this,id,restore,changed->{
+            if(!changed)return;
+            var removed=new java.util.LinkedHashSet<String>();
+            updatingCart=true;
+            try {
+                for(int row=cartModel.getRowCount()-1;row>=0;row--) {
+                    int product=parseIntOrDefault(cartModel.getValueAt(row,CART_COL_ID),-1);
+                    if(itemAccess.product(product)) continue;
+                    removed.add(String.valueOf(cartModel.getValueAt(row,CART_COL_NAME)));
+                    pendingPriceOverrideApprovals.remove(product);
+                    pendingItemDiscountApprovals.remove(product);
+                    cartModel.removeRow(row);
+                }
+            } finally {updatingCart=false;}
+            if(removed.isEmpty())return;
+            if(cartModel.getRowCount()==0 && transactionOverride!=null){clearRemoteEdits();leaveOverrideCart();}
+            updateLineTotals();
+            JOptionPane.showMessageDialog(this,"Removed for this customer: "+String.join(", ",removed));
+        });
+        if(itemAccess.current()==null) {
+            productSearchGeneration++;
+            identifierLookupGeneration++;
+            pendingIdentifierLookup="";
+            closeSearchPopup();
+        }
+    }
+
     private DefaultTableModel cartModel;
     private boolean updatingCart = false;
     private JLabel totalLabel;
@@ -672,7 +704,11 @@ public class MakeASale extends JFrame {
            }
        });
 	       addCustomerAccountButton.addActionListener(e -> openQuickCustomerAccount());
-	       customerAccountBox.addActionListener(e->refreshCustomerDiscount());
+	       customerAccountBox.addActionListener(e->{
+               refreshCustomerDiscount();
+               if(!updatingCustomerAccountFilter) SwingUtilities.invokeLater(()->refreshItemAccess(false));
+           });
+           refreshItemAccess(true);
 	       applyCustomerDiscountBox.addActionListener(e->updateOverallTotal());
 	       discountPercentField.getDocument().addDocumentListener(new DocumentListener() {
 	           private void refreshTotals() {
@@ -930,7 +966,7 @@ public class MakeASale extends JFrame {
     private void showConfiguredItemTypeLauncher(ItemTypeLauncherData data) {
         Map<Integer,CompanyCustomizationManager.ItemTypeOption> options = new java.util.HashMap<>();
         for (var option : data.settings().availableItemTypes()) options.put(option.itemTypeId(), option);
-        Map<Integer,java.util.List<LanApiClient.CatalogProduct>> products = data.products().stream()
+        Map<Integer,java.util.List<LanApiClient.CatalogProduct>> products = data.products().stream().filter(p->itemAccess.product(p.productId()))
                 .filter(product -> product.itemTypeId() != null)
                 .collect(java.util.stream.Collectors.groupingBy(LanApiClient.CatalogProduct::itemTypeId));
         JPanel buttons = new JPanel();
@@ -1279,7 +1315,7 @@ public class MakeASale extends JFrame {
     }
 
     private java.util.List<LanApiClient.CatalogProduct> serviceQuickPickProducts(InventoryCatalogCache.Snapshot snapshot) {
-        return snapshot.products().stream()
+        return snapshot.products().stream().filter(p->itemAccess.product(p.productId()))
                 .filter(product -> "SERVICE".equalsIgnoreCase(product.productType()))
                 .toList();
     }
@@ -2142,6 +2178,7 @@ public class MakeASale extends JFrame {
                             || !searchText.equals(searchField.getText().trim())) {
                         return;
                     }
+                    rows=rows.stream().filter(row->itemAccess.product(((Number)row[0]).longValue())).toList();
                     if (rows.isEmpty()) {
                         closeSearchPopup();
                         if (showMessages) {
@@ -2386,6 +2423,13 @@ public class MakeASale extends JFrame {
                     }
                     pendingIdentifierLookup = "";
                     if (!identifier.equals(searchField.getText().trim())) {
+                        return;
+                    }
+                    lookup=new LanApiClient.CatalogIdentifierLookup(lookup.status(),lookup.normalizedIdentifier(),
+                            lookup.products().stream().filter(p->itemAccess.product(p.productId())).toList());
+                    if ("MATCH".equals(lookup.status()) && lookup.products().isEmpty()) {
+                        closeSearchPopup();
+                        JOptionPane.showMessageDialog(this,"No eligible item for this code.");
                         return;
                     }
                     if ("VARIANT_CHOICES".equals(lookup.status())) {
@@ -2638,6 +2682,10 @@ public class MakeASale extends JFrame {
 
     private void addToCart(int productId, String name, String size, String description, String sku,
                            double price, int qty, String productType, Integer departmentId) {
+        if(!itemAccess.product(productId)){
+            JOptionPane.showMessageDialog(this,"Item unavailable for this customer.");
+            return;
+        }
         for (int i = 0; i < cartModel.getRowCount(); i++) {
             int existingProductId = Integer.parseInt(cartModel.getValueAt(i, CART_COL_ID).toString());
 
@@ -3368,6 +3416,7 @@ public class MakeASale extends JFrame {
                             customerAccountBox.setSelectedItem(option);
                             customerAccountBox.getEditor().setItem(option);
                             customerAccountBox.setPopupVisible(false);
+                            refreshItemAccess(false);
                         } finally {
                             updatingCustomerAccountFilter = false;
                         }
@@ -3428,6 +3477,7 @@ public class MakeASale extends JFrame {
             updatingCustomerAccountFilter = false;
         }
 
+        if(showPopup && (editorText.isBlank() || getSelectedCustomerAccount()!=null)) refreshItemAccess(false);
         if (showPopup && customerAccountBox.isShowing()) {
             customerAccountBox.setPopupVisible(customerAccountBox.getItemCount() > 1);
         }
@@ -3977,6 +4027,7 @@ public class MakeASale extends JFrame {
         }
         handleSaleDiscountEditOverride();
         selectCustomerById(held.customerId());
+        refreshItemAccess(true);
         if(applyCustomerDiscountBox!=null)applyCustomerDiscountBox.setSelected(held.applyCustomerDiscount());
         configureCartTableColumns();
         updateLineTotals();

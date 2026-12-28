@@ -42,6 +42,9 @@ test('uses Graph authorization only for Graph and verifies upload acknowledgemen
     const restored = join(root, 'restored');
     await cloud.download(id, restored);
     assert.equal(await readFile(restored, 'utf8'), 'backup');
+    await cloud.download(id, join(root, 'matched'), 6);
+    await assert.rejects(cloud.download(id, join(root, 'small'), 5), /exceeds the expected size/u);
+    await assert.rejects(cloud.download(id, join(root, 'large'), 7), /incomplete/u);
     assert.equal(seen.filter(host => host === 'login.microsoftonline.com').length, 1);
 });
 

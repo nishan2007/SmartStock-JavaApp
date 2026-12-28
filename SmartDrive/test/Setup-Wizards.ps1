@@ -24,6 +24,7 @@ try {
         if ($global:CreatedSwitch) { [pscustomobject]@{SwitchName=$global:CreatedSwitch.Name} }
         foreach ($id in 'FixtureSwitch','HB','Internal') { [pscustomobject]@{SwitchName=$id} }
     }
+    function Get-VMNetworkAdapterVlan { [pscustomobject]@{OperationMode='Access';AccessVlanId=75} }
     $guid = [guid]::NewGuid()
     function Get-NetAdapterBinding { param($Name,$ComponentID)
         if ($ComponentID -ne 'vms_pp') { throw 'Wrong binding.' }
@@ -57,6 +58,62 @@ try {
     $env:SD_MediaPath=$null
     $plan = & "$root\Server.ps1" -PlanOnly
     if ($plan.MaximumBytes -ne 350000000000L) { throw 'Wrong configured disk size.' }
+    $env:SD_Mode='Appliance'; $env:SD_Name='Sample'; $env:SD_Local='1'; $env:SD_Share='Drive'
+    $env:SD_Connector='192.168.1.5'; $env:SD_Public='https://drive.example.test'; $env:SD_LAN='192.168.1.0/24'
+    $env:SD_Employee='https://employees.example.test'; $env:SD_API='https://stock.example.test'
+    $media = @{}
+    foreach ($file in 'SmartDrive-OS.vhdx','SmartDrive-Data.vhdx') {
+        [IO.File]::WriteAllText("$root\$file",$file)
+        $media[$file]=@{bytes=$file.Length;sha256=(Get-FileHash -LiteralPath "$root\$file").Hash}
+    }
+    $media | ConvertTo-Json | Set-Content -LiteralPath "$root\images.json"
+    foreach ($cmd in 'Resize-VHD','Get-VHD','Set-VHD','Test-VHD','Set-VM','Set-VMProcessor','Get-VMFirmware',
+            'Get-VMHardDiskDrive','Add-VMHardDiskDrive','Add-VMDvdDrive','Set-VMDvdDrive','Start-VM','Wait-VM',
+            'Set-VMNetworkAdapter','Add-VMNetworkAdapter','Set-VMNetworkAdapterVlan') {
+        Set-Item -Path "Function:\$cmd" -Value { throw 'Unexpected VM mutation during appliance planning.' }
+    }
+    $plan = & "$root\Server.ps1" -PlanOnly
+    if ($plan.DataDisk -ne "$root\Fixture\SmartDrive-Data.vhdx" -or (Test-Path "$root\Fixture")) { throw 'Invalid OS plan.' }
+    $env:SD_Canon='yes'
+    function Check-CopierPlan([string]$Address, [string]$Selected, [string]$Vlan, [string]$Expected='') {
+        $env:SD_CanonReceiver=$Address; $env:SD_CanonSwitch=$Selected; $env:SD_CanonVlan=$Vlan
+        try { $null = & "$root\Server.ps1" -PlanOnly }
+        catch { if ($Expected -and $_.Exception.Message -match $Expected) { return }; throw }
+        if ($Expected) { throw "Missing copier setup rejection for $Address $Selected $Vlan" }
+    }
+    Check-CopierPlan '192.168.80.1/24' 'Isolated' ''
+    Check-CopierPlan '10.80.0.1/24' '' '80'
+    Check-CopierPlan '192.168.1.33/24' '' '80' 'overlaps'
+    Check-CopierPlan '192.168.0.1/16' '' '80' 'overlaps'
+    Check-CopierPlan '192.168.80.255/24' '' '80' 'host address'
+    Check-CopierPlan '8.8.8.8/24' '' '80' 'private IPv4'
+    Check-CopierPlan '10.80.0.1/24' 'Isolated' '80' 'either'
+    Check-CopierPlan '10.80.0.1/24' '' '' 'either'
+    Check-CopierPlan '10.80.0.1/24' '' '4095' 'either'
+    Check-CopierPlan '10.80.0.1/24' '' '75' 'shared'
+    Check-CopierPlan '10.80.0.1/24' 'FixtureSwitch' '' 'separate'
+    Check-CopierPlan '10.80.0.1/24' 'HB' '' 'physical link'
+    Check-CopierPlan '10.80.0.1/24' 'Internal' '' 'existing external'
+    $env:SD_Canon='no'
+    # Use the same commands in read-only preflight. The command stubs above
+    # reject every VM change. Neither plan may create the destination folder.
+    function Get-Service { [pscustomobject]@{Status='Running'} }
+    function Get-CimInstance { [pscustomobject]@{FreePhysicalMemory=6MB} }
+    $preview = @{VMName='Fixture';ParentFolder=$root;StaffSwitch='FixtureSwitch';StaffNetwork='192.168.1.0/24'
+        Connector='192.168.1.5';CopierReceiver='192.168.80.1/24';CopierVlan='80'}
+    $checks = & "$source\tools\Test-DriveOSHost.ps1" @preview
+    foreach ($check in 'Storage','New folder','New VM','Staff LAN','Canon adapter') {
+        if (!($checks | Where-Object { $_.Check -eq $check -and $_.State -eq 'Pass' })) { throw "Failed preflight check $check" }
+    }
+    $preview.CopierVlan='75'
+    $checks = & "$source\tools\Test-DriveOSHost.ps1" @preview
+    if (!($checks | Where-Object { $_.Check -eq 'Canon adapter' -and $_.State -eq 'Blocked' }) -or (Test-Path "$root\Fixture")) {
+        throw 'Unsafe copier preflight.'
+    }
+    [IO.File]::AppendAllText("$root\SmartDrive-OS.vhdx",'x')
+    try { & "$root\Server.ps1" -PlanOnly; throw 'Tampered appliance accepted.' }
+    catch { if ($_.Exception.Message -notlike '*verification failed*') { throw } }
+    $env:SD_Mode='Host'
     $env:SD_CreateSwitch='confirmed'; $env:SD_AdapterName='Ethernet 2'; $env:SD_AdapterId=$guid; $env:SD_Switch='Fixture-LAN'
     $null = & "$root\Server.ps1" -PlanOnly
     if ($global:CreatedSwitch) { throw 'Planning changed the switch.' }

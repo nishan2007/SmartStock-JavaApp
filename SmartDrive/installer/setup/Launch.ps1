@@ -9,6 +9,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $PSScriptRoot 'drive.zip'), $root)
     $files = if ($Role -eq 'Server') {
         'Server.ps1','tools\Initialize-VM.ps1','tools\Manage-Storage.ps1','tools\configure-installation.mjs',
+        'tools\SmartDrive-OS.ps1','tools\Set-DriveOSServices.ps1','tools\Export-DriveOriginCertificate.ps1','SmartDrive-OS.vhdx','SmartDrive-Data.vhdx','images.json',
         'installer\windows\Install-Service.ps1','installer\windows\Initialize-Shares.ps1',
         'src\main.js','src\cross-store.js','web\app.js','package.json'
     } else {
@@ -18,6 +19,10 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing setup file $file" }
     }
     if ($VerifyOnly) {
+        if ($Role -eq 'Server') {
+            . "$root\tools\SmartDrive-OS.ps1"
+            Test-DriveApplianceImages $root "$root\images.json"
+        }
         foreach ($script in Get-ChildItem -LiteralPath $root -Recurse -Filter '*.ps1') {
             $issues = $null
             [void][Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$null,[ref]$issues)

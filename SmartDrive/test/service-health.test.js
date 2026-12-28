@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { serviceHealth } from '../src/service-health.js';
 import { managementStatus } from '../src/management.js';
+import { copierService } from '../os/guest/copiers.mjs';
+
+test('an idle Canon receiver is distinct from an enabled receiver with a missing listener', async () => {
+    const records = new Map();
+    const receiver = copierService({ receiver: '192.168.40.2/24', records, directory() {},
+        run() { assert.fail('A health check must not start or change services.'); } });
+    const check = serviceHealth({ copiers: () => receiver.health() }, { cacheMs: 0 });
+    assert.equal((await check()).copiers.state, 'idle');
+    records.set('example', { copierIp: '192.168.40.5', enabled: false });
+    assert.equal((await check()).copiers.state, 'idle');
+    records.get('example').enabled = true;
+    assert.equal((await check()).copiers.state, 'unavailable');
+    const healthy = serviceHealth({ copiers: () => 'ready' });
+    assert.equal((await healthy()).copiers.state, 'ready');
+});
 
 test('health probes coalesce, cache results and never expose private failure messages', async () => {
     let calls = 0, release;

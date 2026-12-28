@@ -25,7 +25,7 @@ export function validateFiles(files){
     if(!Number.isSafeInteger(f.size)||f.size<=0||f.size>2_000_000_000)return 'Each file must be non-empty and at most 2 GB.';
     total+=f.size;
   }
-  if(total>5_000_000_000)return 'Choose up to 5 GB per submission.';
+  if(total>3_000_000_000)return 'Choose up to 3 GB per submission.';
 }
 const key=(job,index)=>'intake/'+job.storeId+'/'+job.id+'/'+index;
 const waiting=job=>'waiting:'+job.submittedAt+':'+job.id;
@@ -35,6 +35,33 @@ const fileInfo=({name,size})=>({name,size});
 const expired=()=>fail('This upload has expired. Start a new submission.',410);
 const denied=()=>fail('This upload is unavailable.',403);
 const ok=()=>reply({ok:true});
+const budget=(env,action,id,size)=>desk(env,'shared-upload-budget',action,{id,size});
+
+// One serialized ledger across stores. Keep reservations through outages and
+// month boundaries. Only successful cleanup releases space.
+async function usage(storage,action,{id,size},now){
+  const state=await storage.get('usage')||{held:{}};
+  if(action==='release'){
+    delete state.held[id];
+  }else{
+    const day=Math.floor(now/DAY);
+    if(state.day!==day)Object.assign(state,{day,writes:0,reads:0});
+    if(action==='readBudget'){
+      if(++state.reads>100_000)return fail('Daily download limit reached. Retry tomorrow.',429);
+    }else{
+      // A part can create a multipart upload, upload a part and complete it.
+      if(++state.writes>8_000)return fail('Daily upload limit reached. Retry tomorrow.',429);
+      if(!Object.hasOwn(state.held,id)){
+        const sizes=Object.values(state.held);
+        if(sizes.length>=1000||sizes.reduce((sum,n)=>sum+n,size)>3_000_000_000)
+          return fail('Upload storage is full. Please try again later.',429);
+        state.held[id]=size;
+      }else if(state.held[id]!==size)return fail('Upload size changed.',409);
+    }
+  }
+  await storage.put('usage',state);
+  return ok();
+}
 
 async function exactBytes(stream,size){
   if(!stream)return;
@@ -62,6 +89,7 @@ export class DocumentInbox {
   async handle(request){
     const action=new URL(request.url).pathname.slice(1),s=this.storage,now=Date.now();
     const b=action==='part'?JSON.parse(request.headers.get('X-Part')):await request.json();
+    if(['writeBudget','readBudget','release'].includes(action))return usage(s,action,b,now);
     if(action==='rate'){
       const prior=await s.get('counter'),fresh=!prior||prior.until<=now;
       const counter=fresh?{until:now+3600000,count:1}:{...prior,count:prior.count+1};
@@ -133,6 +161,8 @@ export class DocumentInbox {
       const file=job.files[b.index];
       if(!file||!Number.isInteger(b.index)||!Number.isInteger(b.part)||b.part<0||b.part>=partCount(file))return fail('Invalid part.');
       const offset=CHUNK*b.part,length=Math.min(CHUNK,file.size-offset);
+      const allowance=await budget(this.env,'readBudget',job.id);
+      if(!allowance.ok)return allowance;
       const object=await this.env.UPLOADS.get(key(job,b.index),{range:{offset,length}});
       if(!object)return fail('File is unavailable.',503);
       return new Response(object.body,{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -173,11 +203,16 @@ export class DocumentInbox {
       if(f.complete||parts.length<partCount(f))return ok();
     }
     const path=key(job,b.index);
+    let bytes;
     if(b.part===parts.length){
-      const bytes=await exactBytes(stream,Math.min(CHUNK,f.size-b.part*CHUNK));
+      bytes=await exactBytes(stream,Math.min(CHUNK,f.size-b.part*CHUNK));
       if(!bytes||await hash(bytes)!==b.digest)return fail('The file part was corrupted. Please retry.',422);
       if(!b.part&&((bytes[0]===77&&bytes[1]===90)||(bytes[0]===127&&bytes[1]===69&&bytes[2]===76&&bytes[3]===70)))
         return fail('Executable files cannot be uploaded.',415);
+    }
+    const allowance=await budget(this.env,'writeBudget',job.id,job.files.reduce((sum,file)=>sum+file.size,0));
+    if(!allowance.ok)return allowance;
+    if(bytes){
       if(!f.uploadId){
         const created=await bucket.createMultipartUpload(path,{httpMetadata:{contentType:'application/octet-stream'}});
         f.uploadId=created.uploadId;await s.put('job',job);
@@ -234,6 +269,7 @@ export class DocumentInbox {
       await s.delete('parts:'+i);
     }
     if(i<job.files.length){job.cleanupIndex=i;await s.put('job',job);await s.setAlarm(now+1000);return;}
+    if(!(await budget(this.env,'release',job.id)).ok)throw Error('Storage release failed');
     if(job.received&&job.expiresAt>now){
       // Keep only an idempotent acknowledgement for receipt retries, never filenames, contacts or notes.
       const minimal={...receipt(job),owner:job.owner,received:true,published:true,files:Array(job.files.length).fill({})};

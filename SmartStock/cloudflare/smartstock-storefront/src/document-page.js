@@ -20,7 +20,7 @@ const html='<!doctype html><html lang="en"><head><meta charset="utf-8">'+
 '<label>Phone <small>(optional)</small><input type="tel" autocomplete="tel" maxlength="32" id="phone"></label></div></fieldset>'+
 '<fieldset class="box" id="files"><legend><span>2</span>Add files</legend>'+
 '<div id="drop"><div class="symbol">'+arrow+'</div><strong id="hint">Drop files here or choose from your device</strong>'+
-'<small>2 GB per file · 5 GB total · Up to 100 files</small>'+
+'<small>2 GB per file · 3 GB total · Up to 100 files</small>'+
 '<div class="actions"><button type="button" id="choose">'+icon('M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z')+'Choose files</button>'+
 '<button type="button" id="photos">'+icon('M3 3h18v18H3zM3 17l6-6 4 4 3-3 5 5M15 8h.01')+'Photos</button>'+
 '<button type="button" id="camera">'+icon('M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0')+'Camera</button></div>'+

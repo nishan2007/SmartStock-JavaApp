@@ -6,6 +6,7 @@ import { FileUnavailable } from './files.js';
 import { servePeer } from './cross-store.js';
 import { timingSafeEqual } from 'node:crypto';
 import { backupOverview } from './management-overview.js';
+import { ScannerInputError } from './scanner-setup.js';
 
 const assets = new Map([
     ['/', ['index.html', 'text/html']],
@@ -15,7 +16,7 @@ const assets = new Map([
     ['/storage-icon.png', ['storage-icon.png', 'image/png']]
 ]);
 
-export function driveServer({ library, employeeSession, auth, branding = { displayName: 'SmartDrive' }, status, backups, selections, audit, scannerControl,
+export function driveServer({ library, employeeSession, auth, branding = { displayName: 'SmartDrive' }, status, backups, selections, audit, recovery, catalogRecovery, scannerControl,
     workstations, publicOrigin, studioBridge, scannerCredentialControl, scannerEnrollmentControl, settings, tls, originPeer, syncExports, storeNames = {} }) {
     if (tls && typeof originPeer !== 'function') throw new Error('HTTPS origin requires explicit peer authorization.');
     if (studioBridge && (!/^[a-f0-9]{64}$/u.test(studioBridge.token) ||
@@ -108,7 +109,9 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
                     chunks.push(chunk);
                 }
                 const result = await auth(request, route.slice('/api/account/'.length), Buffer.concat(chunks));
-                const cookies = result.headers.getSetCookie();
+                const cookies = result.headers.getSetCookie().filter(cookie =>
+                    /^(?:ss_employee(?:_browser)?|ss_mobile_device)=/u.test(cookie) &&
+                    /;\s*Secure(?:;|$)/iu.test(cookie) && /;\s*HttpOnly(?:;|$)/iu.test(cookie) && !/;\s*Domain=/iu.test(cookie));
                 if (cookies.length) response.setHeader('Set-Cookie', cookies);
                 return json(result.status, await result.json());
             }
@@ -130,9 +133,9 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
             }
             const scannerCredentialWrite = ['/api/management/scanner-disable', '/api/management/scanner-enable', '/api/management/scanner-rotate'].includes(route);
             const backupWrite = scannerCredentialWrite || workstationWrite || ['/api/management/retry', '/api/management/restore', '/api/management/select',
-                '/api/management/scanner-processing', '/api/management/scanner-enroll'].includes(route);
+                '/api/management/scanner-processing', '/api/management/scanner-enroll', '/api/management/recover-catalog'].includes(route);
             if (!['/api/stores', '/api/files', '/api/template', '/api/preview', '/api/download', '/api/session', '/api/management/status',
-                '/api/management/versions', '/api/management/selections', '/api/management/activity',
+                '/api/management/versions', '/api/management/selections', '/api/management/activity', '/api/management/recovery',
                 '/api/management/scanners', '/api/management/workstations', '/api/management/settings'].includes(route) && !backupWrite) {
                 return json(404, { error: 'Not found.' });
             }
@@ -235,6 +238,16 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
                 if (backupWrite && !audit) return json(503, { error: 'Configure private audit storage before management changes.' });
                 if (route !== '/api/management/status') {
                     if (!backups) return json(503, { error: 'Configure company OneDrive backup to use recovery.' });
+                    if (route === '/api/management/recover-catalog') {
+                        if (!catalogRecovery) throw new FileUnavailable();
+                        if (!catalogRecovery.start(identity)) return json(409, { error: 'Backup work is in progress. Try again later.' });
+                        return json(202, { message: 'Checking company OneDrive versions. Refresh backup status to see progress.' });
+                    }
+                    if (route === '/api/management/recovery') {
+                        if (!recovery || !audit) throw new FileUnavailable();
+                        await recovery.send(url.searchParams.get('id'), identity, audit, sendFile);
+                        return;
+                    }
                     if (route === '/api/management/selections') {
                         if (!selections) return json(503, { error: 'Folder selection is unavailable.' });
                         return json(200, (await selections.read()).filter(item => identity.storeIds.includes(item.store)));
@@ -246,6 +259,7 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
                             ({ id, store, name: parts.join('/'), size, createdAt, status })));
                     }
                     if (route === '/api/management/retry') {
+                        if (catalogRecovery?.active) return json(409, { error: 'Wait for catalog recovery to finish.' });
                         await audit.action(identity, 'RETRY_BACKUPS', identity.storeIds, {},
                             () => backups.retry(identity.storeIds));
                         return json(200, { message: 'Pending uploads retried.' });
@@ -275,14 +289,16 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
                     if (!version) return json(404, { error: 'Backup version is unavailable.' });
                     const result = await audit.action(identity, 'RESTORE_BACKUP', [version.store], { versionId: id },
                         () => backups.restore(id, identity.storeIds));
-                    return json(200, { message: 'Version restored to Recovery.', originalPath: result.originalPath });
+                    return json(200, { message: 'Version restored to Recovery.', originalPath: result.originalPath,
+                        ...(recovery ? { recoveryId: recovery.issue(identity, version, result) } : {}) });
                 }
             }
             if (route === '/api/session') return json(200, { canManage });
             if (route === '/api/management/status') {
                 if (!canManage) return json(403, { error: 'Manage SmartDrive permission is required.' });
                 if (!status) return json(503, { error: 'Management status is unavailable.' });
-                return json(200, { ...await status(identity), backups: await backupOverview(identity, backups, selections) });
+                return json(200, { ...await status(identity), backups: await backupOverview(identity, backups, selections),
+                    catalogRecovery: catalogRecovery?.status(identity) });
             }
             if (route === '/api/stores') return json(200, library.stores(identity).map(item =>
                 storeNames[item.store] ? { ...item, name: storeNames[item.store] } : item));
@@ -293,6 +309,7 @@ export function driveServer({ library, employeeSession, auth, branding = { displ
             await sendFile(await library.preview(identity, id, download && 'mirror'), download);
         } catch (error) {
             if (response.headersSent) return response.destroy();
+            if (error instanceof ScannerInputError) return json(400, { error: error.message });
             if (error instanceof FileUnavailable || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) {
                 return json(404, { error: 'File unavailable.' });
             }

@@ -102,6 +102,11 @@ final class LanSalesService {
         }
         productIds.sort(Integer::compareTo);
         Map<Integer, CatalogLine> catalogs = lockCatalogLines(connection, productIds);
+        var access = ItemCustomerAccess.filter(connection, request.customerId());
+        for (CatalogLine line : catalogs.values()) {
+            if (!access.product(line.productId())) throw new RuleViolation(409,"ITEM_CUSTOMER_ACCESS",
+                    ItemCustomerAccess.denied(line.name()).getMessage(),false);
+        }
         if(taskAdvance!=null) {
             Map<Integer,Integer> quantities=new java.util.TreeMap<>();
             for(CheckoutLine line:request.lines())quantities.merge(line.productId(),line.quantity(),Integer::sum);

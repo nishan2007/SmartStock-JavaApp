@@ -9,6 +9,9 @@ let canManage = false;
 let pendingLocation = null;
 let requestedFolders = null;
 let selectedFile = null;
+let workstationLoad = 0;
+let scannerLoad = 0;
+let setupWorkstation = null;
 const activation = new URLSearchParams(location.hash.slice(1)).get('activate');
 const linkedTemplate = new URLSearchParams(location.search);
 if (activation) history.replaceState(null, '', location.pathname + location.search);
@@ -18,7 +21,8 @@ function account(showActivation = false, preserveLocation = false) {
     if (preserveLocation && locationFolders.length) pendingLocation = { folders: structuredClone(locationFolders), fileId: selectedFile?.id };
     else if (!preserveLocation) pendingLocation = null;
     requestedFolders = null;
-    element('scannerCredential').close();element('scannerPassword').value = '';element('scannerCredentialAccount').textContent = '';
+    element('scannerCredential').close();
+    clearScannerCredential();
     generation++;
     folders = [];
     csrf = '';
@@ -26,6 +30,9 @@ function account(showActivation = false, preserveLocation = false) {
     element('workspace').hidden = true;
     element('logout').hidden = true;
     element('account').hidden = false;
+    element('pairBrowser').hidden = true;
+    element('pairLink').value = '';
+    element('signInHint').textContent = 'Use your existing staff account.';
     element('activate').hidden = !showActivation;
     element('login').hidden = showActivation;
     element('verify').hidden = true;
@@ -37,11 +44,20 @@ function account(showActivation = false, preserveLocation = false) {
     element('health').replaceChildren();
     element('effectiveSettings').replaceChildren();
     element('backupVersions').replaceChildren();
+    element('recoverCatalog').hidden = element('refreshBackups').hidden = element('catalogStatus').hidden = true;
+    element('catalogStatus').textContent = '';
     element('selectedFolders').replaceChildren();
     element('activity').replaceChildren();
     element('scannerControls').replaceChildren();
     element('enrollScanner').reset();element('scannerStore').replaceChildren();
+    setScannerAvailability('Loading scanner settings…');
+    element('scannerFeedback').textContent = '';
+    element('scannerNetwork').hidden = true;
+    element('scannerNetwork').removeAttribute('data-receiver');
+    updateScannerFields();
     element('workstationList').replaceChildren();
+    element('workstationStore').replaceChildren();
+    setupWorkstation = null;
     element('setupCode').textContent = '';
     element('workstationName').value = '';
     canManage = false;
@@ -59,18 +75,25 @@ async function api(path, body) {
     const data = await response.json();
     if (!response.ok) {
         if (response.status === 401 || response.status === 403) account(false, true);
-        throw new Error(data.error?.message ?? data.error ?? 'Request failed.');
+        const error = new Error(data.error?.message ?? data.error ?? 'Request failed.');
+        if (['DEVICE_REQUIRED', 'DEVICE_REVOKED', 'ACTIVATION_REQUIRED'].includes(data.error?.code)) {
+            error.pairing = true;
+            error.message = 'This browser needs SmartStock device approval.';
+            showPairing();
+        }
+        throw error;
     }
     return data.data ?? data;
 }
 
-function action(button, callback) {
+function action(button, callback, feedback = 'notice') {
     return async event => {
         event.preventDefault();
         button.disabled = true;
         element('notice').textContent = '';
+        if (feedback !== 'notice') element(feedback).textContent = '';
         try { await callback(); }
-        catch (error) { element('notice').textContent = error.message; }
+        catch (error) { element(feedback).textContent = error.message; }
         finally { button.disabled = false; }
     };
 }
@@ -114,7 +137,7 @@ function showPreview(file, control) {
         return;
     }
     const href = './api/preview?id=' + encodeURIComponent(file.id);
-    if (/\.(?:pdf|docx|pptx)$/iu.test(file.name)) {
+    if (/\.(?:pdf|docx|pptx|xlsx)$/iu.test(file.name)) {
         const link = document.createElement('a');
         link.href = href;
         link.target = '_blank';
@@ -239,12 +262,39 @@ async function health() {
                 (data.backups.lastVerifiedAt ? ' · Last verified ' + new Date(data.backups.lastVerifiedAt).toLocaleString() : ' · No verified backup recorded'));
         content.append(backups);
     }
+    const catalog = data.catalogRecovery;
+    element('recoverCatalog').hidden = element('refreshBackups').hidden = element('catalogStatus').hidden = !catalog;
+    if (catalog) {
+        element('recoverCatalog').hidden = catalog.state === 'recovering';
+        element('catalogStatus').textContent = {
+            idle: 'Recover verified versions from an existing backup folder after moving servers.',
+            recovering: 'Verifying OneDrive versions. Automatic captures resume when recovery finishes.',
+            completed: 'Recovered ' + catalog.recovered + ' versions and retained ' + catalog.retained + ' verified versions.',
+            failed: 'Recovery stopped. Check OneDrive access, the store assignment and free space. Verified versions are retained.'
+        }[catalog.state];
+    }
     if (data.dependencies?.accounts) {
         const accounts = document.createElement('p');
-        accounts.textContent = 'Windows account service: ' + data.dependencies.accounts.state +
+        accounts.textContent = 'Account service · ' + data.dependencies.accounts.state +
             (data.dependencies.accounts.state === 'unavailable' ? ' · Workstation and copier credential changes need attention.' : '') +
             ' · Checked ' + new Date(data.dependencies.accounts.checkedAt).toLocaleTimeString();
         content.append(accounts);
+    }
+    if (data.dependencies?.signatures) {
+        const protection = document.createElement('p');
+        protection.textContent = data.dependencies.signatures.state === 'ready'
+            ? 'Scanner protection · Current ClamAV definitions'
+            : 'Scanner protection · Waiting for current ClamAV definitions. Uploads stay private until checked.';
+        content.append(protection);
+    }
+    if (data.dependencies?.copiers) {
+        const copiers = document.createElement('p');
+        const state = data.dependencies.copiers.state;
+        copiers.textContent = 'Restricted SMB1 intake · ' + (state === 'idle'
+            ? 'Idle. Add or enable a copier under Scanners to start receiving scans.'
+            : state === 'ready' ? 'Listening for enrolled copiers. Send a test scan to verify delivery.'
+                : 'Unavailable. Check the receiver before sending scans.');
+        content.append(copiers);
     }
     if (data.previews) {
         const previews = document.createElement('p');
@@ -280,12 +330,20 @@ element('filesTab').onclick = () => {
     element('management').hidden = true;
     element('fileBrowser').hidden = false;
 };
+// The last section stays selected when returning from Files or signing in again.
+// Reload it with the current employee's permissions just as a direct tab click would.
+function loadManagementPanel(panel) {
+    if (panel === 'workstations') return showWorkstations();
+    if (panel === 'scanners') return showScannerControls();
+    if (panel === 'settings') return showSettings();
+}
 element('managementTab').onclick = action(element('managementTab'), async () => {
     element('filesTab').setAttribute('aria-pressed', 'false');
     element('managementTab').setAttribute('aria-pressed', 'true');
     element('management').hidden = false;
     element('fileBrowser').hidden = true;
-    await health();
+    const activePanel = element('managementNav').querySelector('[aria-pressed=true]')?.dataset.panel;
+    await Promise.all([health(), loadManagementPanel(activePanel)]);
 });
 for (const tab of element('managementNav').querySelectorAll('button')) {
     tab.onclick = action(tab, async () => {
@@ -295,11 +353,17 @@ for (const tab of element('managementNav').querySelectorAll('button')) {
         for (const panel of document.querySelectorAll('[data-management-panel]')) {
             panel.hidden = panel.dataset.managementPanel !== tab.dataset.panel;
         }
-        if (tab.dataset.panel === 'scanners') await showScannerControls();
-        if (tab.dataset.panel === 'settings') await showSettings();
+        await loadManagementPanel(tab.dataset.panel);
     });
 }
 element('refreshHealth').onclick = action(element('refreshHealth'), health);
+element('refreshBackups').onclick = action(element('refreshBackups'), health);
+element('recoverCatalog').onclick = action(element('recoverCatalog'), async () => {
+    if (!confirm('Check existing OneDrive versions for this store? SmartDrive downloads and verifies missing versions. This may take time and pauses new captures. Staff files stay unchanged.')) return;
+    const result = await api('management/recover-catalog', {});
+    element('notice').textContent = result.message;
+    await health();
+});
 async function showSettings() {
     const current = generation;
     const data = await api('management/settings');
@@ -311,6 +375,7 @@ async function showSettings() {
         ['Backup destination', data.backup.configured ? data.backup.provider : 'Not configured']];
     if (data.origin) lines.push(['Origin transport', data.origin.transport], ['Origin listener', data.origin.listenAddress + ':' + data.origin.port],
         ['Origin clients', data.origin.allowedAddresses.join(', ')]);
+    if (data.copierReceiver) lines.push([data.restrictedPilot ? 'Restricted pilot SMB1 receiver' : 'Isolated SMB1 receiver', data.copierReceiver]);
     if (data.backup.configured) lines.push(['OneDrive drive ID', data.backup.driveId], ['OneDrive folder ID', data.backup.folderId],
         ['Backup behavior', data.backup.mode], ['Restore destination', data.backup.restore]);
     for (const [label, value] of lines) { const line = document.createElement('p');line.textContent = label + ': ' + value;content.append(line); }
@@ -318,10 +383,16 @@ async function showSettings() {
 element('refreshSettings').onclick = action(element('refreshSettings'), showSettings);
 async function showWorkstations() {
     const current = generation;
-    const devices = await api('management/workstations');
-    const stores = await api('stores');
-    if (current !== generation) return;
+    const load = ++workstationLoad;
+    const [devices, stores] = await Promise.all([api('management/workstations'), api('stores')]);
+    if (current !== generation || load !== workstationLoad) return;
+    if (setupWorkstation && !devices.some(device => device.id === setupWorkstation && device.status === 'issued' &&
+        Date.parse(device.expiresAt) > Date.now())) {
+        setupWorkstation = null;
+        element('setupCode').textContent = '';
+    }
     const selector = element('workstationStore');
+    const selected = selector.value;
     selector.replaceChildren();
     for (const store of stores) {
         if (store.manage === false) continue;
@@ -330,6 +401,7 @@ async function showWorkstations() {
         option.textContent = 'Store ' + store.store;
         selector.append(option);
     }
+    if ([...selector.options].some(option => option.value === selected)) selector.value = selected;
     const content = element('workstationList');
     content.replaceChildren();
     if (!devices.length) content.textContent = 'No enrolled workstations.';
@@ -340,6 +412,7 @@ async function showWorkstations() {
             (device.lastActiveAt ? ' · Last observed activity ' + new Date(device.lastActiveAt).toLocaleString() : ' · No drive activity observed yet') + ' '));
         if (device.status !== 'revoked') {
             row.append(button('Revoke access', async () => {
+                if (!confirm('Revoke access for ' + device.name + '? On SmartDrive OS this can briefly disconnect other users.')) return;
                 const result = await api('management/workstations/revoke', { id: device.id });
                 element('notice').textContent = result.message;
                 await showWorkstations();
@@ -356,14 +429,75 @@ enrollmentForm.onsubmit = action(enrollmentForm.querySelector('button'), async (
         name: element('workstationName').value, stores: [element('workstationStore').value]
     });
     if (current !== generation) return;
+    setupWorkstation = result.id;
     element('setupCode').textContent = 'One-time setup code · ' + result.code +
         ' · Expires ' + new Date(result.expiresAt).toLocaleTimeString();
+    await showWorkstations();
 });
+function updateScannerFields() {
+    const receiver = element('scannerNetwork').dataset.receiver;
+    const legacy = receiver && element('scannerProtocol').value === 'smb1';
+    element('scannerAddress').required = Boolean(legacy);
+    element('scannerAddress').placeholder = legacy ? 'Copier’s own address' : '192.168.1.50';
+    element('scannerIpLabel').textContent = legacy ? 'Reserved copier IPv4 address' : 'Reserved IP address (optional)';
+    element('scannerHint').textContent = legacy
+        ? 'SMB1 is unencrypted. The receiver is ' + receiver +
+          '. Enter the copier’s own IP on that subnet and use NTLMv2. Access changes briefly disconnect other legacy copiers.'
+        : 'Creates a dedicated copier account and scan folder. Check the setup card for the required protocol and destination.';
+}
+element('scannerProtocol').onchange = updateScannerFields;
+function clearScannerCredential() {
+    element('scannerPassword').value = '';
+    element('scannerCredentialAccount').textContent = '';
+    element('scannerHostName').textContent = '';
+    element('scannerIpHostName').textContent = '';
+    element('scannerIpFallback').open = false;
+    element('scannerIpFallback').hidden = true;
+    element('scannerFolderPath').textContent = '';
+    element('scannerCredentialAddress').hidden = true;
+}
+function showScannerCredential(result, setup) {
+    element('scannerCredentialAddress').hidden = !setup?.hostName;
+    element('scannerHostName').textContent = setup?.hostName ?? '';
+    element('scannerIpHostName').textContent = setup?.ipHostName ?? '';
+    element('scannerIpFallback').open = false;
+    element('scannerIpFallback').hidden = !setup?.ipHostName;
+    element('scannerFolderPath').textContent = setup?.folderPath || 'Leave blank';
+    element('scannerCredentialAccount').textContent = setup?.username ?? result.account;
+    element('scannerLoginDisabled').hidden = !result.disabled;
+    element('scannerPassword').type = 'password';
+    element('scannerPassword').value = result.password;
+    element('revealScannerPassword').textContent = 'Show password';
+    element('scannerCredential').showModal();
+}
+const scannerEnrollmentForm = element('enrollScanner');
+const addCopierButton = scannerEnrollmentForm.querySelector('button');
+let enrollingScanner = false;
+function setScannerAvailability(message) {
+    element('scannerLoadStatus').textContent = message;
+    element('scannerStore').disabled = Boolean(message);
+    addCopierButton.disabled = enrollingScanner || Boolean(message);
+}
 async function showScannerControls() {
     const current = generation;
-    const scanners = await api('management/scanners');
-    const stores = await api('stores');
-    if (current !== generation) return;
+    const load = ++scannerLoad;
+    setScannerAvailability('Loading scanner settings…');
+    let scanners, stores, settings;
+    try {
+        [scanners, stores, settings] = await Promise.all([
+            api('management/scanners'), api('stores'), api('management/settings')
+        ]);
+    } catch (error) {
+        if (current !== generation || load !== scannerLoad) return;
+        setScannerAvailability('Could not load scanner settings. Select Refresh scanners and stores to retry.');
+        throw error;
+    }
+    if (current !== generation || load !== scannerLoad) return;
+    element('scannerNetwork').hidden = !settings.copierReceiver;
+    element('scannerNetwork').dataset.receiver = settings.copierReceiver ?? '';
+    element('scannerProtocol').querySelector('option[value="smb1"]').textContent = settings.restrictedPilot
+        ? 'Canon SMB1 · restricted LAN pilot' : 'Canon SMB1 · isolated network';
+    updateScannerFields();
     const selector = element('scannerStore');
     const selected = selector.value;selector.replaceChildren();
     for (const store of stores) {
@@ -372,6 +506,8 @@ async function showScannerControls() {
         selector.append(option);
     }
     if ([...selector.options].some(option => option.value === selected)) selector.value = selected;
+    setScannerAvailability(selector.options.length ? '' :
+        'No local stores are assigned for copier setup. Ask a manager to check your store access.');
     const content = element('scannerControls');
     content.replaceChildren();
     if (!scanners.length) content.textContent = 'No scanners are available.';
@@ -404,9 +540,7 @@ async function showScannerControls() {
                 const current = generation;
                 const result = await api('management/scanner-rotate', { id: scanner.id });
                 if (current !== generation) return;
-                element('scannerCredentialAccount').textContent = result.account + (result.disabled ? ' · Access remains disabled' : '');
-                element('scannerPassword').type = 'password';element('scannerPassword').value = result.password;
-                element('revealScannerPassword').textContent = 'Show password';element('scannerCredential').showModal();
+                showScannerCredential(result, scanner.setup);
                 await showScannerControls();
             }));
         }
@@ -416,8 +550,12 @@ async function showScannerControls() {
             const summary = document.createElement('summary');summary.textContent = 'Setup and test instructions';details.append(summary);
             for (const [label, value] of [['Machine ID', scanner.id], ['Model', scanner.setup.model ?? 'Not recorded'],
                 ['Reserved IP', scanner.setup.reservedAddress ?? 'Not recorded'], ['Protocol', scanner.setup.protocol],
-                ['Server', scanner.setup.server], ['Share', scanner.setup.share], ['Folder', scanner.setup.folder],
-                ['Username', scanner.setup.username], ['Destination', scanner.setup.destination], ['Published scans', scanner.setup.publishedFolder]]) {
+                ...(scanner.setup.hostName ? [['Host Name', scanner.setup.hostName],
+                    ...(scanner.setup.ipHostName ? [['IP fallback', scanner.setup.ipHostName]] : []),
+                    ['Folder Path', scanner.setup.folderPath || 'Leave blank']] :
+                    [['Server', scanner.setup.server], ['Share', scanner.setup.share], ['Folder', scanner.setup.folder],
+                        ['Destination', scanner.setup.destination]]),
+                ['User Name', scanner.setup.username], ['Published scans', scanner.setup.publishedFolder]]) {
                 const line = document.createElement('p');line.textContent = label + ': ' + value;details.append(line);
             }
             const steps = document.createElement('ol');
@@ -427,26 +565,39 @@ async function showScannerControls() {
     }
 }
 
-const scannerEnrollmentForm = element('enrollScanner');
-scannerEnrollmentForm.onsubmit = action(scannerEnrollmentForm.querySelector('button'), async () => {
+scannerEnrollmentForm.oninput = () => { element('scannerFeedback').textContent = ''; };
+const enrollScanner = action(addCopierButton, async () => {
     const current = generation;
     const result = await api('management/scanner-enroll', { id: element('scannerId').value,
         displayName: element('scannerName').value, storeId: element('scannerStore').value,
+        ...(!element('scannerNetwork').hidden && element('scannerProtocol').value === 'smb1' ? { smb1: true } : {}),
         ...(element('scannerModel').value.trim() ? { model: element('scannerModel').value.trim() } : {}),
         ...(element('scannerAddress').value.trim() ? { reservedAddress: element('scannerAddress').value.trim() } : {}) });
     if (current !== generation) return;
     scannerEnrollmentForm.reset();
-    element('scannerCredentialAccount').textContent = result.setup.username;
-    element('scannerPassword').type = 'password';element('scannerPassword').value = result.password;
-    element('revealScannerPassword').textContent = 'Show password';element('scannerCredential').showModal();
+    updateScannerFields();
+    showScannerCredential(result, result.setup);
     element('notice').textContent = 'Copier added. Save its password and follow the setup instructions below. Send a test PDF from the copier.';
     await showScannerControls();
-});
+}, 'scannerFeedback');
+scannerEnrollmentForm.onsubmit = async event => {
+    const selector = element('scannerStore');
+    if (enrollingScanner || selector.disabled || !selector.value) {
+        event.preventDefault();
+        return;
+    }
+    enrollingScanner = true;
+    try { await enrollScanner(event); }
+    finally {
+        enrollingScanner = false;
+        addCopierButton.disabled = selector.disabled;
+    }
+};
 element('revealScannerPassword').onclick = () => {
     const field = element('scannerPassword');field.type = field.type === 'password' ? 'text' : 'password';
     element('revealScannerPassword').textContent = field.type === 'password' ? 'Show password' : 'Hide password';
 };
-element('scannerCredential').onclose = () => { element('scannerPassword').value = '';element('scannerCredentialAccount').textContent = ''; };
+element('scannerCredential').onclose = clearScannerCredential;
 element('closeScannerCredential').onclick = () => element('scannerCredential').close();
 element('loadScannerControls').onclick = action(element('loadScannerControls'), showScannerControls);
 element('loadActivity').onclick = action(element('loadActivity'), async () => {
@@ -503,13 +654,47 @@ element('loadVersions').onclick = action(element('loadVersions'), async () => {
         if (version.status === 'verified') {
             row.append(button('Restore to Recovery', async () => {
                 const result = await api('management/restore', { id: version.id });
+                if (current !== generation) return;
                 element('notice').textContent = result.message + ' Original file: ' + result.originalPath;
+                if (result.recoveryId) {
+                    row.querySelector('a')?.remove();
+                    const link = document.createElement('a');
+                    link.href = './api/management/recovery?id=' + encodeURIComponent(result.recoveryId);
+                    link.download = '';
+                    link.textContent = 'Download verified copy (once within 10 minutes)';
+                    link.onclick = () => setTimeout(() => link.remove(), 0);
+                    row.append(' ', link);
+                }
             }));
         }
         content.append(row);
     }
 });
 
+function showPairing() {
+    account();
+    element('signInHint').textContent = 'Ask an administrator for a pairing link from this store.';
+    element('login').hidden = true;
+    element('pairBrowser').hidden = false;
+}
+const pairing = element('pairBrowser');
+pairing.onsubmit = action(pairing.querySelector('button'), async () => {
+    const value = element('pairLink').value.trim();
+    element('pairLink').value = '';
+    // Only the one-time token can leave this page. Never visit a pasted URL.
+    let token = value;
+    if (value.startsWith('https://')) {
+        let link;
+        try { link = new URL(value); } catch {}
+        token = link && !link.username && !link.password && link.pathname.endsWith('/mobile-management/')
+            ? new URLSearchParams(link.hash.slice(1)).get('pair') : '';
+    }
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(token ?? '')) throw new Error('Paste a fresh pairing link from Mobile Management.');
+    const result = await api('account/pair', { token });
+    if (!result.paired) throw new Error('SmartStock did not confirm device approval.');
+    account();
+    element('signInHint').textContent = 'Browser paired. Sign in with your staff account.';
+});
 element('activate').onclick = action(element('activate'), async () => {
     await api('account/activate', { token: activation });
     account();
@@ -553,8 +738,9 @@ try {
     if (activation) account(true);
     else await enter(await api('account/auth/session', {}));
 } catch (error) {
-    account(Boolean(activation));
-    if (error.message !== 'Sign in to continue.' && error.message !== 'Sign in again.') {
+    if (error.pairing) showPairing();
+    else account(Boolean(activation));
+    if (!error.pairing && error.message !== 'Sign in to continue.' && error.message !== 'Sign in again.') {
         element('notice').textContent = error.message;
     }
 }

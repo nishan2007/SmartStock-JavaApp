@@ -53,20 +53,23 @@ try{
   assert.equal((await internal(1,{action:'manifest',id})).status,410);
   console.log('Local Worker, Durable Objects and R2 multipart delivery passed.');
   if(large){
+    // The first job's acknowledged files still count until the cleanup alarm finishes.
+    await new Promise(resolve=>setTimeout(resolve,2500));
     const space=await statfs(dir);
     assert.ok(space.bavail*space.bsize>12e9,'Full-size simulation requires 12 GB of free temporary space.');
     const id=crypto.randomUUID();
-    const files=[2e9,2e9,1e9].map((size,index)=>({size,name:'sample-'+index+'.mp4'}));
+    const files=[2e9,1e9].map((size,index)=>({size,name:'sample-'+index+'.mp4'}));
     await send('begin',{id,storeId:1,notes:'Limit test',name:'Local Test',files});
     const bytes=new Uint8Array(CHUNK);
     for(const [index,file] of files.entries()){
+      console.log('Uploading '+file.size+' bytes');
       for(let offset=0,part=0;offset<file.size;offset+=CHUNK,part++){
         bytes.fill(1+index);new DataView(bytes.buffer).setInt32(4,part);
         await send('part?id='+id+'&index='+index+'&part='+part,bytes.subarray(0,Math.min(CHUNK,file.size-offset)));
       }
       console.log('Uploaded and confirmed '+file.size+' bytes');
     }
-    assert.equal((await send('submit',{id})).receipt.count,3);
+    assert.equal((await send('submit',{id})).receipt.count,files.length);
     const manifest=await (await internal(1,{action:'manifest',id})).json();
     for(const [index,file] of files.entries()){
       assert.equal(manifest.files[index].size,file.size);

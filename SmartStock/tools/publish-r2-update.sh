@@ -225,6 +225,7 @@ echo "Published SmartStock $VERSION build $BUILD_NUMBER for $PLATFORM."
 echo "R2 object: $OBJECT_KEY"
 echo "Size: $LOCAL_SIZE bytes"
 echo "SHA-256: $LOCAL_SHA256"
+node "$ROOT_DIR/tools/hosted-release-retention.mjs" < "$PAYLOAD_FILE"
 if [[ -n "$INSTALLER_PATH" ]]; then
   node "$ROOT_DIR/tools/publish-installer.mjs" "$INSTALLER_PATH" "$VERSION" "$BUILD_NUMBER" "$PLATFORM"
 else

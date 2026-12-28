@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { win32 as path } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const productName = 'SmartDrive';
@@ -20,7 +20,9 @@ export function resolveBranding(config) {
     }
 
     const dataParent = config.dataParent;
-    if (typeof dataParent !== 'string' || !/^[A-Za-z]:[\\/]/u.test(dataParent)) {
+    const appliance = config.platform === 'smartdrive-os' && dataParent === '/data/shares';
+    const path = appliance ? posix : win32;
+    if (!appliance && (typeof dataParent !== 'string' || !/^[A-Za-z]:[\\/]/u.test(dataParent))) {
         throw new Error('dataParent must be an absolute path on a local Windows drive.');
     }
 

@@ -164,6 +164,7 @@ public final class SchemaContractService {
             ,"database/migrations/v1_after/20261223120000_deckers_tv.sql"
             ,"database/migrations/v1_after/20261223130000_deckers_tv_playlists.sql"
             ,"database/migrations/v1_after/20261223150000_deckers_tv_presentation.sql"
+            ,"database/migrations/v1_after/20261227120000_item_customer_access.sql"
             ,"database/migrations/v1_after/20261119120000_shared_mobile_management.sql"
             ,"database/migrations/v1_after/20261119130000_mobile_home_screen_links.sql"
             ,"database/migrations/v1_after/20261121120000_employee_photo_framing.sql"
@@ -1007,6 +1008,7 @@ public final class SchemaContractService {
                 "database/migrations/v1_after/20261223130000_deckers_tv_playlists.sql");
         ensureLocalColumnUpgrade(connection, "deckers_tv_screens", "presentation",
                 "database/migrations/v1_after/20261223150000_deckers_tv_presentation.sql");
+        ensureLocalColumnUpgrade(connection, "item_customer_types", "rule_id", "database/migrations/v1_after/20261227120000_item_customer_access.sql");
         ensureSharedMobileManagementUpgrade(connection);
         ensureMobileHomeScreenLinksUpgrade(connection);
         ensureLocalUpgrade(connection, "employee web", () ->

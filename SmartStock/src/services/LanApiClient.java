@@ -1825,6 +1825,26 @@ public final class LanApiClient {
     private static JsonObject location(int id){JsonObject r=new JsonObject();r.addProperty("locationId",id);return r;}
     private static JsonObject range(int id,java.time.LocalDate start,java.time.LocalDate end){JsonObject r=location(id);r.addProperty("start",start.toString());r.addProperty("end",end.toString());return r;}
 
+    public static ItemCustomerAccess.Filter itemAccess(Integer customer) throws Exception {
+        var body=new JsonObject();
+        if(customer!=null) body.addProperty("customerId",customer);
+        return GSON.fromJson(post("/v1/items/customer-access",body,true,true).get("filter"),ItemCustomerAccess.Filter.class);
+    }
+
+    public static ItemCustomerAccess.Editor editAccess(String kind,long id) throws Exception {
+        var body=new JsonObject();
+        body.addProperty("kind",kind);
+        body.addProperty("id",id);
+        return GSON.fromJson(post("/v1/items/customer-access",body,true,true).get("editor"),ItemCustomerAccess.Editor.class);
+    }
+
+    public static SavedProduct saveProductWithAccess(ProductSaveRequest request, String key, ItemCustomerAccess.Rule rule) throws Exception {
+        JsonObject body=GSON.toJsonTree(request).getAsJsonObject();
+        if(rule!=null) body.add("customerAccess",GSON.toJsonTree(rule));
+        String path=request.productId()==null?"/v1/products/create":"/v1/products/update";
+        return GSON.fromJson(post(path,body,true,true,Map.of("Idempotency-Key",key)),SavedProduct.class);
+    }
+
     private static SavedProduct saveProduct(String path, ProductSaveRequest request,
                                              String idempotencyKey) throws Exception {
         requireIdempotencyKey(idempotencyKey, "Item idempotency key is required.");

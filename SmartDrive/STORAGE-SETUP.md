@@ -1,5 +1,9 @@
 # Pilot and mirrored storage
 
+This guide describes the original Windows guest. For SmartDrive OS, follow
+[the appliance storage instructions](os/README.md). Its data VHDX contains
+ext4 and must never be initialized or formatted in Windows.
+
 ## Current computer, checked 9 November 2026
 
 Windows reports an AZW EQ computer, a 500 GB Crucial NVMe system disk and a

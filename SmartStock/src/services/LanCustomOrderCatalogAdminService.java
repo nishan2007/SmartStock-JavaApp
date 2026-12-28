@@ -66,6 +66,7 @@ public final class LanCustomOrderCatalogAdminService {
                 var item = body.getAsJsonObject("item");
                 var types = action.equals("SAVE_ITEM_WITH_PRINT_TYPES") ? CustomPrintType.read(item) : null;
                 long itemId = saveItem(c,GSON.fromJson(item,ItemSave.class),locationId);
+                ItemCustomerAccess.save(c,"item",itemId,item);
                 if (types != null) CustomPrintType.replace(c, itemId, types);
                 yield itemId;
             } catch (PSQLException e) {
@@ -79,7 +80,12 @@ public final class LanCustomOrderCatalogAdminService {
         }
         case"ARCHIVE_ITEM","RESTORE_ITEM"->{long itemId=id(body.getAsJsonObject("item"),"itemId");try(PreparedStatement ps=c.prepareStatement("UPDATE custom_order_items SET is_archived=?,updated_at=CURRENT_TIMESTAMP WHERE custom_item_id=?")){ps.setBoolean(1,action.equals("ARCHIVE_ITEM"));ps.setLong(2,itemId);if(ps.executeUpdate()!=1)throw new SQLException("Custom item was not found.");}yield itemId;}
         case"DEACTIVATE_ITEM"->{deactivate(c,"custom_order_items","custom_item_id",id(body,"itemId"));yield id(body,"itemId");}
-        case"SAVE_VARIANT"->saveVariantWithDesign(c,GSON.fromJson(body.get("variant"),VariantSave.class),locationId);
+        case "SAVE_VARIANT" -> {
+            var variant = body.getAsJsonObject("variant");
+            long id = saveVariantWithDesign(c,GSON.fromJson(variant,VariantSave.class),locationId);
+            ItemCustomerAccess.save(c,"variant",id,variant);
+            yield id;
+        }
         case"EDIT_VARIANT_CELLS"->editVariantCells(c,body,locationId);
         case"DEACTIVATE_VARIANT"->{deactivate(c,"custom_order_item_variants","custom_variant_id",id(body,"variantId"));yield id(body,"variantId");}
         case"SAVE_MATERIAL"->saveMaterial(c,GSON.fromJson(body.get("material"),MaterialSave.class));
